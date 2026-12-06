@@ -17,6 +17,7 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse
 
 from ui.components.attrs import hx_vals
+from ui.components.icons import icon
 from ui.components.shell import secret_input
 from ui.components.activity import relative_time
 from ui.components.table import doc_href
@@ -59,13 +60,19 @@ def _store_url_error(store_url: str, platform: str) -> str | None:
 # Where a client sends its accountant to learn how Celerp works for firms.
 ACCOUNTANTS_URL = "https://celerp.com/accountants"
 
+# Connector id -> the name of the icon() that draws it; an unknown connector gets the generic one.
 _CONNECTOR_ICONS: dict[str, str] = {
-    "shopify": "🛍️",
-    "woocommerce": "🛒",
-    "quickbooks": "📊",
-    "xero": "📗",
-    "celerp": "📚",
+    "shopify": "package",
+    "woocommerce": "shopping-cart",
+    "quickbooks": "chart-column",
+    "xero": "book-open",
+    "celerp": "link",
 }
+_GENERIC_CONNECTOR_ICON = "puzzle"
+
+
+def _connector_icon(connector_id: str, size: float = 1):
+    return icon(_CONNECTOR_ICONS.get(connector_id, _GENERIC_CONNECTOR_ICON), size)
 
 _DEFAULT_FREQUENCY: dict[str, SyncFrequency] = {
     ConnectorCategory.WEBSITE.value: SyncFrequency.REALTIME,
@@ -888,7 +895,7 @@ def _connector_card(
         config is not None and not connected and not ambiguous
         and c.get("auth_type") == "oauth"
     )
-    icon = _CONNECTOR_ICONS.get(cid, "🔌")
+    connector_icon = _connector_icon(cid)
     category = c.get("category", "website")
     name = c.get("name", cid)
     description = c.get("description", "")
@@ -1096,7 +1103,7 @@ def _connector_card(
     return Div(
         # Header row: icon + name + status
         Div(
-            Span(icon, cls="connector-icon"),
+            Span(connector_icon, cls="connector-icon"),
             Div(
                 Div(
                     Strong(name, cls="connector-name"),
@@ -2127,7 +2134,6 @@ def setup_routes(app):
         config = await _get_connector_config(company_id, platform)
         runs = await _entity_runs(company_id, platform)
         deposit = await _deposit_context(token) if platform == "woocommerce" else None
-        icon = _CONNECTOR_ICONS.get(platform, "🔌")
         name = c.get("name", platform.title())
         # Never connected here: the card says so and offers Connect; the detail body's
         # Sync now, Disconnect and directions would only refuse.
@@ -2137,7 +2143,7 @@ def setup_routes(app):
         return await base_shell(
             breadcrumbs([(t("settings_cloud.web_access", lang), f"/settings/cloud?tab={c.get('category', 'website')}"), (name, None)]),
             page_header(
-                f"{icon} {name}",
+                Span(_connector_icon(platform), name, cls="flex-row gap-sm"),
                 A(t("connectors.back_to_connectors", lang), href=f"/settings/cloud?tab={c.get('category', 'website')}",
                   cls="btn btn--secondary btn--sm"),
             ),
