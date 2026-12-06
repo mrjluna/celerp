@@ -90,6 +90,11 @@ def _send_kind(status: str | None, send: dict) -> str | None:
     return _SEND_KINDS.get(status)
 
 
+def _ref(doc: dict | None, doc_id: str | None) -> str | None:
+    """How a document is named in a sentence: its number, else a readable label, never its internal id."""
+    return (doc or {}).get("ref_id") or (t("doc.unnumbered") if doc_id else None)
+
+
 def _message(kind: str, ref: str | None, error_key: str | None) -> str:
     return t(f"subscriptions.summary_{kind}", ref=ref or "", error=t(error_key) if error_key else "")
 
@@ -105,7 +110,7 @@ async def send_answer(session: AsyncSession, company_id, entity_id: str, k: int)
     status, _since = billing.send_status(state, k, await company_today(session, company_id), doc)
     kind = _send_kind(status, send)
     return {"ok": True, "period_index": k, "send": status,
-            "message": _message(kind, (doc or {}).get("ref_id") or doc_id, send.get("error_key")) if kind else None}
+            "message": _message(kind, _ref(doc, doc_id), send.get("error_key")) if kind else None}
 
 
 async def _member_name(session, user_id) -> str:
@@ -182,7 +187,7 @@ async def _rows(session: AsyncSession, company_id, settings: dict) -> list[dict]
         lasts = r.pop("lasts", False)
         if not lasts and (at := billing.stamp_time(r["at"])) is not None and at < since:
             continue
-        ref = (named.get(r["doc_id"]) or {}).get("ref_id") or r["doc_id"]
+        ref = _ref(named.get(r["doc_id"]), r["doc_id"])
         reason = refusal_text(r.pop("reason", None))
         message = (t("subscriptions.summary_generation_failed_because", ref=ref, error=reason) if reason
                    else _message(r["kind"], ref, r.get("error_key")))

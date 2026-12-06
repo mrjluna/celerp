@@ -514,6 +514,7 @@
   "doc.action": "Action",
   "doc.address": "Adresse :",
   "doc.all": "Tout",
+  "doc.unnumbered": "Document sans numéro",
   "doc.all_methods": "Toutes les méthodes",
   "doc.attn": "À l'attention :",
   "doc.bank_transfer": "Virement bancaire",

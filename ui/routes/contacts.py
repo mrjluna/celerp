@@ -529,7 +529,7 @@ def _documents_tab(docs: list[dict], contact: dict | None = None, contact_id: st
         rows = []
         for d in sorted_docs:
             doc_id = d.get("entity_id") or d.get("id", "")
-            doc_num = d.get("doc_number") or doc_id
+            doc_num = d.get("doc_number") or t("doc.unnumbered")
             rows.append(Tr(
                 Td(A(format_value(doc_num), href=f"/docs/{doc_id}", cls="table-link")),
                 Td(format_value(d.get("doc_type"), "badge", domain="doc_type")),

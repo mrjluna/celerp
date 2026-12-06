@@ -514,6 +514,7 @@
   "doc.action": "アクション",
   "doc.address": "住所：",
   "doc.all": "全て",
+  "doc.unnumbered": "番号のない書類",
   "doc.all_methods": "すべてのメソッド",
   "doc.attn": "宛先:",
   "doc.bank_transfer": "銀行振込",
