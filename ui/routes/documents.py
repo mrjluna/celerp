@@ -11875,7 +11875,7 @@ async function celerpCsvImport(input, entityId) {
              hx_get=f"{_base}/gl-impact",
              hx_trigger="load",
              hx_swap="outerHTML")
-         if role_has_permission(settings or {}, role, "view_financial_reports") else ""),
+         if not _is_sub_template and role_has_permission(settings or {}, role, "view_financial_reports") else ""),
         # --- History / Activity section ---
         Div(id=f"doc-history-{entity_id.replace(':', '-').replace('/', '-')}",
             hx_get=f"{_base}/history?page=1",
