@@ -1332,6 +1332,7 @@ async def _import_export_allowed(request: Request, token: str) -> bool:
     """True when the caller's role holds import_export_data over live company settings."""
     try:
         settings = (await api.get_company(token)).get("settings") or {}
+        cls="list-page",
     except APIError:
         settings = {}
     return role_has_permission(settings, _get_role(request), "import_export_data")
