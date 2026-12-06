@@ -302,6 +302,8 @@ a:hover { text-decoration: underline; }
   .main-content :is(form, .form-actions) { flex-wrap: wrap; }
   .main-content :has(> .data-table:not(.table-scroll-wrap > .data-table)) { overflow-x: auto; }
 }
+/* The journal tables (classical and extended) are wide at any screen size, so the box holding one scrolls sideways, never the page. */
+:has(> #journal-table) { overflow-x: auto; }
 
 /* ─── Page header ─────────────────────────────────────────────────────── */
 .page-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
