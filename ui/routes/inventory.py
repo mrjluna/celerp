@@ -7252,14 +7252,19 @@ def _recipe_section(entity_id: str, item: dict, items: list[dict], currency: str
     # Mark-to-market is automatic: changing a component's cost recosts every item that uses it
     # (see the inventory pricing endpoint + manufacturing set_item_recipe), so there is no
     # manual "re-cost dependents" control here.
-    # Right column, top to bottom: product images, then the drop-files area directly under them.
-    # The Cost summary sits under the recipe (left column), right-aligned like a totals block.
+    # Under the recipe, top to bottom: product images, then the drop-files area.
     right_col = [
         _workflow_gallery(entity_id, item),
         _item_files_section(entity_id, item),
     ]
 
     has_rows = bool(components or labor_rows or overhead_rows)
+
+    def _section_total(key: str):
+        # An unset total is left off: a bare "--" beside a heading has no label to explain it.
+        value = recipe.get(key)
+        return None if value in (None, "") else Span(_recipe_money(value, currency), cls="recipe-section-total ml-auto")
+
     flash_el = Div(flash_msg, cls=f"flash flash--{flash_kind}", role="status") if flash_msg else ""
 
     # No Save button: every change persists automatically. Clear keeps an inline confirm.
@@ -7299,11 +7304,10 @@ def _recipe_section(entity_id: str, item: dict, items: list[dict], currency: str
                 P(t("inventory.unit_cost_formula"), cls="hint"),
                 cls="doc-section recipe-block",
             ),
-            section_card(t("inventory.materials"), materials, header_extra=Span(_recipe_money(recipe.get("materials_cost"), currency), cls="recipe-section-total ml-auto"), body_cls="recipe-block"),
-            section_card(t("inventory.labor"), labor, header_extra=Span(_recipe_money(recipe.get("labor_cost"), currency), cls="recipe-section-total ml-auto"), body_cls="recipe-block"),
-            section_card(t("inventory.overhead"), overhead, header_extra=Span(_recipe_money(recipe.get("overhead_cost"), currency), cls="recipe-section-total ml-auto"), body_cls="recipe-block"),
-            # Cost summary as a right-aligned totals block under the recipe (like a document's totals).
-            Div(_recipe_cost_card(entity_id, item, currency), cls="recipe-totals-wrap"),
+            section_card(t("inventory.materials"), materials, header_extra=_section_total("materials_cost"), body_cls="recipe-block"),
+            section_card(t("inventory.labor"), labor, header_extra=_section_total("labor_cost"), body_cls="recipe-block"),
+            section_card(t("inventory.overhead"), overhead, header_extra=_section_total("overhead_cost"), body_cls="recipe-block"),
+            _recipe_cost_card(entity_id, item, currency),
             clear_action,
             id="recipe-form",
         ),
@@ -7497,9 +7501,8 @@ def _item_detail_tabs(
                 cls="detail-grid detail-grid--single",
             )
     elif active_tab == "manufacturing":
-        # Lazy-loaded sections. recipe-section holds the recipe (left) plus the image gallery,
-        # drop-files area, and cost summary (right column). The workflow renders full-width below
-        # the cost summary, then the production hub (demand + runs).
+        # Lazy-loaded sections. recipe-section holds the recipe and cost summary, then the image gallery
+        # and drop-files area. The workflow renders below them, then the production hub (demand + runs).
         panel = Div(
             Div(
                 P(t("inventory.loading"), cls="hint"),
@@ -8476,8 +8479,8 @@ def _advanced_panel(entity_id: str, item: dict, split_preview: dict | None = Non
             bbi_card,
             cls="action-cards-grid",
         ),
-        P(t("inv.to_merge_items_select_multiple_from_the_inventory"), cls="form-hint"),
-        *([Div(*module_item_actions, cls="actions-group", style="margin-top:0.5rem")] if module_item_actions else []),
+        P(t("inv.to_merge_items_select_multiple_from_the_inventory"), cls="form-hint mt-sm"),
+        *([Div(*module_item_actions, cls="actions-group mt-sm")] if module_item_actions else []),
         id="item-advanced-panel",
         collapsible=True,
         open=True,
