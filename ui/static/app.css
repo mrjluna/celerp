@@ -855,23 +855,6 @@ input[type="number"] { text-align: right; }
 /* Ghost "add" row: a permanent affordance at the bottom of each recipe table. */
 .recipe-add-row td { background: var(--c-bg2); }
 .recipe-add-row input::placeholder, .recipe-add-row .combobox-input::placeholder { font-style: italic; color: var(--c-text2); }
-.field-tooltip {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--c-bg3);
-    border: 1px solid var(--c-border);
-    color: var(--c-text2);
-    font-size: 10px;
-    font-weight: 600;
-    cursor: help;
-    margin-left: 4px;
-    vertical-align: middle;
-    line-height: 1;
-}
 .detail-label { color: var(--c-text2); width: 160px; font-weight: 500; }
 
 /* ─── Doc detail ──────────────────────────────────────────────────────── */

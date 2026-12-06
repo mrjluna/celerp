@@ -30,7 +30,7 @@ from ui.components.cards import section_card, section_header
 from ui.components.item_fields import LEGACY_CORE_KEYS, core_field_key, item_detail_schema
 from ui.components.files import files_error, files_section as _shared_files_section, files_session_expired
 from ui.components.operation_key import kept_operation_key, operation_key_vals, required_operation_key
-from ui.components.shell import base_shell, minimal_shell, module_active, page_header, search_help, toast_header, page_title
+from ui.components.shell import base_shell, info_tip, minimal_shell, module_active, page_header, search_help, toast_header, page_title
 from ui.components.encode import (
     as_js,
     call,
@@ -7831,7 +7831,7 @@ def _detail_table(entity_id: str, item: dict, fields: list[dict], title: str | N
                 domain="item_status",
             )
         return Tr(
-            Td(field_label(f), (Span("?", cls="field-tooltip", title=t(f["tooltip_key"])) if f.get("tooltip_key") else ""),
+            Td(field_label(f), (info_tip(t(f["tooltip_key"]), glyph="?") if f.get("tooltip_key") else ""),
                P(f["help_text"], cls="form-hint") if f.get("help_text") else None, cls="detail-label"),
             cell,
         )
