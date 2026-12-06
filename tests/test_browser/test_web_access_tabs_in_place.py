@@ -6,6 +6,9 @@ import pytest
 
 pytestmark = pytest.mark.browser
 
+_HEADINGS = {"status": "Remote Access", "website": "Remote Access", "accounting": "Remote Access",
+             "payments": "Online Payments"}
+
 
 def test_tabs_swap_without_reloading_the_page(page, ui_server, monkeypatch):
     import celerp.gateway.state as gw_state
@@ -30,4 +33,11 @@ def test_tabs_swap_without_reloading_the_page(page, ui_server, monkeypatch):
         assert page.locator("#cloud-tabbed .settings-tabs").count() == 1
         if key != "status":
             assert key in page.url or key == "payments" and "payments" in page.url
+        # The heading names the page the tab opens, never the one it was switched from.
+        assert page.locator("h1").count() == 1
+        assert page.locator("h1").inner_text().strip() == _HEADINGS[key], key
     assert page.locator(".settings-tabs a.tab--active").count() == 1
+    # Back returns to Payments, and its heading with it.
+    page.go_back()
+    page.wait_for_url("**/settings/payments")
+    page.wait_for_function("(h) => (document.querySelector('h1') || {}).innerText === h", arg=_HEADINGS["payments"])

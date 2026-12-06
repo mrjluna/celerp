@@ -6,7 +6,7 @@
   "routes": ["/settings/payments"],
   "permission": "manage_integrations",
   "order": 11,
-  "checked": "75c658365ff92668d9e255792d01af25c6719569eef39570c8064f7ec298ef7d",
+  "checked": "c5c737aa84d661e20bc6a526b6b021900c8447481b079b106d19c801b72ed19d",
   "steps": [
     {
       "text": "{title} lets customers pay your invoices online. {how}",

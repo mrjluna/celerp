@@ -201,8 +201,8 @@ def _page(relay_ok: bool, enabled: bool, deposit_account: str,
     else:
         body = _connected_panel(deposit_account, bank_accounts, saved=saved)
     return Div(
-        page_header(t("nav.payments")),
         Div(
+            page_header(t("nav.payments")),
             _cloud_tabs("payments", has_team_features=has_team_features),
             body,
             _unmatched(unmatched or {}) if relay_ok else "",

@@ -1044,10 +1044,11 @@ def setup_routes(app):
             tab = "status"
 
         return await base_shell(
-            _section_breadcrumb(t("settings_cloud.web_access", lang)),
-            page_header(t("settings_cloud.web_access", lang)),
-            *notice_flash,
-            Div(_cloud_tabs(tab, has_team_features=has_team, lang=lang), content, id=CLOUD_TABBED_ID),
+            # The heading swaps with the tabs, so it names the page a tab opens (Payments has its own).
+            Div(_section_breadcrumb(t("settings_cloud.web_access", lang)),
+                page_header(t("settings_cloud.web_access", lang)),
+                *notice_flash,
+                _cloud_tabs(tab, has_team_features=has_team, lang=lang), content, id=CLOUD_TABBED_ID),
             title=page_title("settings_cloud.web_access"),
             nav_active="web-access",
             lang=lang,
