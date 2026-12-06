@@ -25,8 +25,11 @@ def test_components_filter_tab_and_split_box_layout(page, ui_server, api):
     # Item 3: a "Component" filter tab exists, between Stocked Inventory and Service.
     # Stocked/Non-Stocked spell out "Inventory" so they aren't confused with the Component type.
     page.goto(f"{ui_server}/inventory", wait_until="domcontentloaded")
-    page.wait_for_selector(".inventory-type-tabs", timeout=10000)
-    tabs = [t.strip() for t in page.locator(".inventory-type-tabs .category-tab").all_inner_texts()]
+    page.wait_for_selector("#inventory-content", timeout=10000)
+    # INV-008: no type tabs row; the type is a funnel on its column, with the same labels.
+    assert page.locator(".inventory-type-tabs").count() == 0
+    options = __import__("json").loads(page.locator(".colfilter[data-param=inventory_type]").get_attribute("data-options"))
+    tabs = [label for _, label in options]
     assert "Stocked Inventory" in tabs and "Non-Stocked Inventory" in tabs, tabs
     assert "Stocked" not in tabs and "Non-Stocked" not in tabs, tabs  # old bare labels gone
     assert tabs.index("Component") == tabs.index("Stocked Inventory") + 1, tabs

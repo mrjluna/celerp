@@ -893,7 +893,15 @@ def _inventory_column_filters(eff_schema: list[dict], global_schema: list[dict],
     attribute that has distinct values. Each funnel reloads with ?param=csv (full-dataset filter)."""
     global_keys = {f["key"] for f in global_schema}
     attr_filters = p.get("attr_filters") or {}
-    filters: dict = {}
+    filters: dict = {
+        # Item type was a row of tabs above the table; it is a funnel on its own column now.
+        # An inventory_type URL parameter (one type, or several joined by commas) shows as selected.
+        "inventory_type": {
+            "param": "inventory_type",
+            "options": [(raw, label) for raw, label in _inventory_type_labels().items()],
+            "selected": [v for v in (p.get("inventory_type") or "").split(",") if v],
+        },
+    }
     loc_opts = [(loc.get("id") or loc.get("location_id"), loc.get("name"))
                 for loc in locations if (loc.get("id") or loc.get("location_id"))]
     if loc_opts:
@@ -904,7 +912,7 @@ def _inventory_column_filters(eff_schema: list[dict], global_schema: list[dict],
     for f in eff_schema:
         key = f["key"]
         if key in global_keys:
-            continue  # base fields keep their existing filters (status cards, category/type tabs)
+            continue  # base fields keep their existing filters (status cards, category tabs)
         vals = attribute_facets.get(key)
         if not vals:
             continue
@@ -1296,7 +1304,6 @@ async def _inventory_content(
         _holdings_scope_banner(p, holdings_total, currency, holdings_missing),
         _filter_scope_banner(p),
         _category_tabs(category_counts, p, total_scoped=total_scoped, label_map=category_label_map),
-        _inventory_type_tabs(p),
         _valuation_bar(aggregates, currency, lang),
         _inventory_status_cards(count_by_status, p.get("status", ""), vertical, p, lang=lang,
                                 sold_total=sold_total, sold_total_missing=sold_total_missing,
@@ -1325,6 +1332,7 @@ async def _inventory_content(
         Script(_CLEAR_SELECTION_JS) if p.get("filter") == DEMO_ITEMS_FILTER else None,
         Div(id="modal-container"),
         id="inventory-content",
+        cls="list-page",
     )
 
 
@@ -1332,7 +1340,6 @@ async def _import_export_allowed(request: Request, token: str) -> bool:
     """True when the caller's role holds import_export_data over live company settings."""
     try:
         settings = (await api.get_company(token)).get("settings") or {}
-        cls="list-page",
     except APIError:
         settings = {}
     return role_has_permission(settings, _get_role(request), "import_export_data")
@@ -5547,29 +5554,6 @@ def _inventory_type_labels() -> dict[str, str]:
     """Raw inventory_type slug -> translated display label, built per request."""
     return {raw: display_enum(raw, domain="inventory_type") for raw in _INVENTORY_TYPE_SLUGS}
 
-
-def _inventory_type_tabs(p: dict) -> FT:
-    """Filter tabs for inventory_type (all / stocked / component / service / non_stocked)."""
-    active = p.get("inventory_type", "")
-    _TABS = [("", t("inventory.all_types"))] + [(k, display_enum(k, domain="inventory_type"))
-                                   for k in _INVENTORY_TYPE_SLUGS]
-    base = {k: v for k, v in _base_state(p).items() if k != "inventory_type"}
-
-    def _tab(it: str, label: str) -> FT:
-        state = {**base, "inventory_type": it} if it else base
-        content_url = "/inventory/content" + (f"?{urlencode(state)}" if state else "")
-        page_url = "/inventory" + (f"?{urlencode(state)}" if state else "")
-        return A(
-            label,
-            href=page_url,
-            cls=f"category-tab {'category-tab--active' if active == it else ''}",
-            hx_get=content_url,
-            hx_target="#inventory-content",
-            hx_swap="outerHTML",
-            hx_push_url=page_url,
-        )
-
-    return Div(*[_tab(it, label) for it, label in _TABS], cls="category-tabs inventory-type-tabs", id="inventory-type-tabs")
 # Item fields whose value is a unit name: edited by a unit select, shown via display_unit.
 _UNIT_FIELDS: frozenset[str] = frozenset({"sell_by", "purchase_unit", "weight_unit", "gross_weight_unit"})
 _PAIRED_TABLE: dict[str, str] = {"quantity": "sell_by", "weight": "weight_unit", "gross_weight": "gross_weight_unit", "purchase_unit": "purchase_conversion_factor"}

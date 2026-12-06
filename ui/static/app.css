@@ -808,7 +808,6 @@ input[type="number"] { text-align: right; }
 .data-table input.cell--number:disabled { background: var(--c-bg2); color: var(--c-text2); opacity: 0.55; }
 
 /* Component inventory type — visually distinct (item 3) */
-.inventory-type-tabs .category-tab[href*="inventory_type=component"].category-tab--active { border-bottom-color: var(--c-accent); }
 .badge--component { background: rgba(124,58,237,0.12); color: #6d28d9; border: 1px solid rgba(124,58,237,0.3); }
 /* Component (raw-material) rows get a subtle left accent so they read as distinct (item 3). */
 .data-row--component td:first-child { box-shadow: inset 3px 0 0 #7c3aed; }
