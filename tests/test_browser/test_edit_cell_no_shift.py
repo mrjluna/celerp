@@ -9,6 +9,14 @@ pytestmark = pytest.mark.browser
 _ROWS_JS = "[...document.querySelectorAll('main tr')].map(e => Math.round(e.getBoundingClientRect().y))"
 
 
+def _settle(page) -> None:
+    """Wait until the page is loaded, no htmx request is in flight (a lazy section or the editor
+    itself can still be arriving and move the rows) and the layout has been painted. Network idle
+    is no use: the page keeps a live event stream open."""
+    page.wait_for_function("() => document.readyState === 'complete' && !document.querySelector('.htmx-request')")
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
 def _same(a, b) -> bool:
     """Row tops match to the pixel the editor's border can add."""
     return len(a) == len(b) and all(abs(x - y) <= 1 for x, y in zip(a, b))
@@ -18,12 +26,14 @@ def _same(a, b) -> bool:
 @pytest.mark.parametrize("width", [1280, 390])
 def test_editing_a_company_field_does_not_push_the_rows_below(page, ui_server, label, width):
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{ui_server}/finance/company-details", wait_until="domcontentloaded")
+    page.goto(f"{ui_server}/finance/company-details", wait_until="load")
     row = page.locator(f"tr:has(> :first-child:text-is('{label}'))")
     row.wait_for()
+    _settle(page)
     before = page.evaluate(_ROWS_JS)
     row.locator("td").last.dblclick()
-    page.wait_for_selector("td.cell--editing")
+    page.wait_for_selector("td.cell--editing .cell-edit-actions")
+    _settle(page)
     after = page.evaluate(_ROWS_JS)
     assert _same(after, before), [(a, b) for a, b in zip(before, after) if a != b][:5]
     save = page.locator("td.cell--editing .cell-edit-actions .btn--primary")
@@ -33,6 +43,7 @@ def test_editing_a_company_field_does_not_push_the_rows_below(page, ui_server, l
     assert box["x"] >= 0 and box["x"] + box["width"] <= width
     cancel.click()
     page.wait_for_selector("td.cell--editing", state="detached")
+    _settle(page)
     assert _same(page.evaluate(_ROWS_JS), before)
 
 
