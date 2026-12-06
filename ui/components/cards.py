@@ -3,6 +3,13 @@ from fasthtml.common import Details, Div, H3, Span, Summary
 from ui.components.icons import icon
 
 
+def cell_edit_actions(*buttons):
+    """The Save / Cancel buttons of a table cell being edited. They float under the field instead
+    of sitting in the cell, so opening a dropdown or an editor never makes the row taller and
+    pushes the fields below it down."""
+    return Span(*buttons, cls='cell-edit-actions')
+
+
 def section_header(title, *, icon_name=None, extra=None, collapsible=False):
     tag = Summary if collapsible else Div
     return tag(

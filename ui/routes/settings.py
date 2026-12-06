@@ -17,6 +17,7 @@ from ui.components.icons import icon, import_icon
 from ui.api_client import APIError
 from ui.components.attrs import hx_vals
 from ui.components.shell import base_shell, page_header, flash, toast_header, page_title, error_flash
+from ui.components.cards import cell_edit_actions
 from ui.components.table import EMPTY, editable_cell, searchable_select, unwrap_address
 from celerp.tax_regimes import TAX_TYPES, country_name, missing_pack_refusal, pack_missing, tax_country
 from celerp.services.currencies import KNOWN_CURRENCY_CODES
@@ -2834,19 +2835,19 @@ _SAVE_CANCEL_KEYS = (
 )
 
 
-def _company_cell_buttons(field: str) -> tuple[FT, FT]:
+def _company_cell_buttons(field: str) -> tuple[FT]:
     """Save and Cancel for a company field's edit cell."""
-    return (
+    return (cell_edit_actions(
         Button(t("btn.save"), type="button",
                hx_patch=f"/settings/company/{field}",
                hx_target="closest td", hx_swap="outerHTML",
                hx_include=f"#company-{field}-input",
-               cls="btn btn--primary btn--xs ml-sm cell-save"),
+               cls="btn btn--primary btn--xs cell-save"),
         Button(t("btn.cancel"), type="button",
                hx_get=f"/settings/company/{field}/display",
                hx_target="closest td", hx_swap="outerHTML",
-               cls="btn btn--secondary btn--xs ml-xs cell-cancel"),
-    )
+               cls="btn btn--secondary btn--xs cell-cancel"),
+    ),)
 
 
 def _company_display_cell(field: str, value) -> FT:
