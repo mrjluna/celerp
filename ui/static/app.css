@@ -513,7 +513,9 @@ th.cell--number { font-family: inherit; }
   padding: var(--spacing-xs); background: var(--c-bg2); border: 1px solid var(--c-border);
   border-radius: var(--radius); box-shadow: 0 4px 12px rgba(26,29,46,0.1);
 }
-.doc-section:has(.cell-edit-actions) { overflow: visible; }
+/* A card clips its corners, which would also cut off the box under its last row: while a cell is
+   being edited the card lets it show. */
+.doc-section:has(.cell-edit-actions), .detail-card:has(.cell-edit-actions) { overflow: visible; }
 /* A field in an edit cell fills the cell's line, with no inline gap under it that would grow the row. */
 .cell--editing > .combobox-wrap { display: block; }
 /* A detail card's cell pads its text; its editor already fills the row, so it gets no padding on top. */

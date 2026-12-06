@@ -34,3 +34,62 @@ def test_editing_a_company_field_does_not_push_the_rows_below(page, ui_server, l
     cancel.click()
     page.wait_for_selector("td.cell--editing", state="detached")
     assert _same(page.evaluate(_ROWS_JS), before)
+
+
+
+# Where a user clicks to press the element: its centre, after scrolling the WINDOW to it. None when
+# that point is off screen or another element is on top there. Playwright's own scrolling (and
+# scrollIntoView) would also scroll a card that clips with overflow: hidden, which a user cannot
+# do, so it would find a cut-off button and pass; this does not.
+_USER_POINT_JS = """(el) => {
+  let r = el.getBoundingClientRect();
+  window.scrollBy(0, r.top + r.height / 2 - innerHeight / 2);
+  r = el.getBoundingClientRect();
+  const x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y);
+  return r.width > 0 && x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight && hit && el.contains(hit)
+    ? {x, y} : null;
+}"""
+
+
+def _user_click(page, locator) -> None:
+    point = locator.evaluate(_USER_POINT_JS)
+    assert point, "the button is cut off or covered where a user would click it"
+    page.mouse.click(point["x"], point["y"])
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_save_under_a_cards_last_row_can_be_clicked(page, fresh_company, ui_server, width):
+    """Currency is the last row of a contact's Contact Info card: its Save is not cut off by the
+    card, and clicking it where a user would saves."""
+    r = fresh_company.post("/crm/contacts", json={"name": "Last Row Co"})
+    assert r.status_code in (200, 201), r.text
+    cid = r.json()["id"]
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{ui_server}/contacts/{cid}", wait_until="load")
+    card = page.locator("#contact-info-card")
+    assert card.locator("tr").last.locator("td").first.inner_text().strip() == "Currency"
+    card.locator("td[hx-get$='/field/currency/edit']").click()
+    save = card.locator("td.cell--editing .cell-edit-actions .btn--primary")
+    save.wait_for()
+    card.locator("td.cell--editing .combobox-input").fill("EUR")
+    card.locator("td.cell--editing .combobox-option[data-value='EUR']").click()
+    _user_click(page, save)
+    page.wait_for_selector("#contact-info-card td.cell--editing", state="detached")
+    assert fresh_company.get(f"/crm/contacts/{cid}").json().get("currency") == "EUR"
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_business_type_save_and_cancel_can_be_clicked(page, ui_server, width):
+    """Business type is the last row of Company Details' settings card: Save and Cancel are on
+    screen and not covered. Cancel is clicked for real; saving a business type changes modules."""
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{ui_server}/finance/company-details", wait_until="load")
+    row = page.locator("tr:has(> :first-child:text-is('Business type'))")
+    assert row.locator("xpath=following-sibling::tr").count() == 0, "Business type is no longer a last row"
+    row.locator("td").last.dblclick()
+    save = page.locator("td.cell--editing .cell-edit-actions .btn--primary")
+    cancel = page.locator("td.cell--editing .cell-edit-actions .btn--secondary")
+    save.wait_for()
+    assert save.evaluate(_USER_POINT_JS), "Save is cut off or covered"
+    _user_click(page, cancel)
+    page.wait_for_selector("td.cell--editing", state="detached")
