@@ -1485,7 +1485,9 @@ option.unit-unknown-option { color: var(--c-red, #ef4444); font-style: italic; }
 .import-progress-fill { height: 100%; background: var(--c-green, #22c55e); border-radius: 3px; transition: width 0.3s; }
 
 /* Sticky header for fix table */
-.csv-fix-table thead th { position: sticky; top: 0; z-index: 1; background: var(--c-bg); }
+.csv-fix-table thead th { position: sticky; top: var(--topbar-h, 0px); z-index: 1; background: var(--c-bg); }
+/* In a scroll box the header sticks to the box, not the window, so it needs no room for the top bar. */
+.table-scroll-wrap .csv-fix-table thead th { top: 0; }
 
 /* ─── Badge additions ─────────────────────────────────────────────────── */
 .badge--in-progress { background: rgba(14,165,122,0.15); color: var(--c-accent); border: 1px solid rgba(14,165,122,0.3); }

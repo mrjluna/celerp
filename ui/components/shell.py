@@ -2187,6 +2187,8 @@ _STICKY_HEADER_JS = """
     // or the per-mutation re-pin recaptures the pre-drag width every move and the drag never sticks.
     if(document.body && document.body.classList.contains('col-resizing')) return;
     pauseObserver(function(){
+      // Published on every page, tables or not: other sticky headers (app.css) read it too.
+      var off = topbarH();
       var tables = document.querySelectorAll(SEL);
       for(var i=0;i<tables.length;i++){
         var t = tables[i];
@@ -2195,7 +2197,6 @@ _STICKY_HEADER_JS = """
         if(full && isPinned(t)) unpin(t);
         var rect = t.getBoundingClientRect();
         var theadH = thead.getBoundingClientRect().height;
-        var off = topbarH();
         var shouldPin = rect.top <= off && (rect.bottom - theadH) > off;
         if(shouldPin){
           if(!isPinned(t)) pin(t); else reposition(t);
