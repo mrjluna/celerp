@@ -1853,6 +1853,8 @@ form:has(> #fa-preview:not(:empty)) ~ .empty-state-cta { display: none; }
 #bulk-action-result { margin-top: 6px; }
 .bulk-count { font-size: 14px; font-weight: 600; color: var(--c-accent); min-width: 72px; }
 .form-input--sm { padding: 4px 8px; font-size: 14px; height: 30px; }
+/* The action dropdown in a selection bar is as wide as its longest label, never the full bar. */
+.bulk-toolbar > select.form-input { width: auto; min-width: 200px; max-width: 100%; }
 
 /* ── Upgrade / cloud-gate banner ─────────────────────────────────────── */
 .upgrade-banner {
