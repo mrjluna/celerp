@@ -2256,13 +2256,15 @@ def _chat_view(
                 *_operation_input(str(uuid.uuid4())),
                 # Text input row
                 Div(
-                    Input(
-                        type="text",
+                    Textarea(
                         name="query",
                         id="ai-query-input",
+                        rows="1",
                         placeholder=t("msg.ask_anything_about_your_business_data", lang),
                         cls="ai-input__field",
                         autocomplete="off",
+                        onkeydown="celerpAiQueryKey(event)",
+                        oninput="celerpAiGrow(this)",
                     ),
                     Button(t("btn.send", lang), type="submit", cls="btn btn--primary ai-input__send"),
                     Button(
@@ -2397,6 +2399,21 @@ function celerpAiBeforeRequest() {
     m.scrollTop = m.scrollHeight;
 }
 
+// The query box grows with what is typed, up to its CSS max-height, then scrolls.
+function celerpAiGrow(el) {
+    el.style.height = 'auto';
+    el.style.height = el.scrollHeight + 'px';
+}
+
+// Enter sends (Ctrl/Cmd+Enter too, once); Shift+Enter is a new line.
+function celerpAiQueryKey(e) {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    var form = document.getElementById('ai-chat-form');
+    var send = form.querySelector('.ai-input__send');
+    if (send && !send.disabled) form.requestSubmit(send);
+}
+
 function celerpAiFillQuery(text, needsFiles) {
     if (needsFiles) {
         var fids = document.getElementById('ai-file-ids').value;
@@ -2410,12 +2427,14 @@ function celerpAiFillQuery(text, needsFiles) {
             }
             var inp = document.getElementById('ai-query-input');
             inp.value = text;
+            celerpAiGrow(inp);
             inp.focus();
             return;
         }
     }
     var inp = document.getElementById('ai-query-input');
     inp.value = text;
+    celerpAiGrow(inp);
     inp.focus();
 }
 
@@ -2447,7 +2466,9 @@ function celerpAiRemoveChip(btn, fileId) {
 }
 
 function celerpAiResetForm() {
-    document.getElementById('ai-query-input').value = '';
+    var query = document.getElementById('ai-query-input');
+    query.value = '';
+    celerpAiGrow(query);
     document.getElementById('ai-file-ids').value = '';
     document.getElementById('ai-file-input').value = '';
     document.getElementById('ai-file-chips').replaceChildren();

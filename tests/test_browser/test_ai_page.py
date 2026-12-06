@@ -298,6 +298,22 @@ class TestChatView:
         assert zone.get_attribute("role") == "button"
         assert zone.get_attribute("tabindex") == "0"
 
+    def test_chat_query_shift_enter_is_newline_and_grows(self, page, ui_server):
+        """Shift+Enter adds a line to the query without sending; a long query grows the box."""
+        page.goto(f"{ui_server}/ai", wait_until="load")
+        sent = []
+        page.on("request", lambda r: sent.append(r.url) if r.method == "POST" and "/ai/chat" in r.url else None)
+        box = page.locator("#ai-query-input")
+        box.click()
+        before = box.bounding_box()["height"]
+        box.type("first")
+        box.press("Shift+Enter")
+        box.type("second")
+        assert box.input_value() == "first\nsecond"
+        assert box.bounding_box()["height"] > before
+        page.wait_for_timeout(300)
+        assert sent == []
+
     def test_chat_composer_wraps_on_mobile(self, page, ui_server):
         page.set_viewport_size({"width": 390, "height": 844})
         # Measure after the stylesheet has loaded: at DOMContentLoaded the narrow-screen
