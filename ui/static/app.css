@@ -57,6 +57,8 @@
   --c-chart-5: #b07ce8;
   --c-chart-6: #e8913c;
   --c-sidebar: 220px;
+  /* One height for the top bar and the logo block above the sidebar menu, so they line up. */
+  --bar-h: 44px;
   --c-row-h: 32px;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   /* The printed reports repeat this stack in report_kit.PRINT_CSS: change both together. */
@@ -110,7 +112,7 @@ a:hover { text-decoration: underline; }
 .content-area { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 
 /* ─── Top bar (company switcher) ──────────────────────────────────────── */
-.topbar { display: flex; align-items: center; justify-content: flex-end; padding: 8px 24px; background: var(--c-bg2); border-bottom: 1px solid var(--c-border); height: 44px; gap: 0.75rem;
+.topbar { display: flex; align-items: center; justify-content: flex-end; padding: 8px 24px; background: var(--c-bg2); border-bottom: 1px solid var(--c-border); height: var(--bar-h); gap: 0.75rem;
   /* Stays at the top of the window while the page scrolls under it; the menus it opens (z-index
      80 and 90) stay inside it. The frozen table header sits just below it (--topbar-h, set by JS). */
   position: sticky; top: 0; z-index: 70; }
@@ -219,8 +221,8 @@ a:hover { text-decoration: underline; }
   height: 100vh;
   overflow-y: auto;
 }
-.sidebar-logo-wrap { padding: 0; border-bottom: 1px solid var(--c-border); text-align: center; }
-.sidebar-logo { width: 67%; object-fit: contain; }
+.sidebar-logo-wrap { height: var(--bar-h); padding: var(--spacing-xs) var(--spacing-sm); border-bottom: 1px solid var(--c-border); display: flex; align-items: center; justify-content: center; }
+.sidebar-logo { display: block; max-width: 100%; max-height: calc(var(--bar-h) - var(--spacing-sm) - 1px); width: auto; height: auto; object-fit: contain; }
 .nav-link {
   display: block;
   padding: 9px 16px;
