@@ -152,3 +152,18 @@ def test_logo_fits_the_top_bar_height(page: Page, ui_server, width):
     assert abs(wrap["height"] - bar["height"]) <= 1, (wrap, bar)
     assert logo["y"] >= wrap["y"] and logo["y"] + logo["height"] <= wrap["y"] + wrap["height"], (wrap, logo)
     assert logo["x"] >= wrap["x"] and logo["x"] + logo["width"] <= wrap["x"] + wrap["width"], (wrap, logo)
+
+
+@pytest.mark.parametrize("width", [1440, 1280])
+@pytest.mark.parametrize("path", ["/docs?type=purchase_order&view=drafts&preset=all", "/docs?type=invoice&view=drafts&preset=all", "/docs?type=bill&view=drafts&preset=all"])
+def test_german_document_lists_do_not_scroll_sideways(page: Page, fresh_company, ui_server, width, path):
+    """German column headers fit: the document lists have no horizontal scroll (GEN-062)."""
+    for dt in ("purchase_order", "invoice", "bill"):
+        assert fresh_company.post("/docs", json={"doc_type": dt, "status": "draft", "issue_date": "2026-11-01"}).status_code < 300
+    page.context.add_cookies([{"name": "celerp_lang", "value": "de", "url": ui_server}])
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(path)
+    page.wait_for_selector("#doc-table th", state="attached")
+    page.wait_for_timeout(300)
+    assert page.evaluate("() => [...document.querySelectorAll('*')].some(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible' && e.matches('.table-scroll, .data-table-wrap, main, .content'))") is False
+    assert page.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth")

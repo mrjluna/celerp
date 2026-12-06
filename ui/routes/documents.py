@@ -6161,7 +6161,7 @@ def _doc_table(
                 _th(t("documents.th_last_updated"), "updated") if is_drafts_view else _th(t("documents.th_due"), "due"),
                 *([] if no_money else [_th(t("th.total"), "total", "cell--number"), _th(t("th.outstanding"), "outstanding", "cell--number")]),
                 _th(t("th.status"), "status"),
-                Th(t("documents.accounting_sync")),
+                Th(t("documents.th_accounting_sync"), title=t("documents.accounting_sync")),
             )),
             Tbody(*[_row(d) for d in docs]),
             cls="data-table sticky-head",
