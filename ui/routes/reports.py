@@ -22,6 +22,7 @@ from celerp.services.business_time import business_today
 from celerp.services.periods import fiscal_year_bounds, fiscal_year_start_month
 from celerp.services.permissions import role_has_permission
 from ui.components.encode import safe_url
+from ui.components.report_kit import iso_date_input
 
 
 def _show_margin(request, settings: dict | None) -> bool:
@@ -309,18 +310,10 @@ def _date_filter_bar(base_url: str, date_from: str, date_to: str, active_preset:
 
     custom_form = Form(
         *hidden_params,
-        Input(type="date", name="from", value=date_from, max=date_to or "", cls="date-input", id="dfb-from"),
+        iso_date_input(name="from", value=date_from, cls="date-input", id="dfb-from"),
         Span("--", cls="date-sep"),
-        Input(type="date", name="to", value=date_to, min=date_from or "", cls="date-input", id="dfb-to"),
+        iso_date_input(name="to", value=date_to, cls="date-input", id="dfb-to"),
         Button(t("btn.apply"), type="submit", cls="btn btn--secondary btn--sm"),
-        Script(
-            "(function(){"
-            "var f=document.getElementById('dfb-from'),t=document.getElementById('dfb-to');"
-            "if(!f||!t)return;"
-            "f.addEventListener('change',function(){if(f.value)t.min=f.value;});"
-            "t.addEventListener('change',function(){if(t.value)f.max=t.value;});"
-            "})();"
-        ),
         action=safe_url(base_url),
         method="get",
         cls="date-custom-form",

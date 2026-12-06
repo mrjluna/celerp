@@ -30,7 +30,7 @@ from ui.components.journal import (
     journal_rows, journal_table,
 )
 from ui.components.report_kit import (
-    action_bar, csv_amount, csv_response, date_params, fname_date, href, journal_totals,
+    action_bar, csv_amount, csv_response, date_params, fname_date, href, iso_date_input, journal_totals,
     period_subtitle, plain_error_response, print_shell, report_header, totals_chips,
 )
 from ui.config import get_token as _token
@@ -1006,7 +1006,7 @@ def setup_routes(app):
             data = await api.get_balance_sheet(token, {"as_of": as_of} if as_of else {})
             as_of_form = Form(
                 Label(t("label.as_of_date"), cls="form-label"),
-                Input(type="date", name="as_of", value=as_of, cls="date-input"),
+                iso_date_input(name="as_of", value=as_of, cls="date-input"),
                 Button(t("btn.apply"), type="submit", cls="btn btn--secondary btn--sm"),
                 action=safe_url(_report_path("balance-sheet")), method="get", cls="date-custom-form",
             )

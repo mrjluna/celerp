@@ -22,7 +22,7 @@ from ui.api_client import APIError, error_message
 from ui.components.encode import safe_url
 from ui.components.funds import fund_waiting_banner
 from ui.components.report_kit import (
-    csv_amount, csv_response, date_params, fname_date, period_subtitle, plain_error_response, print_shell,
+    csv_amount, csv_response, date_params, fname_date, iso_date_input, period_subtitle, plain_error_response, print_shell,
 )
 from ui.components.shell import page_header, page_title
 from ui.components.table import fmt_money
@@ -260,7 +260,7 @@ def setup_routes(app):
     def _as_of_form(key: str, as_of: str) -> FT:
         return Div(Form(
             Label(t("label.as_of_date"), cls="form-label"),
-            Input(type="date", name="as_of", value=as_of, cls="date-input"),
+            iso_date_input(name="as_of", value=as_of, cls="date-input"),
             Button(t("btn.apply"), type="submit", cls="btn btn--secondary btn--sm"),
             action=safe_url(_report_path(key)), method="get", cls="date-custom-form",
         ), cls="date-filter-bar")

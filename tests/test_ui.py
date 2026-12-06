@@ -17159,6 +17159,15 @@ class TestFilesSectionRenders:
         for inp in date_inputs:
             assert 'type="date"' not in inp, f"Date filter must use type=text, not type=date: {inp}"
 
+    def test_report_date_filters_are_written_in_iso(self):
+        """Report date filters are ISO text boxes, like the report tables, not locale date pickers."""
+        from ui.routes.reports import _date_filter_bar
+        from fasthtml.common import to_xml
+        html = to_xml(_date_filter_bar("/reports/x", "2026-01-01", "2026-03-31", "custom"))
+        assert 'type="date"' not in html
+        assert html.count('placeholder="YYYY-MM-DD"') == 2
+        assert 'value="2026-01-01"' in html and 'value="2026-03-31"' in html
+
     def test_linked_files_own_files_have_no_linked_ref(self):
         """Own files must have linked_ref='' (shown as '--' in UI)."""
         from ui.components.files import linked_files
