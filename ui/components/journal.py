@@ -15,6 +15,7 @@ callers still choose between.
 
 from __future__ import annotations
 
+import re
 from urllib.parse import quote_plus
 
 from fasthtml.common import *
@@ -159,6 +160,7 @@ def journal_rows(data: dict, *, items: bool, newest_first: bool = True) -> list[
             "ts": str(entry.get("ts") or "")[:10],
             "je_id": entry.get("je_id", ""),
             "doc_id": source.get("doc_id", ""),
+            "doc_ref": source.get("doc_ref", ""),
             "href": module.get("href", ""),
             "source": (source.get("doc_ref") or source.get("doc_id") or module.get("label")
                        or je_source_label(entry)),
@@ -178,6 +180,27 @@ def journal_rows(data: dict, *, items: bool, newest_first: bool = True) -> list[
         for line in entry.get("lines", []):
             out.append({**line, **shared, "kind": "line"})
     return out
+
+
+_VOID_REASONS = (
+    (re.compile(r"Reversed: (.+) voided"), "acct.void_reason_voided"),
+    (re.compile(r"Reversed: (.+) reverted to draft"), "acct.void_reason_reverted"),
+    (re.compile(r"Reversed: (.+) unvoided"), "acct.void_reason_unvoided"),
+)
+
+
+def _void_reason_text(row: dict) -> str:
+    """The reason an entry was voided, in the reader's language and naming the document by
+    its number. Entries posted before the reasons were translated carry English text with
+    the internal document id: a known one is translated, any other keeps its words with the
+    id swapped for the number."""
+    reason = row.get("void_reason") or ""
+    doc_id, number = row.get("doc_id") or "", row.get("doc_ref") or ""
+    for pattern, key in _VOID_REASONS:
+        found = pattern.fullmatch(reason)
+        if found:
+            return t(key, doc=number if found.group(1) == doc_id and number else found.group(1))
+    return reason.replace(doc_id, number) if doc_id and number else reason
 
 
 def _voided(row: dict) -> bool:
@@ -320,7 +343,7 @@ def _entry_cells(row: dict, has_fx: bool, change_fund: dict | None = None) -> li
     opening its panel under the row."""
     memo_bits: list = [Span(row.get("memo", ""))] if row.get("memo") else []
     if _voided(row):
-        reason = row.get("void_reason") or ""
+        reason = _void_reason_text(row)
         memo_bits.append(Span(f"{t('doc.voided')}: {reason}" if reason else t("doc.voided"),
                               cls="badge badge--void"))
     elif change_fund is not None and row.get("origin") and row.get("status") == "posted":

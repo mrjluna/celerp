@@ -103,3 +103,15 @@ def test_item_or_note_translates_module_dict_value():
     note = _item_or_note({"items_status": "untied"})
     html = to_xml(note)
     assert "XX_ITEMS_UNTIED" in html
+
+
+def test_void_reason_names_the_document_by_number_and_old_text_still_reads():
+    from ui.components.journal import _void_reason_text
+
+    row = {"doc_id": "doc:abc123", "doc_ref": "INV-0007"}
+    assert _void_reason_text({**row, "void_reason": "Reversed: doc:abc123 voided"}) == "Reversed: INV-0007 voided"
+    assert _void_reason_text({**row, "void_reason": "Reversed: doc:abc123 unvoided"}) == "Reversed: INV-0007 unvoided"
+    # An older or unknown reason keeps its words, with the internal id swapped for the number.
+    assert _void_reason_text({**row, "void_reason": "Settled on its invoice: doc:abc123"}) == "Settled on its invoice: INV-0007"
+    # No number to show: the text is left as it was written.
+    assert _void_reason_text({"doc_id": "doc:abc123", "void_reason": "Reversed: doc:abc123 voided"}) == "Reversed: doc:abc123 voided"
