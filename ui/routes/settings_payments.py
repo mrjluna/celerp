@@ -36,7 +36,7 @@ from ui.components.table import (
 from ui.i18n import t
 from ui.routes.settings import _check_permission, _token
 from ui.routes.settings_cloud import (
-    _cloud_tabs, _commercial_state, _has_team_features, _relay_has_paid_access,
+    CLOUD_TABBED_ID, _cloud_tabs, _commercial_state, _has_team_features, _relay_has_paid_access,
 )
 
 
@@ -202,9 +202,12 @@ def _page(relay_ok: bool, enabled: bool, deposit_account: str,
         body = _connected_panel(deposit_account, bank_accounts, saved=saved)
     return Div(
         page_header(t("nav.payments")),
-        _cloud_tabs("payments", has_team_features=has_team_features),
-        body,
-        _unmatched(unmatched or {}) if relay_ok else "",
+        Div(
+            _cloud_tabs("payments", has_team_features=has_team_features),
+            body,
+            _unmatched(unmatched or {}) if relay_ok else "",
+            id=CLOUD_TABBED_ID,
+        ),
     )
 
 

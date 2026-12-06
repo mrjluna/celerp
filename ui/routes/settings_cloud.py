@@ -116,6 +116,10 @@ async def _commercial_state(request: Request) -> dict:
     return state
 
 
+# The element holding the Web Access tab bar and the panel under it, as the tabs swap it.
+CLOUD_TABBED_ID = "cloud-tabbed"
+
+
 def _cloud_tabs(active: str, has_team_features: bool = False, lang: str = "en") -> FT:
     tabs = [("status", t("settings.team_url", lang))]
     if has_team_features:
@@ -128,10 +132,16 @@ def _cloud_tabs(active: str, has_team_features: bool = False, lang: str = "en") 
     # not-yet-connected visitor lands amid the plans/features pitch instead of
     # a dead Connect button. Links to its own page (needs live status).
     tabs.append(("payments", t("nav.payments", lang)))
+    def _href(key: str) -> str:
+        return "/settings/payments" if key == "payments" else f"/settings/cloud?tab={key}"
+
+    # The tabs and the panel under them (CLOUD_TABBED_ID) swap in place, and the address follows,
+    # so a tab is still a link that can be opened or shared. Without scripting it is a plain link.
     return Div(
         *[
-            A(label,
-              href="/settings/payments" if key == "payments" else f"/settings/cloud?tab={key}",
+            A(label, href=_href(key),
+              hx_get=_href(key), hx_target=f"#{CLOUD_TABBED_ID}", hx_select=f"#{CLOUD_TABBED_ID}",
+              hx_swap="outerHTML", hx_push_url="true",
               cls=f"tab {'tab--active' if key == active else ''}")
             for key, label in tabs
         ],
@@ -1037,8 +1047,7 @@ def setup_routes(app):
             _section_breadcrumb(t("settings_cloud.web_access", lang)),
             page_header(t("settings_cloud.web_access", lang)),
             *notice_flash,
-            _cloud_tabs(tab, has_team_features=has_team, lang=lang),
-            content,
+            Div(_cloud_tabs(tab, has_team_features=has_team, lang=lang), content, id=CLOUD_TABBED_ID),
             title=page_title("settings_cloud.web_access"),
             nav_active="web-access",
             lang=lang,
