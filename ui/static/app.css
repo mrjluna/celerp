@@ -110,7 +110,10 @@ a:hover { text-decoration: underline; }
 .content-area { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 
 /* ─── Top bar (company switcher) ──────────────────────────────────────── */
-.topbar { display: flex; align-items: center; justify-content: flex-end; padding: 8px 24px; background: var(--c-bg2); border-bottom: 1px solid var(--c-border); height: 44px; gap: 0.75rem; }
+.topbar { display: flex; align-items: center; justify-content: flex-end; padding: 8px 24px; background: var(--c-bg2); border-bottom: 1px solid var(--c-border); height: 44px; gap: 0.75rem;
+  /* Stays at the top of the window while the page scrolls under it; the menus it opens (z-index
+     80 and 90) stay inside it. The frozen table header sits just below it (--topbar-h, set by JS). */
+  position: sticky; top: 0; z-index: 70; }
 .company-switcher { position: relative; }
 .company-switcher-btn { background: var(--c-bg3); border: 1px solid var(--c-border); color: var(--c-text); padding: 5px 12px; border-radius: var(--radius); font-size: 12px; cursor: pointer; }
 .company-switcher-btn:hover { border-color: var(--c-accent); }
@@ -424,7 +427,7 @@ a:hover { text-decoration: underline; }
 @media screen {
   .data-table.sticky-head.hdr-pinned > thead {
     position: fixed;
-    top: 0;
+    top: var(--topbar-h, 0px);
     z-index: 5;
     background: var(--c-bg3);
   }
@@ -432,11 +435,11 @@ a:hover { text-decoration: underline; }
      frozen header drops down by the scrollbar height. Tables with no phantom keep top:0. The
      JS controller adds .has-top-phantom to the table and .top-scroll-pinned to the phantom. */
   .data-table.sticky-head.hdr-pinned.has-top-phantom > thead {
-    top: var(--top-scroll-h);
+    top: calc(var(--topbar-h, 0px) + var(--top-scroll-h));
   }
   .table-top-scroll.top-scroll-pinned {
     position: fixed;
-    top: 0;
+    top: var(--topbar-h, 0px);
     /* Floor at 0 until JS sets the real width right after this class lands - the base rule's
        width:100% would otherwise resolve against the viewport for a moment and clamp scrollLeft. */
     width: 0;

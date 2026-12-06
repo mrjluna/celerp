@@ -54,10 +54,15 @@ def _pinned(page) -> bool:
     return page.evaluate(_PINNED_JS)
 
 
+# The top bar stays at the top of the window, so a frozen header sits just under it: its top is
+# read from the bottom of the bar (the bar is 0 high where a page has none).
+_BAR_BOTTOM_JS = "(document.querySelector('.topbar') ? document.querySelector('.topbar').getBoundingClientRect().bottom : 0)"
+
+
 def _thead_top(page):
     return page.evaluate(
         "() => { var th=document.querySelector('#data-table thead');"
-        " return th ? th.getBoundingClientRect().top : null; }"
+        f" return th ? th.getBoundingClientRect().top - {_BAR_BOTTOM_JS} : null; }}"
     )
 
 
@@ -72,7 +77,7 @@ def _phantom_h(page):
 def _phantom_top(page):
     return page.evaluate(
         "() => { var p=document.querySelector('#data-table-wrap > .table-top-scroll');"
-        " return p ? p.getBoundingClientRect().top : null; }"
+        f" return p ? p.getBoundingClientRect().top - {_BAR_BOTTOM_JS} : null; }}"
     )
 
 

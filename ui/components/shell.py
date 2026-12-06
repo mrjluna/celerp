@@ -2037,6 +2037,16 @@ _STICKY_HEADER_JS = """
 
   function isPinned(t){ return t.classList.contains('hdr-pinned'); }
 
+  // The top bar stays at the top of the window, so a table freezes just below it: its height is
+  // published as --topbar-h (app.css reads it) and the pin test measures from there. A wrapped
+  // phone top bar changes height, so it is read again on every evaluation.
+  function topbarH(){
+    var bar = document.querySelector('.topbar');
+    var h = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+    document.documentElement.style.setProperty('--topbar-h', h + 'px');
+    return h;
+  }
+
   // The phantom top-scrollbar (.table-top-scroll) is a sibling of the table's .table-scroll-wrap,
   // both under #data-table-wrap, and exists only when the table has enough rows to warrant it
   // (ui/components/table.py). When the header freezes, the phantom must freeze stacked directly
@@ -2185,7 +2195,8 @@ _STICKY_HEADER_JS = """
         if(full && isPinned(t)) unpin(t);
         var rect = t.getBoundingClientRect();
         var theadH = thead.getBoundingClientRect().height;
-        var shouldPin = rect.top <= 0 && (rect.bottom - theadH) > 0;
+        var off = topbarH();
+        var shouldPin = rect.top <= off && (rect.bottom - theadH) > off;
         if(shouldPin){
           if(!isPinned(t)) pin(t); else reposition(t);
         } else if(isPinned(t)){
