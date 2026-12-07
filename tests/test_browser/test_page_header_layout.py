@@ -33,7 +33,6 @@ _HEADER_BOXES_JS = """async (header) => {
   const box = el => { const r = el.getBoundingClientRect();
     return {x: r.x, y: r.y, width: r.width, height: r.height}; };
   const boxes = {title: box(header.querySelector('.page-title')),
-                 caption: box(header.querySelector('.search-scope-label')),
                  search: box(header.querySelector('#search-input'))};
   // The inventory toolbar groups its buttons in a wrapper the status view swaps; count the shown ones.
   for (const b of header.querySelectorAll('.page-actions .btn')) if (b.getClientRects().length) boxes['button ' + b.innerText] = box(b);
@@ -63,7 +62,8 @@ def test_list_page_header_stacks_without_overlap(page: Page, fresh_company, ui_s
     _open(page, ui_server, lang, width, path)
     header = page.locator(".page-header")
     boxes = header.evaluate(_HEADER_BOXES_JS)
-    assert len(boxes) >= 6, boxes.keys()
+    # The search scope reads inside the box (GEN-075), so the header holds no caption box.
+    assert len(boxes) >= 5, boxes.keys()
 
     for name, b in boxes.items():
         assert b["x"] >= 0 and b["x"] + b["width"] <= width + 0.5, f"{name} off screen: {b}"
@@ -72,10 +72,9 @@ def test_list_page_header_stacks_without_overlap(page: Page, fresh_company, ui_s
         for other in names[i + 1:]:
             assert not _overlap(boxes[a], boxes[other]), f"{a} overlaps {other}: {boxes[a]} {boxes[other]}"
 
-    cap, search, title = boxes["caption"], boxes["search"], boxes["title"]
+    search, title = boxes["search"], boxes["title"]
     assert search["width"] >= 200, f"search box too narrow to type in: {search}"
-    assert 0 <= search["y"] - (cap["y"] + cap["height"]) <= 6, f"caption not directly above the box: {cap} {search}"
-    assert cap["x"] < search["x"] + search["width"] and search["x"] < cap["x"] + cap["width"]
+    assert header.locator("#search-input").get_attribute("aria-label"), "the search box has no accessible name"
     fit = header.locator("#search-input").evaluate(_PLACEHOLDER_FIT_JS)
     if width == 390:
         assert fit["need"] <= fit["have"] + 1, f"placeholder '{fit['text']}' is cut: {fit}"
@@ -83,8 +82,8 @@ def test_list_page_header_stacks_without_overlap(page: Page, fresh_company, ui_s
         # The desktop box keeps its width; a longer placeholder ends in a visible ellipsis.
         assert fit["need"] <= fit["have"] + 1 or fit["overflow"] == "ellipsis", fit
     if width == 390:
-        # Phone: title, then caption over a full-width search, then the buttons.
-        assert cap["y"] >= title["y"] + title["height"], f"caption crowds the title: {title} {cap}"
+        # Phone: title, then a full-width search, then the buttons.
+        assert search["y"] >= title["y"] + title["height"], f"search crowds the title: {title} {search}"
         content = page.locator(".main-content").evaluate(
             "el => { const cs = getComputedStyle(el); return el.clientWidth"
             " - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight); }")

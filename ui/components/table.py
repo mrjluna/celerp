@@ -2785,7 +2785,8 @@ def pagination(page: int, total: int, per_page: int, base_url: str, extra_params
 
 def search_bar(placeholder: str = "", target: str = "#data-table", url: str = "",
                help: FT | None = None, label: str = "", value: str = "") -> FT:
-    placeholder = placeholder or t("table.search_dots")
+    # The scope label reads inside the box when the page gives no placeholder of its own (GEN-075).
+    placeholder = placeholder or label or t("table.search_dots")
     # Enter key → insert comma (for barcode scanner multi-scan: each scan ends with Enter,
     # becoming a comma-separated OR query without submitting the form).
     enter_js = (
@@ -2814,12 +2815,14 @@ def search_bar(placeholder: str = "", target: str = "#data-table", url: str = ""
     )
     # Wrap only when a help affordance is attached (e.g. search_help from
     # ui.components.shell) so pages without one keep their exact markup.
+    if label:
+        # The scope ("Search available inventory") is the box's accessible name, so the on-page
+        # box is told apart from the global header search without a caption floating over it.
+        inp.attrs["aria-label"] = label
     inner = Div(inp, help, cls="page-search-wrap") if help is not None else inp
     if not label:
         return inner
-    # Small centered scope label ("Search available inventory") so the on-page
-    # box is instantly distinguishable from the global header search.
-    return Div(Small(label, cls="search-scope-label"), inner, cls="search-scope")
+    return Div(inner, cls="search-scope")
 
 
 def search_results(fragment: FT, page_url: str, *out_of_band: FT):

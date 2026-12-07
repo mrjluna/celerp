@@ -64,7 +64,10 @@ def test_hide_move_and_reset_show_in_the_side_menu_on_the_same_page(page: Page, 
 
     # The redrawn side menu still folds its groups.
     group = page.locator(f"nav.sidebar .sidebar-group[data-group='{gid}']")
-    expect(group).to_have_class(css_class("sidebar-group--open"))  # groups open by default
+    # A group the page is not in starts closed (GEN-075); the arrow opens it and closes it again.
+    expect(group).not_to_have_class(css_class("sidebar-group--open"))
+    group.locator(".sidebar-group-arrow").click()
+    expect(group).to_have_class(css_class("sidebar-group--open"))
     group.locator(".sidebar-group-arrow").click()
     expect(group).not_to_have_class(css_class("sidebar-group--open"))
     group.locator(".sidebar-group-arrow").click()

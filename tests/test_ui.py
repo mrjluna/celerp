@@ -15492,13 +15492,13 @@ class TestProFormaLabel:
         assert ">Draft<" not in html  # raw "Draft" label not shown (it's "Pro Forma")
 
     def test_search_bar_scope_label(self):
-        """search_bar renders the centered scope label above the box when given one,
-        and keeps the bare input markup when not (no wrapper, no label)."""
+        """search_bar puts its scope label inside the box (placeholder) and keeps it as the box's
+        accessible name when given one (GEN-075), and keeps the bare input markup when not."""
         from ui.components.table import search_bar
         from fasthtml.common import to_xml
         html = to_xml(search_bar(target="#doc-table", url="/docs/search", label="Search invoices"))
-        assert "search-scope-label" in html
-        assert "Search invoices" in html
+        assert 'placeholder="Search invoices"' in html and 'aria-label="Search invoices"' in html
+        assert "search-scope-label" not in html
         bare = to_xml(search_bar(target="#doc-table", url="/docs/search"))
         assert "search-scope" not in bare
 

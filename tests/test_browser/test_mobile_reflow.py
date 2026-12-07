@@ -88,11 +88,10 @@ def test_the_stock_merge_journey_fits_a_phone_screen(page, ui_server, fresh_comp
                            timeout=8000)
     _fits(page, "inventory list")
     for selector in ("select.company-switcher-select", ".sidebar-toggle", ".global-search-input",
-                     "#search-input", ".search-scope-label"):
+                     "#search-input"):
         _on_screen(page, selector, "inventory list")
-    label, box = (page.locator(s).first.bounding_box() for s in (".search-scope-label", "#search-input"))
-    assert abs((label["x"] + label["width"] / 2) - (box["x"] + box["width"] / 2)) <= 2, (
-        "the search label is not centred over its box")
+    # The search scope reads inside the box and names it (GEN-075), so no caption floats over it.
+    assert page.locator("#search-input").get_attribute("aria-label"), "the search box has no accessible name"
 
     # The search box fills its row on a phone.
     assert page.locator("#search-input").bounding_box()["width"] >= 0.75 * width

@@ -24,7 +24,8 @@ from ui.components.posting_accounts import account_picker, distinct_name
 from ui.components.shell import base_shell, page_header, page_title, toast_header
 from ui.components.table import (EMPTY, select_all_th, empty_mark, status_cards, empty_state_cta, format_value, search_bar,
                                  bulk_toolbar, filter_th, display_enum, breadcrumbs, COLUMN_FILTER_JS, doc_href)
-from ui.config import get_token as _token
+from ui.config import get_role as _get_role, get_token as _token
+from celerp.services.permissions import role_has_permission
 from ui.i18n import reconcile_reason, refusal_text, t
 from ui.routes.reports import _company_today, _get_company
 from celerp.services.business_time import business_today
@@ -235,10 +236,21 @@ def _demand_row(l: dict) -> FT:
     )
 
 
-def _demand_table(lines: list[dict], kept_key: str = "") -> FT:
+def _new_production_order(can_create: bool) -> FT | str:
+    """New production order: a draft production order, made the way the documents list makes one."""
+    if not can_create:
+        return ""
+    return Button(t("btn.new_production_order"), hx_post="/docs/create-blank?type=production_order",
+                  hx_swap="none", cls="btn btn--primary")
+
+
+def _demand_table(lines: list[dict], kept_key: str = "", can_create: bool = False) -> FT:
     if not lines:
+        # The shared empty state: one sentence, and the primary action for a user who may take it.
         return Div(
-            P(t("manufacturing.demand_empty"), cls="hint"),
+            empty_state_cta(t("manufacturing.demand_empty"),
+                            t("btn.new_production_order") if can_create else None,
+                            "/docs/create-blank?type=production_order", hx_post=True),
             id="mfg-table",
         )
     return Table(
@@ -496,6 +508,8 @@ def setup_routes(app):
             rows = []
         all_lines = _demand_lines(rows)
         lines = _dp_search(_demand_filter(all_lines, dtype), q)
+        _co = await _get_company(token)
+        can_create = role_has_permission(_co.get("settings") or {}, _get_role(request), "edit_documents")
         body = (
             _intro("chart-column", t("manufacturing.demand_intro")),
             _type_filter_bar(all_lines, dtype),
@@ -509,7 +523,7 @@ def setup_routes(app):
                  "method": "open", "url": "/manufacturing/requirements"},
             ]),
             # The queue swaps in place by #mfg-table; the wrap stays and scrolls it on a narrow screen.
-            Div(_demand_table(lines), cls="table-scroll-wrap"),
+            Div(_demand_table(lines, can_create=can_create), cls="table-scroll-wrap"),
             Script(COLUMN_FILTER_JS),
         )
         return await base_shell(
@@ -518,6 +532,7 @@ def setup_routes(app):
                 search_bar(placeholder=t("manufacturing.search_demand_placeholder"), target="#mfg-table",
                            url=f"/manufacturing/to-make-search?type={dtype}",
                            label=t("manufacturing.search_demand_label")),
+                _new_production_order(can_create),
             ),
             *body,
             title=page_title("manufacturing.demand_planning"),

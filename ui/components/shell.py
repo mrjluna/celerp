@@ -2934,9 +2934,11 @@ _SIDEBAR_JS = """
   document.querySelectorAll('.sidebar-group').forEach(function(g) {
     var key = g.dataset.group;
     var state = saved();
-    // Default open unless user explicitly closed (state[key] === false)
-    if (state[key] !== false) {
+    // The active group stays open; any other opens only when the user opened it (state[key] === true).
+    if (g.classList.contains('sidebar-group--active') || state[key] === true) {
       g.classList.add('sidebar-group--open');
+    } else {
+      g.classList.remove('sidebar-group--open');
     }
     // Arrow toggles open/close; settings link navigates normally
     var arrow = g.querySelector('.sidebar-group-arrow');
@@ -3151,17 +3153,20 @@ def _sidebar(active: str, lang: str = "en", role: str = "owner", request=None, s
         group_label = _nav_group_label(group, lang)
         # Check if any item in the group declares a settings_href
         settings_href = next((i["settings_href"] for i in items if i.get("settings_href")), None)
+        # Every group header lines up the same way: icon and label together on the left, the
+        # chevron (an icon like the rest of the menu) on the right.
+        arrow = Span(icon("chevron-down"), cls="sidebar-group-arrow")
         if settings_href:
             header = Div(
-                A(_menu_icon(group_icons.get(group, "folder")), group_label, href=safe_url(settings_href), cls="sidebar-group-settings-link"),
-                Span("›", cls="sidebar-group-arrow"),
+                A(_menu_icon(group_icons.get(group, "folder")), group_label, href=safe_url(settings_href),
+                  cls="sidebar-group-settings-link sidebar-group-title"),
+                arrow,
                 cls="sidebar-group-header",
             )
         else:
             header = Div(
-                _menu_icon(group_icons.get(group, "folder")),
-                Span(group_label),
-                Span("›", cls="sidebar-group-arrow"),
+                Span(_menu_icon(group_icons.get(group, "folder")), Span(group_label), cls="sidebar-group-title"),
+                arrow,
                 cls="sidebar-group-header",
             )
         sections.append(
