@@ -12237,6 +12237,15 @@ _DOC_CARD_KINDS: dict[str, _DocCard] = {
     "sent": _DocCard("doc.sent", "blue", (("status", "sent"),)),
     "open": _DocCard("connectors.open", "blue", (("status_in", "awaiting_payment,final,partial,sent"),)),
     "converted": _DocCard("status.converted", "green", (("status", "converted"),)),
+    # Goods out with the customer on a memo, or in from the consignor on a consignment in.
+    "out": _DocCard("status.out", "blue", (("status_in", "final,partial,partial_returned,partially_received,received,sent"),)),
+    "in": _DocCard("status.in", "blue", (("status_in", "final,partially_received,received"),)),
+    "partial_returned": _DocCard("enum.doc_status.partial_returned", "yellow", (("status", "partial_returned"),)),
+    "closed": _DocCard("enum.doc_status.closed", "green", (("status", "closed"),)),
+    # A credit memo with a balance still to apply or refund, valued at what is left of it.
+    "unapplied": _DocCard("doc.unapplied", "yellow", (("status_in", "awaiting_payment,final,partial,sent"),),
+                          total="open_credit_total"),
+    "applied": _DocCard("status.applied", "green", (("status", "paid"),)),
     "void": _DocCard("enum.doc_status.void", "gray", (("status", "void"),)),
 }
 
@@ -12247,12 +12256,12 @@ _DOC_CARD_KINDS: dict[str, _DocCard] = {
 _DOC_CARDS: dict[str, tuple[tuple[str, ...], str | None]] = {
     "all": (("all", "draft", "awaiting_payment", "paid", "overdue", "void"), None),
     "invoice": (("pro_forma", "all_issued", "awaiting_payment", "overdue", "unfulfilled", "paid", "void"), "receivable"),
-    "bill": (("draft", "all_issued", "not_stocked", "awaiting_payment", "overdue", "paid", "void"), None),
-    "credit_note": (("draft", "all_issued", "not_restocked", "void"), None),
-    "debit_note": (("draft", "all_issued", "void"), None),
-    "memo": (("draft", "all_issued", "overdue", "converted", "void"), None),
-    "consignment_in": (("draft", "all_issued", "overdue", "converted", "void"), None),
-    "purchase_order": (("draft", "sent", "void"), None),
+    "bill": (("all", "draft", "awaiting_payment", "overdue", "paid", "void"), "status"),
+    "credit_note": (("all", "draft", "all_issued", "unapplied", "applied", "void"), "status"),
+    "debit_note": (("all", "draft", "all_issued", "unapplied", "applied", "void"), "status"),
+    "memo": (("all", "draft", "out", "partial_returned", "overdue", "closed", "void"), "status"),
+    "consignment_in": (("all", "draft", "in", "partial_returned", "closed", "void"), "status"),
+    "purchase_order": (("all", "draft", "sent", "void"), "status"),
     "production_order": (("all", "draft", "open", "void"), None),
     "typed": (("all", "draft", "awaiting_payment", "paid", "overdue", "void"), "status"),
 }
@@ -12294,9 +12303,14 @@ def _doc_status_cards(summary: dict | None, doc_type: str = "", state: dict[str,
         statuses = [s for k, v in card.link if k in ("status", "status_in") for s in v.split(",")]
         if card.count:
             count, total = sm.get(card.count, 0), sm.get(card.total, 0.0) if card.total and totals == "receivable" else None
+            if kind == "all" and totals == "status":
+                # Every listed document but the drafts, in the company currency.
+                total = sum(float(v or 0) for st, v in by_total.items() if st != "draft")
         else:
             count = sum(by_count.get(s, 0) for s in statuses)
-            total = sum(float(by_total.get(s) or 0) for s in statuses) if totals else None
+            # A card valued by its own figure (what is left to apply) reads that; else the face totals.
+            total = (sm.get(card.total, 0.0) if card.total else
+                     sum(float(by_total.get(s) or 0) for s in statuses)) if totals else None
         cards.append({"label": t(card.label, lang), "count": count, "total": total, "color": card.color,
                       "_url": f"{base_url}&{urlencode(card.link)}" if card.link else base_url, "_active_key": kind})
     return status_cards(cards, base_url, _doc_card_active(state or {}, doc_type), currency=currency, show_all_card=False)

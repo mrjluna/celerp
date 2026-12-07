@@ -1307,7 +1307,7 @@ async def _inventory_content(
         _valuation_bar(aggregates, currency, lang),
         _inventory_status_cards(count_by_status, p.get("status", ""), vertical, p, lang=lang,
                                 sold_total=sold_total, sold_total_missing=sold_total_missing,
-                                currency=currency),
+                                currency=currency, cost_by_status=valuation.get("cost_by_status")),
         _bulk_toolbar(locations, p, total_items, settings=_settings, role=role,
                       connected_connectors=connected_connectors),
         Div(
@@ -5405,7 +5405,8 @@ def _vertical_status_card_defs(vertical: str) -> list[tuple[str, str, str]]:
 
 
 def _inventory_status_cards(count_by_status: dict, active_status: str, vertical: str = "", p: dict | None = None, lang: str = "en",
-                            sold_total: float | None = None, sold_total_missing: int = 0, currency: str | None = None) -> FT:
+                            sold_total: float | None = None, sold_total_missing: int = 0, currency: str | None = None,
+                            cost_by_status: dict | None = None) -> FT:
     """Status cards driven by backend count_by_status dict (scoped to active category/status filter).
 
     When a specific status filter is active (sold/archived/etc.), shows a single
@@ -5433,11 +5434,14 @@ def _inventory_status_cards(count_by_status: dict, active_status: str, vertical:
         return status_cards([card], base_url, active_status, currency=currency)
 
     _CARD_DEFS = _vertical_status_card_defs(vertical)
+    # Each card's value is its rows at cost, only for a role that may see costs (cost_by_status
+    # is absent otherwise); drafts are never valued.
     cards = [
-        {"label": t(label_key, lang), "count": count_by_status.get(key, 0), "status": key, "color": color}
+        {"label": t(label_key, lang), "count": count_by_status.get(key, 0), "status": key, "color": color,
+         "total": (float(cost_by_status.get(key) or 0) if cost_by_status is not None and key != "draft" else None)}
         for key, label_key, color in _CARD_DEFS
     ]
-    return status_cards(cards, base_url, active_status or None)
+    return status_cards(cards, base_url, active_status or None, currency=currency)
 
 
 def _inventory_empty_state(p: dict, settings: dict, role: str) -> FT:

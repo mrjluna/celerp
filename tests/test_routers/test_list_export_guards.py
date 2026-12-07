@@ -390,7 +390,8 @@ def test_summary_line_says_how_many_documents_are_left_out_of_the_totals():
     # documents of the card set they leave out, even where the summary only counts.
     cards = {"unvalued_count": 4}
     assert _doc_cards_unvalued(cards, "quotation") == 4 and _doc_cards_unvalued(cards, "invoice") == 4
-    assert _doc_cards_unvalued(cards, "memo") == 0 and _doc_cards_unvalued(cards, "receipt") == 4
+    # Memo cards total by status too (GEN-070), so they count what they leave out.
+    assert _doc_cards_unvalued(cards, "memo") == 4 and _doc_cards_unvalued(cards, "receipt") == 4
     assert "4 not in the totals" in to_xml(_doc_summary_line({"type": "quotation"}, {"unvalued_count": 3}, cards, lang="en"))
 
 
