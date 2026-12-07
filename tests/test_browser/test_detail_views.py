@@ -80,8 +80,8 @@ def test_a_draft_still_saves_from_a_tab(page, ui_server, api):
     open_tab(page, "items")
     open_tab(page, "terms")
     expect(box).to_have_value("Deliver after 10")
-    box.blur()
-    page.wait_for_timeout(800)
+    with page.expect_response(lambda r: "/field/customer_note" in r.url and r.request.method == "POST"):
+        box.blur()
     assert api.get(f"/docs/{doc_id}").json().get("customer_note") == "Deliver after 10"
 
 

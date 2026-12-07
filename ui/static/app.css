@@ -3953,3 +3953,4 @@ details[open] > .section-header .section-chevron { transform: rotate(0deg); }
 .list-toolbar > .column-manager-row { margin: 0 0 0 auto; }
 .list-footer { display: flex; flex-direction: column; gap: var(--spacing-xs); margin-top: var(--spacing-sm); }
 .list-footer > * { margin: 0; }
+.section-summary { text-transform: none; letter-spacing: 0; font-weight: 400; }

@@ -57,7 +57,7 @@ def detail_views(panes, *, label):
     panes = [(k, title, count, kids) for k, title, count, kids in panes if any(kids)]
     def pill(k, count):
         return Span('' if count is None else str(count), cls='tab-count', data_count_for=k,
-                    hidden=count is None and None)
+                    hidden=True if count is None else None)
     tabs = [Button(title, pill(k, count),
                    type='button', role='tab', id=f'dv-tab-{k}', aria_controls=f'dv-pane-{k}',
                    aria_selected='true' if i == 0 else 'false', tabindex='0' if i == 0 else '-1',
