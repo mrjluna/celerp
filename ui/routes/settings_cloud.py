@@ -139,7 +139,7 @@ def _cloud_tabs(active: str, has_team_features: bool = False, lang: str = "en") 
     # so a tab is still a link that can be opened or shared. Without scripting it is a plain link.
     return Div(
         *[
-            A(label, href=_href(key),
+            A(label, href=safe_url(_href(key)),
               hx_get=_href(key), hx_target=f"#{CLOUD_TABBED_ID}", hx_select=f"#{CLOUD_TABBED_ID}",
               hx_swap="outerHTML", hx_push_url="true",
               cls=f"tab {'tab--active' if key == active else ''}")

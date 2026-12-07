@@ -6,7 +6,7 @@
   "routes": ["/settings/cloud"],
   "permission": "manage_integrations",
   "order": 1,
-  "checked": "262cbd3e2a5026aae797f8d4f17cc95623ba8e231aee4ba2e3fb58458dcdedb9",
+  "checked": "72233bc583fa06e78441d41d56505cad7d5b9df4c43ba476935609d752bdc89d",
   "steps": [
     {
       "text": "Open {access} from Settings. Celerp Connect adds {backup}: your database is encrypted on this machine before it ever leaves it.",
