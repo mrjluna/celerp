@@ -183,9 +183,9 @@ def journal_rows(data: dict, *, items: bool, newest_first: bool = True) -> list[
 
 
 _VOID_REASONS = (
-    (re.compile(r"Reversed: (.+) voided"), "acct.void_reason_voided"),
-    (re.compile(r"Reversed: (.+) reverted to draft"), "acct.void_reason_reverted"),
-    (re.compile(r"Reversed: (.+) unvoided"), "acct.void_reason_unvoided"),
+    (re.compile(r"Reversed: (\S+) voided"), "acct.void_reason_voided"),
+    (re.compile(r"Reversed: (\S+) reverted to draft"), "acct.void_reason_reverted"),
+    (re.compile(r"Reversed: (\S+) unvoided"), "acct.void_reason_unvoided"),
 )
 
 

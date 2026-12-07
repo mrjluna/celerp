@@ -113,5 +113,8 @@ def test_void_reason_names_the_document_by_number_and_old_text_still_reads():
     assert _void_reason_text({**row, "void_reason": "Reversed: doc:abc123 unvoided"}) == "Reversed: INV-0007 unvoided"
     # An older or unknown reason keeps its words, with the internal id swapped for the number.
     assert _void_reason_text({**row, "void_reason": "Settled on its invoice: doc:abc123"}) == "Settled on its invoice: INV-0007"
+    # A reason naming more than a document stays whole rather than half translated.
+    assert _void_reason_text({**row, "void_reason": "Reversed: supplier credit note doc:abc123 voided"}) \
+        == "Reversed: supplier credit note INV-0007 voided"
     # No number to show: the text is left as it was written.
     assert _void_reason_text({"doc_id": "doc:abc123", "void_reason": "Reversed: doc:abc123 voided"}) == "Reversed: doc:abc123 voided"
