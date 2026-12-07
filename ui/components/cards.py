@@ -1,5 +1,6 @@
 """Shared record sections, using the document card's header and body styles."""
 from fasthtml.common import A, Button, Details, Div, H3, P, Span, Summary
+from ui.components.encode import safe_url
 from ui.components.icons import icon
 from ui.i18n import t
 
@@ -40,7 +41,7 @@ def empty_section(text, add_label=None, add_href=None):
     """An empty section: a dashed box with one sentence, and an add link only when the caller
     passes one (it passes one only when the user may add)."""
     return Div(P(text, cls='empty-section-text'),
-               A(add_label, href=add_href, cls='empty-section-add') if add_label and add_href else None,
+               A(add_label, href=safe_url(add_href), cls='empty-section-add') if add_label and add_href else None,
                cls='empty-section')
 
 
