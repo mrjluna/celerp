@@ -54,7 +54,7 @@ from ui.module_slots import connected_connector_ids, required_connectors, visibl
 from celerp.output.document_context import prepare_document_output
 from ui.components.activity import EVENT_TYPE_LABELS
 from ui.components.notes import notes_tab as _shared_notes_tab, note_edit_form as _shared_note_edit_form
-from ui.components.cards import section_card, section_header
+from ui.components.cards import detail_views, section_card, section_header
 from ui.components.files import files_error, files_section as _shared_doc_files_section, files_session_expired
 from ui.components.encode import as_js, call, EVENT, html_response, js_value, raw_html, safe_url, THIS, to_markup
 from ui.components.doc_money import ATTRS as DOC_MONEY_ATTRS, redraw_trigger as doc_money_redraw
@@ -4911,7 +4911,7 @@ def setup_routes(app):
                     if total > shown and per_page < _HISTORY_PAGE_SIZES[-1] else None)
         footer = Div(
             Div(Span(t("activity.showing_n_of_total", n=shown, total=total), cls="text-muted"), show_all,
-                cls="history-count gap-sm"),
+                cls="history-count gap-sm", data_pane_count=total),
             cursor_pager(
                 page, per_page,
                 lambda cursor, l: f"{page_path}/history?" + urlencode({**cursor, "per_page": l, **filters}),
@@ -11841,6 +11841,12 @@ async function celerpCsvImport(input, entityId) {
     _not_set_var = f"--not-set:{_json.dumps(t('doc.not_set'))}"
     _party_summary = (_resolve_contact_display(doc, "contact_id").replace("--", "")
                       or doc.get("contact_company_name") or t("doc.not_set"))
+    _doc_files = _enrich_doc_files(doc)
+    _pay_el = _payment_section(doc, bank_accounts=bank_accounts, is_operator=_can_pay, targets=note_targets, tz=tz,
+                         chart_accounts=chart_accounts, fund_open=fund_open)
+    _pay_el = "" if getattr(_pay_el, "tag", "") == "span" else _pay_el
+    _payment_count = len([p for p in (doc.get("payments") or []) if p.get("status") != "deleted"])
+    _type_tab_title = (t("doc.tab_applications") if doc_type in _NOTE_TARGETS else t("documents.payments"))
     _is_sub_template = doc_type in ("subscription_invoice", "subscription_po")
     # The primary action of an issued invoice, bill or credit memo is its own payment or apply
     # form further down; the header points to it (the form keeps its own permission check).
@@ -11939,137 +11945,152 @@ async function celerpCsvImport(input, entityId) {
             icon_name="user", collapsible=True, open=True, body_cls="detail-grid",
             summary=_party_summary, cls="doc-card-party", style=_not_set_var,
         ),
-        # Shipping documents: a full-width Shipment section right above the lines.
-        # The draft carries EVERY field the printouts need (draft shows more, the
-        # papers subtract), laid out as one unmissable grid.
-        (Div(
-            Div(Span(icon("package"), cls="section-icon"), H3(t("page.shipment"), cls="section-title"), cls="section-header"),
-            P(t("shipment.section_hint"), cls="section-hint"),
-            Div(*_shipment_fields(doc, entity_id, is_draft), cls="shipment-grid"),
-            cls="doc-section",
-        ) if pol["customs"] else ""),
-        # Inventory action button - appears just above the line items section, aligned right
-        Div(
-            _receive_return_el or "",
-            cls="doc-inventory-action",
-        ) if _receive_return_el else "",
-        # Line items + price list bar
-        Div(
-            lines_section,
-            # _wpct_ key: widths stored as percentages. Namespaced PER list_type (+ a version bump):
-            # the three list types have different column sets, so a single shared "list" key let one
-            # type's saved widths corrupt another's layout. _v2 discards the old shared prefs once.
-            col_resize_script(
-                "table.doc-lines",
-                f"celerp_dline_wpct_{doc_type}" + (f"_{list_type}" if is_list and list_type else "") + "_v2",
-            ),
-            cls="doc-section doc-section--lines",
-        ),
-        # Totals + optional quotation valid-until
-        Div(
-            Div(Div(t("doc.valid_until"), cls="form-label"), _cell("valid_until", doc.get("valid_until")), cls="form-group") if doc_type == "quotation" else "",
-            total_panel,
-            cls="doc-section doc-section--totals",
-        ),
-        # Payment section (invoices, bills, credit notes - not drafts/voids)
-        _payment_section(doc, bank_accounts=bank_accounts, is_operator=_can_pay, targets=note_targets, tz=tz,
-                         chart_accounts=chart_accounts, fund_open=fund_open),
-        # Terms & Conditions + Note to customer (2 columns). Both are customer-facing, so an
-        # internal money-less doc (production order) hides them - it uses the Internal Notes
-        # section below instead.
-        ("" if is_no_money else Div(
-            Div(
-                Div(Span(icon("file-text"), cls="section-icon"), H3(t("page.terms_conditions"), cls="section-title"), cls="section-header"),
-                *(_tc_dropdown(entity_id, doc, tc_templates or [], doc_type, is_draft) if is_draft and not is_list else [
-                    Div(Div(t("doc.template"), cls="form-label"), P(doc.get("terms_template") or "--", cls="meta-value"), cls="form-group"),
-                ]),
-                Div(
-                    Div(t("doc.terms_text"), cls="form-label"),
-                    Textarea(doc.get("terms_text") or "", name="terms_text", rows="4",
-                             placeholder=t("documents.terms_placeholder"), cls="form-input",
-                             hx_post=f"{_base}/field/terms_text",
-                             hx_trigger="blur", hx_swap="none") if is_draft
-                    else Div(doc.get("terms_text") or "--", cls="meta-value"),
-                    cls="form-group",
-                ),
-                cls="doc-section doc-section--half",
-            ),
-            Div(
-                Div(Span(icon("message-square"), cls="section-icon"),
-                    H3(t("page.note_to_vendor") if _is_vendor_doc else t("page.note_to_customer"), cls="section-title"),
-                    cls="section-header"),
-                P(t("doc.printed_on_pdf"), cls="section-hint"),
-                Div(
-                    Textarea(doc.get("customer_note") or "", name="customer_note", rows="4",
-                             placeholder=t("documents.customer_note_placeholder"), cls="form-input",
-                             hx_post=f"{_base}/field/customer_note",
-                             hx_trigger="blur", hx_swap="none") if is_draft
-                    else Div(doc.get("customer_note") or EMPTY, cls="meta-value"),
-                    cls="form-group",
-                ),
-                cls="doc-section doc-section--half",
-            ),
-            cls="doc-row",
-        )),
-        # Internal information
-        Details(
-            Summary(
-                H2(t("page.additional_internal_information"), cls="internal-section-title"),
-                P(t("doc.not_visible_to_vendor") if _is_vendor_doc else t("doc.not_visible_to_customer"),
-                  cls="internal-section-sub"),
-            ),
-            Div(
-                Div(
-                    Div(Span(icon("notebook-pen"), cls="section-icon"), H3(t("page.internal_notes"), cls="section-title"), cls="section-header"),
-                    _shared_notes_tab(
-                        entity_id=entity_id,
-                        notes=notes or [],
-                        add_url=f"{_base}/notes",
-                        edit_url=f"{_base}/notes/{{note_id}}/edit",
-                        delete_url=f"{_base}/notes/{{note_id}}",
-                        refresh_target=f"#notes-section-{_safe_id(entity_id)}",
-                        note_field="note",
-                        author_field="author_name",
-                        tz=tz,
-                    ),
-                    cls="doc-section doc-section--half",
-                    id=f"notes-section-{_safe_id(entity_id)}",
-                ),
+        # The record's sections as tabs (GEN-065): Items first, then what applies to the type.
+        detail_views([
+            ("items", t("doc.tab_items"), None, (
+                # Shipping documents: a full-width Shipment section right above the lines.
+                # The draft carries EVERY field the printouts need (draft shows more, the
+                # papers subtract), laid out as one unmissable grid.
                 (Div(
-                    Div(Span(icon("handshake"), cls="section-icon"), H3(t("page.sales_commissions"), cls="section-title"), cls="section-header"),
-                    P(t("doc.commission_agent_and_fee_for_this_document_agent_m"), cls="section-hint"),
-                    Div(Div(t("doc.commission_agent"), cls="form-label"), _cell("commission_contact_id", _resolve_contact_display(doc, "commission_contact_id")), cls="form-group"),
-                    Div(Div(t("doc.commission"), cls="form-label"), _cell("commission_rate_pct", doc.get("commission_rate_pct")), cls="form-group"),
-                    cls="doc-section doc-section--half",
-                ) if not _is_vendor_doc else ""),
-                cls="doc-row",
-            ),
-            cls="doc-internal",
-        ),
-        # --- Attachments section ---
-        Details(
-            Summary(
-                H2(t("label.files"), cls="internal-section-title"),
-            ),
-            _doc_files_section("list" if is_list else "doc", entity_id, _enrich_doc_files(doc)),
-            cls="doc-internal",
-        ),
-        # --- GL Impact section (accounting permission only) ---
-        (Div(id=_gl_impact_dom_id(entity_id),
-             hx_get=f"{_base}/gl-impact",
-             hx_trigger="load",
-             hx_swap="outerHTML")
-         if not _is_sub_template and role_has_permission(settings or {}, role, "view_financial_reports") else ""),
-        # --- Related records (what this was created from, and what from it) ---
-        Div(id=_related_dom_id(entity_id),
-            hx_get=f"{_base}/related",
-            hx_trigger="load",
-            hx_swap="outerHTML"),
-        # --- History / Activity section ---
-        Div(id=f"doc-history-{entity_id.replace(':', '-').replace('/', '-')}",
-            hx_get=f"{_base}/history?page=1",
-            hx_trigger="load",
-            hx_swap="outerHTML"),
+                    Div(Span(icon("package"), cls="section-icon"), H3(t("page.shipment"), cls="section-title"), cls="section-header"),
+                    P(t("shipment.section_hint"), cls="section-hint"),
+                    Div(*_shipment_fields(doc, entity_id, is_draft), cls="shipment-grid"),
+                    cls="doc-section",
+                ) if pol["customs"] else ""),
+                # Inventory action button - appears just above the line items section, aligned right
+                Div(
+                    _receive_return_el or "",
+                    cls="doc-inventory-action",
+                ) if _receive_return_el else "",
+                # Line items + price list bar
+                Div(
+                    lines_section,
+                    # _wpct_ key: widths stored as percentages. Namespaced PER list_type (+ a version bump):
+                    # the three list types have different column sets, so a single shared "list" key let one
+                    # type's saved widths corrupt another's layout. _v2 discards the old shared prefs once.
+                    col_resize_script(
+                        "table.doc-lines",
+                        f"celerp_dline_wpct_{doc_type}" + (f"_{list_type}" if is_list and list_type else "") + "_v2",
+                    ),
+                    cls="doc-section doc-section--lines",
+                ),
+                # Totals + optional quotation valid-until
+                Div(
+                    Div(Div(t("doc.valid_until"), cls="form-label"), _cell("valid_until", doc.get("valid_until")), cls="form-group") if doc_type == "quotation" else "",
+                    total_panel,
+                    cls="doc-section doc-section--totals",
+                ),
+            )),
+            ("type", _type_tab_title, _payment_count, (_pay_el,)),
+            ("terms", t("doc.tab_terms_notes"), None, (
+                # Terms & Conditions + Note to customer (2 columns). Both are customer-facing, so an
+                # internal money-less doc (production order) hides them - it uses the Internal Notes
+                # section below instead.
+                ("" if is_no_money else Div(
+                    Div(
+                        Div(Span(icon("file-text"), cls="section-icon"), H3(t("page.terms_conditions"), cls="section-title"), cls="section-header"),
+                        *(_tc_dropdown(entity_id, doc, tc_templates or [], doc_type, is_draft) if is_draft and not is_list else [
+                            Div(Div(t("doc.template"), cls="form-label"), P(doc.get("terms_template") or "--", cls="meta-value"), cls="form-group"),
+                        ]),
+                        Div(
+                            Div(t("doc.terms_text"), cls="form-label"),
+                            Textarea(doc.get("terms_text") or "", name="terms_text", rows="4",
+                                     placeholder=t("documents.terms_placeholder"), cls="form-input",
+                                     hx_post=f"{_base}/field/terms_text",
+                                     hx_trigger="blur", hx_swap="none") if is_draft
+                            else Div(doc.get("terms_text") or "--", cls="meta-value"),
+                            cls="form-group",
+                        ),
+                        cls="doc-section doc-section--half",
+                    ),
+                    Div(
+                        Div(Span(icon("message-square"), cls="section-icon"),
+                            H3(t("page.note_to_vendor") if _is_vendor_doc else t("page.note_to_customer"), cls="section-title"),
+                            cls="section-header"),
+                        P(t("doc.printed_on_pdf"), cls="section-hint"),
+                        Div(
+                            Textarea(doc.get("customer_note") or "", name="customer_note", rows="4",
+                                     placeholder=t("documents.customer_note_placeholder"), cls="form-input",
+                                     hx_post=f"{_base}/field/customer_note",
+                                     hx_trigger="blur", hx_swap="none") if is_draft
+                            else Div(doc.get("customer_note") or EMPTY, cls="meta-value"),
+                            cls="form-group",
+                        ),
+                        cls="doc-section doc-section--half",
+                    ),
+                    cls="doc-row",
+                )),
+            )),
+            ("internal", t("doc.tab_internal"), None, (
+                # Internal information
+                Details(
+                    Summary(
+                        H2(t("page.additional_internal_information"), cls="internal-section-title"),
+                        P(t("doc.not_visible_to_vendor") if _is_vendor_doc else t("doc.not_visible_to_customer"),
+                          cls="internal-section-sub"),
+                    ),
+                    Div(
+                        Div(
+                            Div(Span(icon("notebook-pen"), cls="section-icon"), H3(t("page.internal_notes"), cls="section-title"), cls="section-header"),
+                            _shared_notes_tab(
+                                entity_id=entity_id,
+                                notes=notes or [],
+                                add_url=f"{_base}/notes",
+                                edit_url=f"{_base}/notes/{{note_id}}/edit",
+                                delete_url=f"{_base}/notes/{{note_id}}",
+                                refresh_target=f"#notes-section-{_safe_id(entity_id)}",
+                                note_field="note",
+                                author_field="author_name",
+                                tz=tz,
+                            ),
+                            cls="doc-section doc-section--half",
+                            id=f"notes-section-{_safe_id(entity_id)}",
+                        ),
+                        (Div(
+                            Div(Span(icon("handshake"), cls="section-icon"), H3(t("page.sales_commissions"), cls="section-title"), cls="section-header"),
+                            P(t("doc.commission_agent_and_fee_for_this_document_agent_m"), cls="section-hint"),
+                            Div(Div(t("doc.commission_agent"), cls="form-label"), _cell("commission_contact_id", _resolve_contact_display(doc, "commission_contact_id")), cls="form-group"),
+                            Div(Div(t("doc.commission"), cls="form-label"), _cell("commission_rate_pct", doc.get("commission_rate_pct")), cls="form-group"),
+                            cls="doc-section doc-section--half",
+                        ) if not _is_vendor_doc else ""),
+                        cls="doc-row",
+                    ),
+                    cls="doc-internal",
+                ),
+            )),
+            ("related", t("documents.related_records"), None, (
+                # --- Related records (what this was created from, and what from it) ---
+                Div(id=_related_dom_id(entity_id),
+                    hx_get=f"{_base}/related",
+                    hx_trigger="load",
+                    hx_swap="outerHTML"),
+            )),
+            ("files", t("label.files"), len(_doc_files), (
+                # --- Attachments section ---
+                Details(
+                    Summary(
+                        H2(t("label.files"), cls="internal-section-title"),
+                    ),
+                    _doc_files_section("list" if is_list else "doc", entity_id, _doc_files),
+                    cls="doc-internal",
+                ),
+            )),
+            ("gl", t("doc.tab_gl_impact"), None, (
+                # --- GL Impact section (accounting permission only) ---
+                (Div(id=_gl_impact_dom_id(entity_id),
+                     hx_get=f"{_base}/gl-impact",
+                     hx_trigger="load",
+                     hx_swap="outerHTML")
+                 if not _is_sub_template and role_has_permission(settings or {}, role, "view_financial_reports") else ""),
+            )),
+            ("history", t("documents.history"), None, (
+                # --- History / Activity section ---
+                Div(id=f"doc-history-{entity_id.replace(':', '-').replace('/', '-')}",
+                    hx_get=f"{_base}/history?page=1",
+                    hx_trigger="load",
+                    hx_swap="outerHTML"),
+            )),
+        ], label=t("doc.sections")),
         cls="doc-detail doc-detail--gc",
     )
 
@@ -12117,7 +12138,8 @@ def _doc_related_section(data: dict, entity_id: str) -> FT:
                 cls="data-table doc-card-table"),
             cls="doc-card-group"))
     body = groups or [P(t("documents.related_none"), cls="empty-state-msg")]
-    return Div(heading, *body, id=_related_dom_id(entity_id), cls="doc-section")
+    count = sum(len(data.get(k) or []) for k in ("created_from", "created_to"))
+    return Div(heading, *body, id=_related_dom_id(entity_id), cls="doc-section", data_pane_count=count)
 
 
 def _gl_impact_dom_id(entity_id: str) -> str:

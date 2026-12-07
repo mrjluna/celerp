@@ -1,5 +1,5 @@
 """Shared record sections, using the document card's header and body styles."""
-from fasthtml.common import A, Details, Div, H3, P, Span, Summary
+from fasthtml.common import A, Button, Details, Div, H3, P, Span, Summary
 from ui.components.icons import icon
 
 
@@ -41,3 +41,28 @@ def empty_section(text, add_label=None, add_href=None):
     return Div(P(text, cls='empty-section-text'),
                A(add_label, href=add_href, cls='empty-section-add') if add_label and add_href else None,
                cls='empty-section')
+
+
+def detail_views(panes, *, label):
+    """A record's sections as tabs (GEN-065), built once for every detail page.
+
+    ``panes`` is a list of (key, title, count, children); a pane whose children are all empty
+    is left out, so a tab that does not apply never shows. Every pane stays in the page: a
+    hidden one keeps its unsaved input, and its lazy parts load as before. The first pane is
+    the default; the browser remembers the reader's tab for the page (celerp-page.js).
+    A count of None shows no pill; a lazy pane fills its pill from the [data-pane-count] its
+    content carries once loaded."""
+    panes = [(k, title, count, kids) for k, title, count, kids in panes if any(kids)]
+    tabs = [Button(title, Span('' if count is None else str(count), cls='tab-count',
+                               hidden=count is None and None),
+                   type='button', role='tab', id=f'dv-tab-{k}', aria_controls=f'dv-pane-{k}',
+                   aria_selected='true' if i == 0 else 'false', tabindex='0' if i == 0 else '-1',
+                   data_pane=k, cls='detail-tab')
+            for i, (k, title, count, kids) in enumerate(panes)]
+    return Div(
+        Div(*tabs, role='tablist', aria_label=label, cls='detail-tabs'),
+        *[Div(*kids, id=f'dv-pane-{k}', role='tabpanel', aria_labelledby=f'dv-tab-{k}', data_pane=k,
+              cls='detail-pane', hidden=i > 0 or None)
+          for i, (k, title, count, kids) in enumerate(panes)],
+        cls='detail-views', data_detail_views='1',
+    )

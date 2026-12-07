@@ -243,3 +243,77 @@
   window.celerpResetColumns = celerpResetColumns;
   window.celerpRemoveClosest = celerpRemoveClosest;
 })();
+
+// ---------------------------------------------------------------- detail views (GEN-065)
+// A record's sections as tabs: the server renders the tab bar and every pane; this only shows
+// one pane, moves between tabs by arrow keys, remembers the tab for the page across a reload,
+// and opens the pane an in-page link points into. Hidden panes stay in the page, so their
+// unsaved input and lazy parts are kept.
+(function () {
+  var KEY = 'celerp_detail_tab:';
+  function store(get, k, v) {
+    try { return get ? sessionStorage.getItem(k) : sessionStorage.setItem(k, v); } catch (e) { return null; }
+  }
+  function show(root, key, focus) {
+    var tab = root.querySelector('.detail-tab[data-pane="' + key + '"]');
+    if (!tab) return false;
+    root.querySelectorAll('.detail-tab').forEach(function (b) {
+      var on = b === tab;
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.tabIndex = on ? 0 : -1;
+    });
+    root.querySelectorAll(':scope > .detail-pane').forEach(function (p) {
+      p.hidden = p.dataset.pane !== key && !root.classList.contains('detail-views--list');
+    });
+    if (focus) tab.focus();
+    store(false, KEY + location.pathname, key);
+    return true;
+  }
+  function openTarget(id) {
+    var el = id && document.getElementById(id);
+    var pane = el && el.closest('.detail-pane');
+    if (!pane) return;
+    var root = pane.closest('.detail-views');
+    show(root, pane.dataset.pane);
+    if (root.classList.contains('detail-views--list')) pane.classList.remove('detail-pane--closed');
+    el.scrollIntoView({block: 'start'});
+  }
+  function init(root) {
+    if (root._dv) return;
+    root._dv = true;
+    var saved = store(true, KEY + location.pathname);
+    if (saved) show(root, saved);
+    root.querySelector('.detail-tabs').addEventListener('click', function (ev) {
+      var b = ev.target.closest('.detail-tab');
+      if (b) show(root, b.dataset.pane);
+    });
+    root.querySelector('.detail-tabs').addEventListener('keydown', function (ev) {
+      var tabs = Array.prototype.slice.call(root.querySelectorAll('.detail-tab'));
+      var i = tabs.indexOf(document.activeElement);
+      if (i < 0) return;
+      var n = {ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1}[ev.key];
+      if (n === undefined) return;
+      ev.preventDefault();
+      n = (n + tabs.length) % tabs.length;
+      show(root, tabs[n].dataset.pane, true);
+    });
+  }
+  function initAll() {
+    document.querySelectorAll('[data-detail-views]').forEach(init);
+    if (location.hash) openTarget(location.hash.slice(1));
+  }
+  document.addEventListener('DOMContentLoaded', initAll);
+  document.addEventListener('htmx:afterSettle', function (ev) {
+    initAll();
+    // A lazy pane fills its tab's count once its content arrives.
+    var pane = ev.target.closest && ev.target.closest('.detail-pane');
+    var c = pane && pane.querySelector('[data-pane-count]');
+    if (!c) return;
+    var pill = document.querySelector('#dv-tab-' + pane.dataset.pane + ' .tab-count');
+    if (pill) { pill.textContent = c.dataset.paneCount; pill.hidden = false; }
+  });
+  document.addEventListener('click', function (ev) {
+    var a = ev.target.closest && ev.target.closest('a[href^="#"]');
+    if (a && a.getAttribute('href').length > 1) openTarget(a.getAttribute('href').slice(1));
+  });
+})();

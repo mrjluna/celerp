@@ -589,3 +589,11 @@ def open_more(page) -> None:
     closed = page.locator(".doc-more:not([open]) > summary")
     if closed.count():
         closed.first.click()
+
+
+def open_tab(page, key: str) -> None:
+    """Open a record's section tab (GEN-065) by its pane key, as a reader clicks it."""
+    tab = page.locator(f"#dv-tab-{key}")
+    tab.wait_for(state="attached", timeout=10000)
+    if tab.get_attribute("aria-selected") != "true":
+        tab.click()

@@ -133,15 +133,13 @@ def test_list_detail_loads(page: Page, ui_server: str, api):
 # ── LA-06: Two-column layout ──────────────────────────────────────────────────
 
 def test_list_detail_two_column_layout(page: Page, ui_server: str, api):
-    """LA-06: Detail page has multiple doc-section panels in a doc-row layout."""
+    """LA-06: Detail page shows its party panels (GEN-063: From, then the party card, stacked)."""
     eid = _create_list(api)
     page.goto(f"{ui_server}/lists/{eid}", wait_until="domcontentloaded")
     _no_crash(page, "two-column")
-    # doc-row wrapping doc-section panels
-    doc_row = page.locator(".doc-row").first
-    expect(doc_row).to_be_visible()
-    sections = doc_row.locator(".doc-section")
-    assert sections.count() >= 2, f"Expected >=2 doc-section panels, got {sections.count()}"
+    # The From and party cards, each a doc-section panel
+    expect(page.locator(".doc-section.doc-card-from")).to_be_visible()
+    expect(page.locator(".doc-section.doc-card-party")).to_be_visible()
 
 
 # ── LA-07: Inline-editable cells ─────────────────────────────────────────────

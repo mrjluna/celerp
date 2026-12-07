@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import pytest
 
+from .conftest import open_tab
+
 pytestmark = pytest.mark.browser
 
 
@@ -21,6 +23,7 @@ def test_history_shows_n_of_total_and_show_all(page, ui_server, api):
     for i in range(12):
         assert api.patch(f"/docs/{doc}", json={"fields_changed": {"reference": {"old": None, "new": f"R{i}"}}}).status_code == 200
     page.goto(f"{ui_server}/docs/{doc}", wait_until="domcontentloaded")
+    open_tab(page, "history")
     count = page.locator(".history-count")
     count.wait_for(timeout=10000)
     text = count.inner_text()
@@ -33,6 +36,7 @@ def test_history_shows_n_of_total_and_show_all(page, ui_server, api):
 def test_terms_are_editable_on_a_draft_and_read_only_once_issued(page, ui_server, api):
     doc = _invoice(api)
     page.goto(f"{ui_server}/docs/{doc}", wait_until="domcontentloaded")
+    open_tab(page, "terms")
     page.locator("textarea[name='terms_text']").wait_for(timeout=10000)
     assert page.get_by_text("Printed on the PDF").count() == 1
     assert page.get_by_text("Not visible to the customer").count() == 1

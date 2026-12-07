@@ -13,7 +13,7 @@ from datetime import date
 import pytest
 from playwright.sync_api import Page, expect
 
-from .conftest import wait_for_topbar
+from .conftest import wait_for_topbar, open_tab
 from .test_demo_items_link import _seed_demo_items
 
 pytestmark = pytest.mark.browser
@@ -33,6 +33,7 @@ def _stocked_item(api) -> dict:
 def _gl_section(page: Page, url: str):
     page.goto(url)
     wait_for_topbar(page)
+    open_tab(page, "gl")
     section = page.locator("[id^='doc-gl-impact-'].doc-section")
     expect(section).to_be_visible(timeout=15000)
     return section
@@ -104,6 +105,8 @@ def test_subscription_template_has_no_gl_impact_section(page: Page, fresh_compan
     assert r.status_code in (200, 201), r.text
     page.goto(f"/docs/{r.json()['id']}")
     wait_for_topbar(page)
+    assert page.locator("#dv-tab-gl").count() == 0
+    open_tab(page, "history")
     expect(page.locator(".doc-history, [id^='doc-history-']").first).to_be_visible(timeout=15000)
     page.wait_for_timeout(500)
     assert page.locator("[id^='doc-gl-impact-']").count() == 0
