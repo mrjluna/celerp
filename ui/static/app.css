@@ -3873,3 +3873,27 @@ img.receipt-thumb { height: 48px; width: auto; border-radius: 4px; }
   .bank-row input[type=checkbox], .bank-panel-slot, .bulk-toolbar, .bank-search, .bank-views { display: none !important; }
   .print-only { display: block; }
 }
+
+/* Status chip (one component for every record's status) */
+.status-chip { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.5; border: 1px solid transparent; vertical-align: middle; white-space: nowrap; }
+.status-chip--gray { background: var(--c-gray-bg); color: var(--c-slate-dark); border-color: var(--c-border); }
+.status-chip--blue { background: var(--c-blue-light); color: var(--c-blue-dark); border-color: var(--c-blue-border); }
+.status-chip--amber { background: var(--c-amber-badge-bg); color: var(--c-amber-dark); border-color: var(--c-amber-badge-bg); }
+.status-chip--green { background: var(--c-green-badge-bg); color: var(--c-green-text); border-color: var(--c-green-badge-bg); }
+.status-chip--red { background: var(--c-red-bg); color: var(--c-red-text); border-color: var(--c-red-bg); }
+.page-title .status-chip { margin-left: 8px; }
+
+/* Document header: More menu */
+.doc-more { position: relative; display: inline-block; }
+.doc-more > summary { list-style: none; display: inline-flex; align-items: center; gap: 4px; }
+.doc-more > summary::-webkit-details-marker { display: none; }
+.doc-more-menu { position: absolute; left: 0; top: calc(100% + 4px); z-index: 30; min-width: 220px; display: flex; flex-direction: column; gap: 4px; padding: 8px; background: var(--c-bg2); border: 1px solid var(--c-border); border-radius: var(--radius); }
+.doc-more-menu > .btn, .doc-more-menu > form > .btn, .doc-more-menu > details > summary.btn { width: 100%; justify-content: flex-start; }
+.doc-more-divider { border: 0; border-top: 1px solid var(--c-border); margin: 4px 0; }
+
+/* Document summary strip */
+.doc-summary-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); background: var(--c-bg2); border: 1px solid var(--c-border); border-radius: var(--radius); margin-bottom: 16px; }
+.doc-summary-fact { padding: 10px 14px; border-left: 1px solid var(--c-border); min-width: 0; }
+.doc-summary-fact:first-child { border-left: 0; }
+.doc-summary-fact .meta-value { overflow-wrap: anywhere; }
+.doc-summary-fact--key .meta-value { font-weight: 700; }

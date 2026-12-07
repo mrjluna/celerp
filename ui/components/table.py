@@ -105,6 +105,26 @@ def doc_status_badge(doc_type: str | None, status: str | None) -> str | FT:
     return format_value(doc_status_shown(doc_type, status), "badge", domain="doc_status")
 
 
+# The tone of a status chip, by what the status means for the reader: not live (gray), live and
+# waiting (blue), part done (amber), done (green), late (red). Any other status reads blue.
+_CHIP_TONES = {
+    "gray": {"draft", "pro_forma", "void", "cancelled", "converted"},
+    "amber": {"partial", "partially_received", "partial_returned", "partially_returned", "partially_applied"},
+    "green": {"paid", "closed", "received", "returned", "applied", "accepted", "completed", "fulfilled"},
+    "red": {"overdue", "expired"},
+}
+
+
+def status_chip(doc_type: str | None, status: str | None, overdue: bool = False) -> FT | str:
+    """A record's status as a chip, in the user's language, toned by what the status means.
+    ``overdue`` shows a live record past its due date as Overdue."""
+    shown = "overdue" if overdue else doc_status_shown(doc_type, status)
+    if not shown:
+        return ""
+    tone = next((k for k, v in _CHIP_TONES.items() if shown in v), "blue")
+    return Span(display_enum(shown, "doc_status"), cls=f"status-chip status-chip--{tone}", data_status=shown)
+
+
 def format_value(v, fmt: str = "text", currency: str | None = None, domain: str | None = None) -> str | FT:
     """Universal display formatter for table cells and detail pages.
 

@@ -582,3 +582,10 @@ def fresh(install):
     """The module's new install with no owner yet."""
     install.ensure_new()
     return install
+
+
+def open_more(page) -> None:
+    """Open a document's More menu (GEN-064), where its secondary actions sit, if it is closed."""
+    closed = page.locator(".doc-more:not([open]) > summary")
+    if closed.count():
+        closed.first.click()

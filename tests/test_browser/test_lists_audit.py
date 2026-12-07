@@ -26,6 +26,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from .conftest import open_more
+
 pytestmark = pytest.mark.browser
 
 _LIST_TYPES = ["quotation", "transfer", "audit"]
@@ -204,6 +206,7 @@ def test_mark_sent_button_on_issued_quotation(page: Page, ui_server: str, api):
     assert r.status_code in {200, 201, 204}, f"Could not issue list: {r.text}"
     page.goto(f"{ui_server}/lists/{eid}", wait_until="domcontentloaded")
     _no_crash(page, "mark-sent-button")
+    open_more(page)
     mark_sent = page.locator("button:has-text('Mark as Sent')")
     expect(mark_sent).to_be_visible()
 
@@ -215,6 +218,7 @@ def test_duplicate_action(page: Page, ui_server: str, api):
     eid = _create_list(api)
     page.goto(f"{ui_server}/lists/{eid}", wait_until="domcontentloaded")
     _no_crash(page, "pre-duplicate")
+    open_more(page)
     dup_btn = page.locator("button:has-text('Duplicate')")
     expect(dup_btn).to_be_visible()
     dup_btn.click()
@@ -256,6 +260,7 @@ def test_void_action(page: Page, ui_server: str, api):
     page.goto(f"{ui_server}/lists/{eid}", wait_until="domcontentloaded")
     _no_crash(page, "pre-void")
     # Click the Void <details> to expand it
+    open_more(page)
     void_summary = page.locator("summary:has-text('Void')").first
     expect(void_summary).to_be_visible()
     void_summary.click()

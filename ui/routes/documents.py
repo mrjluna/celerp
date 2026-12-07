@@ -35,13 +35,13 @@ from ui.components.list_page import date_range_select, filter_field, filter_pane
 from ui.security import not_permitted_redirect
 from celerp.services.peer_lines import UNRESTRICTED
 from ui.components.funds import ALL as FUND_ALL, DOCUMENT as FUND_DOCUMENT, FundView, document_meta as fund_document_meta, editor as fund_editor, line_cell as fund_line_cell, save_answer as fund_save_answer, set_all as fund_set_all, shows_funds
-from ui.components.table import search_bar, search_results, EMPTY, pagination, per_page_value, server_pager, searchable_select, breadcrumbs, status_cards, empty_state_cta, period_all_time_link, period_empty_text, fmt_money, fmt_rate, format_value, currency_symbol, unwrap_address, col_resize_script, bank_account_options as _bank_account_options, display_cell, editable_cell, empty_mark, display_enum, display_unit, doc_href, doc_status_badge, doc_status_shown
+from ui.components.table import search_bar, search_results, EMPTY, pagination, per_page_value, server_pager, searchable_select, breadcrumbs, status_cards, empty_state_cta, period_all_time_link, period_empty_text, fmt_money, fmt_rate, format_value, currency_symbol, unwrap_address, col_resize_script, bank_account_options as _bank_account_options, display_cell, editable_cell, empty_mark, display_enum, display_unit, doc_href, doc_status_badge, doc_status_shown, status_chip
 from celerp.services.background import spawn_background
 from celerp.services.payments import dispute_status_key
 from celerp.services.record_quantities import TEMPLATE_DOC_TYPES
 from celerp.services.document_lines import line_item_id
 from celerp.services.business_time import business_today
-from celerp.services.doc_balance import MEMO_DRAW_STATUSES, doc_tax, doc_value, is_awaiting_payment, is_owed, outstanding_balance
+from celerp.services.doc_balance import MEMO_DRAW_STATUSES, doc_tax, doc_value, is_awaiting_payment, is_overdue_document, is_owed, outstanding_balance
 from celerp.services.record_quantities import FULFILLABLE_STATUSES, RECEIVABLE_STATUSES
 from celerp.services.money import document_line_amount, to_decimal, to_stored_float, round_money, currency_dp, rate_dp
 from celerp.services.pricing import DEFAULT_PRICE_LIST_NAME, line_price_list, resolve_price
@@ -2946,8 +2946,9 @@ def setup_routes(app):
             line_suggestions = await _po_line_suggestions(token, doc)
         doc_funds = await _doc_funds(token, doc, _co_settings)
         return await base_shell(
-            breadcrumbs([(t("nav.dashboard"), "/dashboard"), (section_label, section_url), (f"{status_label} {doc_ref}", None)]),
-            page_header(f"{type_label} - {status_label} {doc_ref}"),
+            breadcrumbs([(t("nav.dashboard"), "/dashboard"), (section_label, section_url), (f"{type_label} {doc_ref}", None)]),
+            page_header(Span(f"{type_label} {doc_ref}", " ",
+                             status_chip(doc_type, status, is_overdue_document(doc, business_today(tz).isoformat())))),
             _doc_detail(doc, locations=locations, ledger=ledger, price_lists=price_lists, tc_templates=tc_templates, tz=tz, company_taxes=company_taxes, bank_accounts=bank_accounts, company_locations=company_locations, role=_get_role(request), settings=_co_settings, connected_connectors=_co_connectors, item_categories=item_categories, notes=doc_notes, company_currency=company_currency, free_send_offer=(False if _token_bound else _free_send_offer(token)), email_used=_email_used, email_quota=_email_quota, email_resets_on=_email_resets_on, share_enabled=_token_bound, share_active=_share_active, payments_on=_payments_on, item_status_map=item_status_map, item_status_doc_map=item_status_doc_map, item_meta_map=item_meta_map, chart_accounts=chart_accounts, contact_shipping_addresses=contact_shipping_addresses, line_suggestions=line_suggestions, line_identifier_mode=_ident_mode, relay_error=_relay_error, note_targets=note_targets, original=original, draw_targets=draw_targets, funds=doc_funds,
                         fund_open=await _doc_fund_open(token, doc, _co_settings)),
             title=f"{type_label} {doc_ref} - Celerp",
@@ -7826,6 +7827,100 @@ def subscription_meta_cells(doc: dict) -> tuple:
     )
 
 
+def _ft_text(el) -> str:
+    """The plain text an element shows (its string children, depth first)."""
+    if isinstance(el, str):
+        return el
+    return "".join(_ft_text(c) for c in getattr(el, "children", ()) or ())
+
+
+def _header_actions(items: list, primary_fallback=None) -> list:
+    """The document header's actions, in order: ONE primary button, Send, More (every other
+    action, then a divider and the destructive ones in red), so nothing the page offered is
+    dropped and each keeps its own attributes. Dialogs and scripts stay outside the menu.
+    ``primary_fallback`` is the primary button when no action is already primary."""
+    primary = send = None
+    more, danger, outside = [], [], []
+    send_labels = {t("btn.send"), t("account.doc_send_offer_button")}
+    for el in items:
+        if not el:
+            continue
+        tag = getattr(el, "tag", "")
+        cls = (getattr(el, "attrs", {}) or {}).get("class", "") or ""
+        if tag in ("script", "dialog") or not tag:
+            outside.append(el)
+        elif primary is None and "btn--primary" in cls.split():
+            primary = el
+        elif send is None and tag == "button" and _ft_text(el).strip() in send_labels:
+            send = el
+        elif tag == "details" and "void-section" in cls and "btn--danger" in str(el.children[0].attrs.get("class", "")):
+            danger.append(el)
+        else:
+            more.append(el)
+    primary = primary or primary_fallback
+    menu = ""
+    if more or danger:
+        menu = Details(
+            Summary(t("btn.more"), icon("chevron-down"), cls="btn btn--secondary", aria_haspopup="menu"),
+            Div(*more, Hr(cls="doc-more-divider") if more and danger else "", *danger, cls="doc-more-menu"),
+            cls="doc-more",
+        )
+    return [x for x in (primary, send, menu) if x] + outside
+
+
+def _doc_summary_strip(doc: dict, currency: str, cell, outstanding, original: dict | None = None,
+                       price_list_name: str | None = None) -> FT | str:
+    """The bordered strip of a document's key facts, the key amount last and bold. ``cell``
+    renders a field as the page does (click to edit where the page allows it), and an empty
+    fact reads Not set."""
+    doc_type = doc.get("doc_type") or ""
+    not_set = t("doc.not_set")
+
+    def fact(label: str, value, key: bool = False) -> FT:
+        shown = value if (value not in (None, "") and not (isinstance(value, str) and not value.strip())) else not_set
+        return Div(Div(label, cls="meta-label"), Div(shown, cls="meta-value"),
+                   cls="doc-summary-fact" + (" doc-summary-fact--key" if key else ""))
+
+    def money(v):
+        return fmt_money(float(v or 0), currency) if v not in (None, "") else None
+
+    def edit(field: str, value) -> FT:
+        """The page's own cell for a field (click to edit where allowed), reading Not set when empty."""
+        out = cell(field, value)
+        if value in (None, "") and hasattr(out, "children"):
+            out.children = (Span(not_set, cls="text-muted"),)
+        return out
+
+    ref = edit("reference", doc.get("reference"))
+    issue = edit("issue_date", doc.get("issue_date") or doc.get("date"))
+    due = edit("due_date", doc.get("due_date"))
+    total = money(doc_value(doc, "total"))
+    if doc_type == "quotation" or (doc_type == "list" and doc.get("list_type") == "quotation"):
+        facts = [fact(t("doc.reference"), ref), fact(t("doc.issue_date"), issue),
+                 fact(t("doc.valid_until"), edit("valid_until", doc.get("valid_until"))),
+                 fact(t("doc.currency"), currency), fact(t("doc.price_list"), price_list_name),
+                 fact(t("th.total"), total, key=True)]
+    elif doc_type in ("invoice", "bill"):
+        facts = [fact(t("doc.reference"), ref), fact(t("doc.issue_date"), issue), fact(t("doc.due_date"), due),
+                 fact(t("doc.payment_terms"), doc.get("payment_terms")), fact(t("th.total"), total),
+                 fact(t("doc.balance_due"), money(outstanding), key=True)]
+    elif doc_type in ("memo", "consignment_in"):
+        facts = [fact(t("doc.reference"), ref), fact(t("doc.issue_date"), issue), fact(t("doc.return_by"), due),
+                 fact(t("th.items"), str(len(doc.get("line_items") or []))), fact(t("th.value"), total, key=True)]
+    elif doc_type in ("credit_note", "debit_note"):
+        orig = (A(original.get("ref_id") or original.get("doc_number") or doc.get("original_doc_id"),
+                  href=safe_url(doc_href(doc["original_doc_id"])), cls="table-link") if original else None)
+        facts = [fact(t("doc.original_document"), orig), fact(t("doc.issue_date"), issue),
+                 fact(t("th.total"), total), fact(t("doc.unapplied"), money(outstanding), key=True)]
+    elif doc_type == "purchase_order":
+        facts = [fact(t("label.reference"), ref), fact(t("doc.order_date"), issue),
+                 fact(t("doc.expected_date"), due), fact(t("doc.currency"), currency),
+                 fact(t("th.total"), total, key=True)]
+    else:
+        return ""
+    return Div(*facts, cls="doc-summary-strip")
+
+
 def _doc_detail(doc: dict, locations: list | None = None, ledger: list | None = None, price_lists: list | None = None, tc_templates: list | None = None, tz: str = "UTC", company_taxes: list | None = None, bank_accounts: list | None = None, company_locations: list | None = None, role: str = "owner", settings: dict | None = None, item_categories: dict | None = None, notes: list | None = None, company_currency: str = "USD", suppress_doc_actions: bool = False, extra_left_actions: list | None = None, extra_right_actions: list | None = None, suppress_pdf: bool = False, free_send_offer: bool = False, email_used: int = 0, email_quota: int = 0, email_resets_on: str | None = None, share_enabled: bool = False, share_active: bool = False, payments_on: bool = False, item_status_map: dict | None = None, item_status_doc_map: dict | None = None, item_meta_map: dict | None = None, chart_accounts: list | None = None, contact_shipping_addresses: list | None = None, line_suggestions: dict | None = None, line_identifier_mode: str = "sku", relay_error: bool = False, line_offset: int = 0, line_total: int | None = None, line_limit: int = 100,
                 connected_connectors: set[str] | None = None, note_targets: list | None = None, original: dict | None = None,
                 draw_targets: list | None = None, funds: list | None = None, fund_open: dict | None = None) -> FT:
@@ -8085,7 +8180,7 @@ def _doc_detail(doc: dict, locations: list | None = None, ledger: list | None = 
             elif list_type == "quotation":
                 # Convert is the quote's terminal (closes); Send / Mark-as-sent come from _can_send.
                 action_btns_left.append(Button(t("btn.convert"), hx_post=f"/lists/{entity_id}/action/convert-invoice",
-                                               hx_swap="none", cls="btn btn--secondary",
+                                               hx_swap="none", cls="btn btn--primary",
                                                title=t("documents.tip_convert_quote_close")))
                 action_btns_left.append(Button(t("btn.convert_to_memo"), hx_post=f"/lists/{entity_id}/action/convert-memo",
                                                hx_swap="none", cls="btn btn--secondary",
@@ -11725,19 +11820,27 @@ async function celerpCsvImport(input, entityId) {
             _contact_rows.append(Div(Div(t("doc.outstanding"), cls="form-label"), Span(fmt_money(float(outstanding_value or 0), currency), id="doc-outstanding", cls="meta-value", **DOC_MONEY_ATTRS), _outstanding_hint, cls="form-group"))
 
     _is_sub_template = doc_type in ("subscription_invoice", "subscription_po")
+    # The primary action of an issued invoice, bill or credit memo is its own payment or apply
+    # form further down; the header points to it (the form keeps its own permission check).
+    _primary_fallback = None
+    if (doc_type in ("invoice", "bill", "credit_note", "debit_note") and status not in ("draft", "void")
+            and _can_pay and _pay_due > 0 and not suppress_doc_actions):
+        _note = _NOTE_TARGETS.get(doc_type)
+        _primary_fallback = A(t(_note["apply_title"]) if _note else t("btn.record_payment"),
+                              href="#doc-payments", cls="btn btn--primary")
 
     return Div(
         list_type_selector,
         Div(
-            Div(*(extra_left_actions or []), *action_btns_left, cls="doc-actions-left"),
-            Div(
-                Div(*action_btns_right, *(extra_right_actions or []), cls="doc-actions-right") if (action_btns_right or extra_right_actions) else "",
-                Span("|", cls="doc-actions-sep") if (action_btns_right or extra_right_actions) else "",
-                Div(*action_btns_print, cls="doc-actions-print"),
-                cls="doc-actions-right-group",
-            ),
+            Div(*_header_actions([*(extra_left_actions or []), *action_btns_left, *action_btns_right,
+                                  *(extra_right_actions or [])], _primary_fallback),
+                cls="doc-actions-left"),
+            Div(Div(*action_btns_print, cls="doc-actions-print"), cls="doc-actions-right-group"),
             cls="doc-actions",
-        ) if (action_btns_left or action_btns_right or action_btns_print) else "",
+        ) if (action_btns_left or action_btns_right or action_btns_print or extra_left_actions
+              or extra_right_actions or _primary_fallback) else "",
+        _doc_summary_strip(doc, currency, _cell, outstanding_value, original,
+                           doc.get("price_list") or (DEFAULT_PRICE_LIST_NAME if is_list and list_type == "quotation" else None)),
         # Online-payment discovery: one muted line under the action row on an
         # unpaid, sendable invoice when payments are not connected. Dismissable
         # for good via localStorage (server state never sees the dismissal).
