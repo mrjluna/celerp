@@ -2951,7 +2951,7 @@ class TestCSSConsistency:
             css,
         )
         assert m, "no fixed-position rule for the pinned sticky-head thead"
-        assert "top: 0" in m.group(0) or "top:0" in m.group(0)
+        assert "top: var(--topbar-h" in m.group(0)
         # The pin is confined to on-screen rendering, never print.
         assert "@media screen" in css
 
@@ -2983,13 +2983,14 @@ class TestCSSConsistency:
             r"\.table-top-scroll\.top-scroll-pinned\s*\{[^}]*position:\s*fixed[^}]*\}", css
         )
         assert pin, "no fixed-position rule for the pinned phantom scrollbar"
-        assert "top: 0" in pin.group(0) or "top:0" in pin.group(0)
-        # (2) the header drop is gated on .has-top-phantom, so a phantom-less table keeps top:0.
+        assert "top: var(--topbar-h" in pin.group(0)
+        # (2) the header drop is gated on .has-top-phantom, so a phantom-less table keeps the topbar height.
         off = re.search(
-            r"\.data-table\.sticky-head\.hdr-pinned\.has-top-phantom\s*>\s*thead\s*\{[^}]*top:\s*var\(--top-scroll-h\)[^}]*\}",
+            r"\.data-table\.sticky-head\.hdr-pinned\.has-top-phantom\s*>\s*thead\s*\{.*?--top-scroll-h.*?\}",
             css,
+            re.S,
         )
-        assert off, "header offset rule must require .has-top-phantom and use var(--top-scroll-h)"
+        assert off, "header offset rule must require .has-top-phantom and use --top-scroll-h"
         # (3) the phantom height is single-sourced through the CSS variable.
         assert re.search(r"--top-scroll-h:\s*16px", css), "no --top-scroll-h definition"
         assert re.search(r"\.table-top-scroll\s*\{[^}]*height:\s*var\(--top-scroll-h\)", css), \
