@@ -2780,7 +2780,8 @@ def pagination(page: int, total: int, per_page: int, base_url: str, extra_params
     def _href(offset: int, limit: int) -> str:
         return f"{base_url}?page={offset // limit + 1}&per_page={limit}{suffix}"
 
-    return server_pager((page - 1) * per_page, per_page, total, _href)
+    # A list page offers 20, 50 or 100 rows a page (GEN-069); a larger per_page in the URL still works.
+    return server_pager((page - 1) * per_page, per_page, total, _href, page_sizes=(20, 50, 100))
 
 
 def search_bar(placeholder: str = "", target: str = "#data-table", url: str = "",

@@ -3946,3 +3946,10 @@ details[open] > .section-header .section-chevron { transform: rotate(0deg); }
 /* A void document (GEN-067): its key amount is struck through. */
 .doc-detail--void .doc-summary-fact--key .meta-value { text-decoration: line-through; color: var(--c-text2); }
 .gl-impact-none { margin: var(--spacing-sm) 14px; }
+
+/* List pages (GEN-069): one row of filters with Columns; under the table a footer with the
+   totals of every match, then the pager. */
+.list-toolbar { display: flex; align-items: flex-end; gap: var(--spacing-sm); flex-wrap: wrap; margin-bottom: var(--spacing-sm); }
+.list-toolbar > .column-manager-row { margin: 0 0 0 auto; }
+.list-footer { display: flex; flex-direction: column; gap: var(--spacing-xs); margin-top: var(--spacing-sm); }
+.list-footer > * { margin: 0; }

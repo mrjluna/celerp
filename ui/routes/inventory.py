@@ -1304,17 +1304,21 @@ async def _inventory_content(
         _holdings_scope_banner(p, holdings_total, currency, holdings_missing),
         _filter_scope_banner(p),
         _category_tabs(category_counts, p, total_scoped=total_scoped, label_map=category_label_map),
-        _valuation_bar(aggregates, currency, lang),
-        _inventory_filter_bar(p, category_counts, category_label_map, locations, lang),
+        # GEN-069: status cards, then one row of filters with Columns, the table, and a footer
+        # with the totals of every match above the pager.
         _inventory_status_cards(count_by_status, p.get("status", ""), vertical, p, lang=lang,
                                 sold_total=sold_total, sold_total_missing=sold_total_missing,
                                 currency=currency, cost_by_status=valuation.get("cost_by_status")),
+        Div(
+            _inventory_filter_bar(p, category_counts, category_label_map, locations, lang),
+            Div(
+                _column_manager(eff_schema, p, active_cat, visible_cols, keep_open=col_manager_open),
+                cls="column-manager-row",
+            ),
+            cls="list-toolbar",
+        ),
         _bulk_toolbar(locations, p, total_items, settings=_settings, role=role,
                       connected_connectors=connected_connectors),
-        Div(
-            _column_manager(eff_schema, p, active_cat, visible_cols, keep_open=col_manager_open),
-            cls="column-manager-row",
-        ),
         P(t("inventory.search_not_found", codes=", ".join(not_found)), cls="flash flash--warning")
         if not_found else None,
         data_table(
@@ -1328,7 +1332,11 @@ async def _inventory_content(
             column_filters=_inventory_column_filters(eff_schema, schema, locations, attribute_facets, p),
             **table_args,
         ) if items else _inventory_empty_state(p, _settings, role),
-        pagination(p["page"], list_total, p["per_page"], "/inventory", extra_params),
+        Div(
+            _valuation_bar(aggregates, currency, lang),
+            pagination(p["page"], list_total, p["per_page"], "/inventory", extra_params),
+            cls="list-footer",
+        ),
         Script(SERVER_FILTER_JS),
         Script(_CLEAR_SELECTION_JS) if p.get("filter") == DEMO_ITEMS_FILTER else None,
         Div(id="modal-container"),
