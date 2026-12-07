@@ -1660,6 +1660,7 @@
   "rpt.opening_tie_out_desc": "Documents imported as already in the opening balances against the ledger",
   "rpt.trial_balance_desc": "Every account's debit and credit totals",
   "search.error": "Search is unavailable right now. Please try again in a moment.",
+  "search.pages": "Pages",
   "search.partial": "Some areas couldn't be searched, so these results may be incomplete. Try the search again in a moment.",
   "search.err_too_long": "Your search is too long. Shorten it to {max} characters or fewer.",
   "settings._a_restart_is_required_for_module_changes_to_take": "Restart Celerp to finish turning modules on or off.",

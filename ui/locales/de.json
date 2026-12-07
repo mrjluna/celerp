@@ -1367,6 +1367,7 @@
   "rpt.opening_tie_out_desc": "Als bereits in den Eröffnungssalden importierte Belege im Vergleich zum Hauptbuch",
   "rpt.trial_balance_desc": "Soll- und Habensummen jedes Kontos",
   "search.error": "Die Suche ist gerade nicht verfügbar. Bitte versuchen Sie es in einem Moment erneut.",
+  "search.pages": "Seiten",
   "search.partial": "Einige Bereiche konnten nicht durchsucht werden, daher sind diese Ergebnisse möglicherweise unvollständig. Versuchen Sie die Suche gleich noch einmal.",
   "search.err_too_long": "Ihre Suche ist zu lang. Kürzen Sie sie auf höchstens {max} Zeichen.",
   "settings._a_restart_is_required_for_module_changes_to_take": "Starten Sie Celerp neu, um das Ein- oder Ausschalten von Modulen abzuschließen.",

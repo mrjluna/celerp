@@ -3049,31 +3049,71 @@ def landing_path(settings: dict | None, role: str) -> str:
     return (first or {}).get("href") or "/settings/general"
 
 
+def _menu_items(settings: dict | None, role: str) -> list[dict]:
+    """The module entries the sidebar shows this role: visible_nav, one per key (the first
+    wins). Two modules may offer the same section: accounting and reports both declare
+    "reports", because the financial reports stay reachable when the reports module is off.
+    Deduplicating after the visibility rule keeps the enabled module's entry."""
+    seen_keys: set[str] = set()
+    items = []
+    for item in visible_nav(settings, role):
+        key = item.get("key", "")
+        if key and key in seen_keys:
+            continue
+        seen_keys.add(key)
+        items.append(item)
+    return items
+
+
+def _footer_links(settings: dict | None, role: str) -> list[tuple[str, str, str, str, str]]:
+    """The sidebar's bottom links this role gets, as (key, href, label key, tooltip key, icon).
+
+    They are not module nav (the company is the tenant, not a Finance feature, and Modules is
+    a surface of its own), so no module declares them and no menu override hides them."""
+    from celerp.services.permissions import role_has_permission
+
+    links = [
+        ("company-details", "/finance/company-details", "nav.company_details", "nav.company_details_tip", "building", "manage_company_settings"),
+        ("settings", "/settings/general", "nav.settings", "nav.settings_tip", "settings", ""),
+        ("modules", "/modules", "nav.modules", "nav.modules_tip", "puzzle", "manage_company_settings"),
+        ("doctor", "/doctor", "nav.doctor", "nav.doctor_tip", "stethoscope", "manage_company_settings"),
+        ("web-access", "/settings/cloud", "msg._web_access", "nav.web_access_tip", "globe", "manage_integrations"),
+    ]
+    return [link[:5] for link in links
+            if not link[5] or role_has_permission(settings or {}, role, link[5])]
+
+
+def _nav_label(item: dict, lang: str) -> str:
+    label_key = item.get("label_key")
+    return t(label_key, lang) if label_key else item.get("label", "")
+
+
+def _nav_group_label(group: str, lang: str) -> str:
+    """A module's group is named by nav.group.<key>; a group no catalog names shows as declared."""
+    label_key = f"nav.group.{group.lower().replace(' ', '_')}"
+    label = t(label_key, lang)
+    return group if label == label_key else label
+
+
+def menu_pages(settings: dict | None, role: str, lang: str) -> list[tuple[str, str]]:
+    """Every page the sidebar links this role to, as (name, href): its entries, each group's
+    settings page and the bottom links. An entry that appears only once its probe answers
+    (probe_href) is left out."""
+    items = _menu_items(settings, role)
+    pages = [(_nav_label(i, lang), i["href"]) for i in items if i.get("href") and not i.get("probe_href")]
+    pages += [(f'{_nav_group_label(i["group"], lang)} ({t("page.settings", lang)})', i["settings_href"])
+              for i in items if i.get("group") and i.get("settings_href")]
+    pages += [(t(label_key, lang), href) for _, href, label_key, _, _ in _footer_links(settings, role)]
+    return pages
+
+
 def _sidebar(active: str, lang: str = "en", role: str = "owner", request=None, settings: dict | None = None) -> FT:
     """Build sidebar entirely from module nav slots + kernel entries."""
     from collections import defaultdict
-    from celerp.services.permissions import role_has_permission
 
     settings = settings or {}
 
-    # Drop what this company cannot see before deduplicating, not after. Two modules
-    # may offer the same section: accounting and reports both declare "reports",
-    # because the financial reports stay reachable when the reports module is off.
-    # Deduplicating first lets a disabled module's entry win the key and then be
-    # filtered out, taking the enabled module's entry with it and leaving the
-    # section missing from the nav altogether.
-    visible = visible_nav(settings, role)
-
-    # Deduplicate by key (first occurrence wins - kernel entries are last, so module wins)
-    seen_keys: set[str] = set()
-    all_items = []
-    for item in visible:
-        k = item.get("key", "")
-        if k and k in seen_keys:
-            continue
-        if k:
-            seen_keys.add(k)
-        all_items.append(item)
+    all_items = _menu_items(settings, role)
 
     active = _resolve_active_nav_key(active, all_items, request=request)
 
@@ -3092,8 +3132,7 @@ def _sidebar(active: str, lang: str = "en", role: str = "owner", request=None, s
 
     def _link(item: dict) -> FT:
         key = item.get("key", "")
-        label_key = item.get("label_key")
-        label = t(label_key, lang) if label_key else item.get("label", "")
+        label = _nav_label(item, lang)
         href = item.get("href", "#")
         is_active = key == active or (not key and href.strip("/") == active)
         if item.get("probe_href"):
@@ -3109,11 +3148,7 @@ def _sidebar(active: str, lang: str = "en", role: str = "owner", request=None, s
     for group, items in grouped.items():
         group_key = group.lower().replace(" ", "_")
         is_active_group = group == active_group
-        # A module's group is named by nav.group.<key>; a group no catalog names shows as declared.
-        label_key = f"nav.group.{group_key}"
-        group_label = t(label_key, lang)
-        if group_label == label_key:
-            group_label = group
+        group_label = _nav_group_label(group, lang)
         # Check if any item in the group declares a settings_href
         settings_href = next((i["settings_href"] for i in items if i.get("settings_href")), None)
         if settings_href:
@@ -3150,40 +3185,11 @@ def _sidebar(active: str, lang: str = "en", role: str = "owner", request=None, s
     else:
         empty_state = []
 
-    # Company Details sits just above Global Config / Web Access in the footer. It is not module nav (the
-    # company is the tenant, not a Finance feature), so it lives with the kernel bottom links rather than
-    # in a module group. (Company files are a tab inside it, not a separate entry.) Admin+ only.
-    settings_link = []
-    if role_has_permission(settings, role, "manage_company_settings"):
-        settings_link.append(
-            A(Span(icon("building"), cls="nav-link__icon"), t("nav.company_details", lang), href="/finance/company-details",
-              title=t("nav.company_details_tip", lang),
-              cls=f"nav-link {'nav-link--active' if active == 'company-details' else ''}"),
-        )
-    settings_link.append(
-        A(Span(icon("settings"), cls="nav-link__icon"), t("nav.settings", lang), href="/settings/general",
-          title=t("nav.settings_tip", lang),
-          cls=f"nav-link {'nav-link--active' if active == 'settings' else ''}"),
-    )
-    # Modules is a top-level surface, not a settings tab: it sits between
-    # Global Config and Web Access.
-    if role_has_permission(settings, role, "manage_company_settings"):
-        settings_link.append(
-            A(Span(icon("puzzle"), cls="nav-link__icon"), t("nav.modules", lang), href="/modules",
-              title=t("nav.modules_tip", lang),
-              cls=f"nav-link {'nav-link--active' if active == 'modules' else ''}"),
-        )
-        settings_link.append(
-            A(Span(icon("stethoscope"), cls="nav-link__icon"), t("nav.doctor", lang), href="/doctor",
-              title=t("nav.doctor_tip", lang),
-              cls=f"nav-link {'nav-link--active' if active == 'doctor' else ''}"),
-        )
-    if role_has_permission(settings, role, "manage_integrations"):
-        settings_link.append(
-            A(Span(icon("globe"), cls="nav-link__icon"), t("msg._web_access", lang), href="/settings/cloud",
-              title=t("nav.web_access_tip", lang),
-              cls=f"nav-link {'nav-link--active' if active == 'web-access' else ''}"),
-        )
+    settings_link = [
+        A(Span(icon(icon_name), cls="nav-link__icon"), t(label_key, lang), href=safe_url(href),
+          title=t(tip_key, lang), cls=f"nav-link {'nav-link--active' if active == key else ''}")
+        for key, href, label_key, tip_key, icon_name in _footer_links(settings, role)
+    ]
     return Nav(
         Div(
             A(Img(src="/static/logo.png", alt="Celerp", cls="sidebar-logo"), href="/dashboard"),

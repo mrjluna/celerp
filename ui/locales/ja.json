@@ -1367,6 +1367,7 @@
   "rpt.opening_tie_out_desc": "期首残高に含まれているとしてインポートした書類と元帳の比較",
   "rpt.trial_balance_desc": "各勘定科目の借方・貸方合計",
   "search.error": "現在検索をご利用いただけません。しばらくしてから再度お試しください。",
+  "search.pages": "ページ",
   "search.partial": "一部の範囲を検索できなかったため、結果が不完全な可能性があります。少し待ってからもう一度検索してください。",
   "search.err_too_long": "検索語が長すぎます。{max} 文字以内に短くしてください。",
   "settings._a_restart_is_required_for_module_changes_to_take": "モジュールの有効化・無効化を完了するには、Celerp を再起動してください。",

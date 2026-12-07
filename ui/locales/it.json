@@ -1367,6 +1367,7 @@
   "rpt.opening_tie_out_desc": "Documenti importati come già nei saldi di apertura rispetto al libro mastro",
   "rpt.trial_balance_desc": "Totali dare e avere di ogni conto",
   "search.error": "La ricerca non è disponibile in questo momento. Riprova tra un istante.",
+  "search.pages": "Pagine",
   "search.partial": "Non è stato possibile cercare in alcune aree, quindi questi risultati potrebbero essere incompleti. Ripeti la ricerca tra un momento.",
   "search.err_too_long": "La ricerca è troppo lunga. Accorciala a {max} caratteri o meno.",
   "settings._a_restart_is_required_for_module_changes_to_take": "Riavvia Celerp per completare l'attivazione o la disattivazione dei moduli.",

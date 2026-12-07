@@ -1367,6 +1367,7 @@
   "rpt.opening_tie_out_desc": "Documents importés comme déjà dans les soldes d'ouverture, comparés au grand livre",
   "rpt.trial_balance_desc": "Les totaux débit et crédit de chaque compte",
   "search.error": "La recherche est indisponible pour le moment. Veuillez réessayer dans un instant.",
+  "search.pages": "Pages",
   "search.partial": "Certaines zones n'ont pas pu être recherchées, ces résultats peuvent donc être incomplets. Relancez la recherche dans un instant.",
   "search.err_too_long": "Votre recherche est trop longue. Raccourcissez-la à {max} caractères au maximum.",
   "settings._a_restart_is_required_for_module_changes_to_take": "Redémarrez Celerp pour terminer l'activation ou la désactivation des modules.",

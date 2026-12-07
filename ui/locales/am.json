@@ -1469,6 +1469,7 @@
   "rpt.opening_tie_out_desc": "በመክፈቻ ቀሪ ሂሳብ ውስጥ እንዳሉ የገቡ ሰነዶች ከመዝገቡ ጋር",
   "rpt.trial_balance_desc": "የእያንዳንዱ ሒሳብ ዴቢት እና ክሬዲት ድምር",
   "search.error": "አሁን ፍለጋ አይገኝም። እባክዎ ከጥቂት ጊዜ በኋላ እንደገና ይሞክሩ።",
+  "search.pages": "ገጾች",
   "search.partial": "አንዳንድ ክፍሎች መፈለግ ስላልተቻለ እነዚህ ውጤቶች ያልተሟሉ ሊሆኑ ይችላሉ። ከትንሽ ቆይታ በኋላ እንደገና ይፈልጉ።",
   "search.err_too_long": "ፍለጋዎ በጣም ረጅም ነው። ወደ {max} ቁምፊዎች ወይም ከዚያ በታች ያሳጥሩት።",
   "settings._a_restart_is_required_for_module_changes_to_take": "ሞጁሎችን ማብራት ወይም ማጥፋትን ለመጨረስ Celerpን እንደገና ያስጀምሩ።",

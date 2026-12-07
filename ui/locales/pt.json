@@ -1367,6 +1367,7 @@
   "rpt.opening_tie_out_desc": "Documentos importados como já incluídos nos saldos de abertura comparados com o razão",
   "rpt.trial_balance_desc": "Os totais de débito e crédito de cada conta",
   "search.error": "A pesquisa está indisponível no momento. Tente novamente em instantes.",
+  "search.pages": "Páginas",
   "search.partial": "Algumas áreas não puderam ser pesquisadas, então estes resultados podem estar incompletos. Tente a pesquisa novamente em instantes.",
   "search.err_too_long": "Sua pesquisa é longa demais. Reduza para {max} caracteres ou menos.",
   "settings._a_restart_is_required_for_module_changes_to_take": "Reinicie o Celerp para concluir a ativação ou desativação dos módulos.",
