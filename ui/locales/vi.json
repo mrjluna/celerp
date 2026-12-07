@@ -9364,5 +9364,16 @@
   "doc.not_visible_to_customer": "Khách hàng không thấy",
   "status.out": "Đã xuất",
   "status.in": "Đã nhận",
-  "status.applied": "Đã áp dụng"
+  "status.applied": "Đã áp dụng",
+  "doc.tab_items": "Mặt hàng",
+  "doc.tab_terms_notes": "Điều khoản và ghi chú",
+  "doc.tab_internal": "Nội bộ",
+  "doc.tab_gl_impact": "Ảnh hưởng sổ cái",
+  "doc.tab_applications": "Áp dụng",
+  "doc.sections": "Các phần",
+  "btn.expand_all": "Mở rộng tất cả",
+  "btn.collapse_all": "Thu gọn tất cả",
+  "doc.view_as_list": "Hiện các phần dạng danh sách",
+  "doc.view_as_tabs": "Hiện các phần dạng thẻ",
+  "doc.voided_on_by": "Đã hủy {date} bởi {user}"
 }

@@ -9364,5 +9364,16 @@
   "doc.not_visible_to_customer": "顧客には表示されません",
   "status.out": "貸出中",
   "status.in": "受入中",
-  "status.applied": "充当済み"
+  "status.applied": "充当済み",
+  "doc.tab_items": "明細",
+  "doc.tab_terms_notes": "条件とメモ",
+  "doc.tab_internal": "社内",
+  "doc.tab_gl_impact": "総勘定元帳への影響",
+  "doc.tab_applications": "充当",
+  "doc.sections": "セクション",
+  "btn.expand_all": "すべて展開",
+  "btn.collapse_all": "すべて折りたたむ",
+  "doc.view_as_list": "セクションを一覧で表示",
+  "doc.view_as_tabs": "セクションをタブで表示",
+  "doc.voided_on_by": "{date} に {user} が無効化"
 }

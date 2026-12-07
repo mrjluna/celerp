@@ -9364,5 +9364,16 @@
   "doc.not_visible_to_customer": "ለደንበኛው አይታይም",
   "status.out": "ወጥቷል",
   "status.in": "ገብቷል",
-  "status.applied": "ተተግብሯል"
+  "status.applied": "ተተግብሯል",
+  "doc.tab_items": "እቃዎች",
+  "doc.tab_terms_notes": "ውሎች እና ማስታወሻዎች",
+  "doc.tab_internal": "ውስጣዊ",
+  "doc.tab_gl_impact": "በሂሳብ መዝገብ ላይ ያለው ተጽዕኖ",
+  "doc.tab_applications": "ተግባራዊ የተደረጉ",
+  "doc.sections": "ክፍሎች",
+  "btn.expand_all": "ሁሉንም ዘርጋ",
+  "btn.collapse_all": "ሁሉንም ሰብስብ",
+  "doc.view_as_list": "ክፍሎችን እንደ ዝርዝር አሳይ",
+  "doc.view_as_tabs": "ክፍሎችን እንደ ትሮች አሳይ",
+  "doc.voided_on_by": "በ{date} በ{user} ተሰርዟል"
 }

@@ -9364,5 +9364,16 @@
   "doc.not_visible_to_customer": "Non visibile al cliente",
   "status.out": "Uscito",
   "status.in": "Entrato",
-  "status.applied": "Applicato"
+  "status.applied": "Applicato",
+  "doc.tab_items": "Articoli",
+  "doc.tab_terms_notes": "Termini e note",
+  "doc.tab_internal": "Interno",
+  "doc.tab_gl_impact": "Impatto sulla contabilità",
+  "doc.tab_applications": "Applicazioni",
+  "doc.sections": "Sezioni",
+  "btn.expand_all": "Espandi tutto",
+  "btn.collapse_all": "Comprimi tutto",
+  "doc.view_as_list": "Mostra le sezioni come elenco",
+  "doc.view_as_tabs": "Mostra le sezioni come schede",
+  "doc.voided_on_by": "Annullato il {date} da {user}"
 }

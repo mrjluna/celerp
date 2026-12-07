@@ -9364,5 +9364,16 @@
   "doc.not_visible_to_customer": "غير مرئي للعميل",
   "status.out": "خارج",
   "status.in": "وارد",
-  "status.applied": "مطبق"
+  "status.applied": "مطبق",
+  "doc.tab_items": "البنود",
+  "doc.tab_terms_notes": "الشروط والملاحظات",
+  "doc.tab_internal": "داخلي",
+  "doc.tab_gl_impact": "الأثر على دفتر الأستاذ",
+  "doc.tab_applications": "التطبيقات",
+  "doc.sections": "الأقسام",
+  "btn.expand_all": "توسيع الكل",
+  "btn.collapse_all": "طي الكل",
+  "doc.view_as_list": "عرض الأقسام كقائمة",
+  "doc.view_as_tabs": "عرض الأقسام كعلامات تبويب",
+  "doc.voided_on_by": "أُلغي في {date} بواسطة {user}"
 }

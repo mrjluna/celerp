@@ -9364,5 +9364,16 @@
   "doc.not_visible_to_customer": "Não visível para o cliente",
   "status.out": "Fora",
   "status.in": "Recebido",
-  "status.applied": "Aplicado"
+  "status.applied": "Aplicado",
+  "doc.tab_items": "Itens",
+  "doc.tab_terms_notes": "Termos e notas",
+  "doc.tab_internal": "Interno",
+  "doc.tab_gl_impact": "Impacto no razão",
+  "doc.tab_applications": "Aplicações",
+  "doc.sections": "Seções",
+  "btn.expand_all": "Expandir tudo",
+  "btn.collapse_all": "Recolher tudo",
+  "doc.view_as_list": "Mostrar seções como lista",
+  "doc.view_as_tabs": "Mostrar seções como abas",
+  "doc.voided_on_by": "Anulado em {date} por {user}"
 }

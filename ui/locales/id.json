@@ -9364,5 +9364,16 @@
   "doc.not_visible_to_customer": "Tidak terlihat oleh pelanggan",
   "status.out": "Keluar",
   "status.in": "Masuk",
-  "status.applied": "Diterapkan"
+  "status.applied": "Diterapkan",
+  "doc.tab_items": "Item",
+  "doc.tab_terms_notes": "Syarat & catatan",
+  "doc.tab_internal": "Khusus internal",
+  "doc.tab_gl_impact": "Dampak buku besar",
+  "doc.tab_applications": "Penerapan",
+  "doc.sections": "Bagian",
+  "btn.expand_all": "Buka semua",
+  "btn.collapse_all": "Tutup semua",
+  "doc.view_as_list": "Tampilkan bagian sebagai daftar",
+  "doc.view_as_tabs": "Tampilkan bagian sebagai tab",
+  "doc.voided_on_by": "Dibatalkan {date} oleh {user}"
 }

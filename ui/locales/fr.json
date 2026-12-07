@@ -9364,5 +9364,16 @@
   "doc.not_visible_to_customer": "Non visible par le client",
   "status.out": "Sorti",
   "status.in": "Reçu",
-  "status.applied": "Imputé"
+  "status.applied": "Imputé",
+  "doc.tab_items": "Articles",
+  "doc.tab_terms_notes": "Conditions et notes",
+  "doc.tab_internal": "Interne",
+  "doc.tab_gl_impact": "Impact sur le grand livre",
+  "doc.tab_applications": "Imputations",
+  "doc.sections": "Rubriques",
+  "btn.expand_all": "Tout développer",
+  "btn.collapse_all": "Tout réduire",
+  "doc.view_as_list": "Afficher les sections en liste",
+  "doc.view_as_tabs": "Afficher les sections en onglets",
+  "doc.voided_on_by": "Annulé le {date} par {user}"
 }

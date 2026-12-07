@@ -9364,5 +9364,16 @@
   "doc.not_visible_to_customer": "ลูกค้ามองไม่เห็น",
   "status.out": "ออกไปแล้ว",
   "status.in": "รับเข้าแล้ว",
-  "status.applied": "นำไปใช้แล้ว"
+  "status.applied": "นำไปใช้แล้ว",
+  "doc.tab_items": "รายการ",
+  "doc.tab_terms_notes": "เงื่อนไขและหมายเหตุ",
+  "doc.tab_internal": "ภายใน",
+  "doc.tab_gl_impact": "ผลกระทบต่อบัญชีแยกประเภท",
+  "doc.tab_applications": "การนำไปใช้",
+  "doc.sections": "ส่วนต่างๆ",
+  "btn.expand_all": "ขยายทั้งหมด",
+  "btn.collapse_all": "ยุบทั้งหมด",
+  "doc.view_as_list": "แสดงส่วนต่างๆ เป็นรายการ",
+  "doc.view_as_tabs": "แสดงส่วนต่างๆ เป็นแท็บ",
+  "doc.voided_on_by": "ยกเลิกเมื่อ {date} โดย {user}"
 }

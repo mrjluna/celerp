@@ -9364,5 +9364,16 @@
   "doc.not_visible_to_customer": "Not visible to the customer",
   "status.out": "Out",
   "status.in": "In",
-  "status.applied": "Applied"
+  "status.applied": "Applied",
+  "doc.tab_items": "Items",
+  "doc.tab_terms_notes": "Terms & notes",
+  "doc.tab_internal": "Internal",
+  "doc.tab_gl_impact": "GL impact",
+  "doc.tab_applications": "Applications",
+  "doc.sections": "Sections",
+  "btn.expand_all": "Expand all",
+  "btn.collapse_all": "Collapse all",
+  "doc.view_as_list": "Show sections as a list",
+  "doc.view_as_tabs": "Show sections as tabs",
+  "doc.voided_on_by": "Voided {date} by {user}"
 }
