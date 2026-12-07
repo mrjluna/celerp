@@ -52,7 +52,7 @@ from celerp.services.permissions import missing_permission_text, role_has_permis
 from ui.components.import_access import can_import_documents
 from ui.module_slots import connected_connector_ids, required_connectors, visible_slot_contributions
 from celerp.output.document_context import prepare_document_output
-from ui.components.activity import EVENT_TYPE_LABELS
+from ui.components.activity import EVENT_TYPE_LABELS, actor_label, format_timestamp
 from ui.components.notes import notes_tab as _shared_notes_tab, note_edit_form as _shared_note_edit_form
 from ui.components.cards import detail_view_toggle, detail_views, section_card, section_header
 from ui.components.files import files_error, files_section as _shared_doc_files_section, files_session_expired
@@ -2945,11 +2945,12 @@ def setup_routes(app):
         if doc_type == "purchase_order" and status == "draft":
             line_suggestions = await _po_line_suggestions(token, doc)
         doc_funds = await _doc_funds(token, doc, _co_settings)
+        void_event = await _void_event(token, entity_id) if status == "void" else None
         return await base_shell(
             breadcrumbs([(t("nav.dashboard"), "/dashboard"), (section_label, section_url), (f"{type_label} {doc_ref}", None)]),
             page_header(Span(f"{type_label} {doc_ref}", " ",
                              status_chip(doc_type, status, is_overdue_document(doc, business_today(tz).isoformat())))),
-            _doc_detail(doc, locations=locations, ledger=ledger, price_lists=price_lists, tc_templates=tc_templates, tz=tz, company_taxes=company_taxes, bank_accounts=bank_accounts, company_locations=company_locations, role=_get_role(request), settings=_co_settings, connected_connectors=_co_connectors, item_categories=item_categories, notes=doc_notes, company_currency=company_currency, free_send_offer=(False if _token_bound else _free_send_offer(token)), email_used=_email_used, email_quota=_email_quota, email_resets_on=_email_resets_on, share_enabled=_token_bound, share_active=_share_active, payments_on=_payments_on, item_status_map=item_status_map, item_status_doc_map=item_status_doc_map, item_meta_map=item_meta_map, chart_accounts=chart_accounts, contact_shipping_addresses=contact_shipping_addresses, line_suggestions=line_suggestions, line_identifier_mode=_ident_mode, relay_error=_relay_error, note_targets=note_targets, original=original, draw_targets=draw_targets, funds=doc_funds,
+            _doc_detail(doc, locations=locations, ledger=ledger, price_lists=price_lists, tc_templates=tc_templates, tz=tz, company_taxes=company_taxes, bank_accounts=bank_accounts, company_locations=company_locations, role=_get_role(request), settings=_co_settings, connected_connectors=_co_connectors, item_categories=item_categories, notes=doc_notes, company_currency=company_currency, free_send_offer=(False if _token_bound else _free_send_offer(token)), email_used=_email_used, email_quota=_email_quota, email_resets_on=_email_resets_on, share_enabled=_token_bound, share_active=_share_active, payments_on=_payments_on, item_status_map=item_status_map, item_status_doc_map=item_status_doc_map, item_meta_map=item_meta_map, chart_accounts=chart_accounts, contact_shipping_addresses=contact_shipping_addresses, line_suggestions=line_suggestions, line_identifier_mode=_ident_mode, relay_error=_relay_error, note_targets=note_targets, original=original, draw_targets=draw_targets, funds=doc_funds, void_event=void_event,
                         fund_open=await _doc_fund_open(token, doc, _co_settings)),
             title=f"{type_label} {doc_ref} - Celerp",
             nav_active=_doc_nav_key(doc_type),
@@ -7938,9 +7939,31 @@ def _doc_summary_strip(doc: dict, currency: str, cell, outstanding, original: di
     return Div(*facts, cls="doc-summary-strip")
 
 
+async def _void_event(token: str, doc_id: str) -> dict | None:
+    """Who voided a document and when, from its doc.voided event (the document keeps neither).
+    None when the history cannot be read: the page then says only that the document is void."""
+    try:
+        page, _ = await api.entity_history(token, doc_id, {"event_type": ["doc.voided"]}, limit=1, cursor={})
+    except APIError as e:
+        if e.status == 401:
+            raise
+        return None
+    items = page.get("items") or []
+    return items[0] if items else None
+
+
+def _void_callout(event: dict | None, tz: str) -> FT:
+    """The void notice above a void document: "Voided {date} by {user}" when its event is known."""
+    if not event:
+        return Div(t("doc.voided"), cls="flash flash--info doc-void-callout")
+    return Div(t("doc.voided_on_by", date=format_timestamp(str(event.get("ts") or "")),
+                 user=actor_label(event)), cls="flash flash--info doc-void-callout")
+
+
 def _doc_detail(doc: dict, locations: list | None = None, ledger: list | None = None, price_lists: list | None = None, tc_templates: list | None = None, tz: str = "UTC", company_taxes: list | None = None, bank_accounts: list | None = None, company_locations: list | None = None, role: str = "owner", settings: dict | None = None, item_categories: dict | None = None, notes: list | None = None, company_currency: str = "USD", suppress_doc_actions: bool = False, extra_left_actions: list | None = None, extra_right_actions: list | None = None, suppress_pdf: bool = False, free_send_offer: bool = False, email_used: int = 0, email_quota: int = 0, email_resets_on: str | None = None, share_enabled: bool = False, share_active: bool = False, payments_on: bool = False, item_status_map: dict | None = None, item_status_doc_map: dict | None = None, item_meta_map: dict | None = None, chart_accounts: list | None = None, contact_shipping_addresses: list | None = None, line_suggestions: dict | None = None, line_identifier_mode: str = "sku", relay_error: bool = False, line_offset: int = 0, line_total: int | None = None, line_limit: int = 100,
                 connected_connectors: set[str] | None = None, note_targets: list | None = None, original: dict | None = None,
-                draw_targets: list | None = None, funds: list | None = None, fund_open: dict | None = None) -> FT:
+                draw_targets: list | None = None, funds: list | None = None, fund_open: dict | None = None,
+                void_event: dict | None = None) -> FT:
     def _pick(*keys: str):
         for k in keys:
             if k in doc and doc.get(k) is not None:
@@ -11870,6 +11893,7 @@ async function celerpCsvImport(input, entityId) {
               or extra_right_actions or _primary_fallback) else "",
         _doc_summary_strip(doc, currency, _cell, outstanding_value, original,
                            doc.get("price_list") or (DEFAULT_PRICE_LIST_NAME if is_list and list_type == "quotation" else None)),
+        _void_callout(void_event, tz) if status == "void" and not is_list else "",
         # Online-payment discovery: one muted line under the action row on an
         # unpaid, sendable invoice when payments are not connected. Dismissable
         # for good via localStorage (server state never sees the dismissal).
@@ -12092,7 +12116,7 @@ async function celerpCsvImport(input, entityId) {
                     hx_swap="outerHTML"),
             )),
         ], label=t("doc.sections")),
-        cls="doc-detail doc-detail--gc",
+        cls="doc-detail doc-detail--gc" + (" doc-detail--void" if status == "void" else ""),
     )
 
 
@@ -12190,7 +12214,9 @@ def _doc_gl_impact_section(data: dict, entity_id: str, currency: str | None) -> 
         draft = str(data.get("status") or "").lower() == "draft" and data.get("doc_type") in _POSTING_DOC_TYPES
         key = ("documents.gl_impact_list_not_posted" if _list_behavior(data.get("list_type")).posts
                else "documents.gl_impact_not_posted" if draft else "documents.gl_impact_none")
-        body = P(t(key), cls="empty-state-msg")
+        # A document that never posts says so once, as an info callout (GEN-067).
+        body = (Div(t(key), cls="flash flash--info gl-impact-none") if key == "documents.gl_impact_none"
+                else P(t(key), cls="empty-state-msg"))
         return Div(heading, body, id=_gl_impact_dom_id(entity_id), cls="doc-section")
     rows = []
     debit_total = credit_total = Decimal(0)

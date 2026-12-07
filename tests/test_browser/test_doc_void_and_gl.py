@@ -1,0 +1,35 @@
+# Copyright (c) 2026 Noah Severs. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
+"""Browser test (GEN-067): a void document says who voided it and when, strikes its total and
+offers no primary action; a type that never posts says so once in GL impact."""
+from __future__ import annotations
+
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from .conftest import open_tab
+from .test_doc_header import _doc
+
+pytestmark = pytest.mark.browser
+
+
+@pytest.mark.parametrize("doc_type", ["invoice", "bill", "credit_note", "memo"])
+def test_a_void_document_names_who_voided_it(page, ui_server, api, doc_type):
+    doc_id = _doc(api, doc_type, "void")
+    page.goto(f"{ui_server}/docs/{doc_id}", wait_until="load")
+    callout = page.locator(".doc-void-callout")
+    expect(callout).to_have_text(re.compile(r"^Voided \d{4}-\d{2}-\d{2} \d{2}:\d{2} by .+"))
+    key = page.locator(".doc-summary-fact--key .meta-value")
+    assert key.evaluate("e => getComputedStyle(e).textDecorationLine") == "line-through"
+    assert page.locator(".doc-actions-left > .btn--primary").count() == 0
+    expect(page.locator("h1.page-title .status-chip")).to_have_class(re.compile("status-chip--gray"))
+
+
+def test_a_quotation_says_once_that_it_never_posts(page, ui_server, api):
+    doc_id = _doc(api, "quotation", "issued")
+    page.goto(f"{ui_server}/docs/{doc_id}", wait_until="load")
+    open_tab(page, "gl")
+    expect(page.locator(".gl-impact-none")).to_have_count(1)
+    expect(page.locator(".gl-impact-none")).to_have_text("This document does not affect the general ledger.")
