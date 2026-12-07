@@ -7853,7 +7853,7 @@ def _header_actions(items: list, primary_fallback=None) -> list:
     dropped and each keeps its own attributes. Dialogs and scripts stay outside the menu.
     ``primary_fallback`` is the primary button when no action is already primary."""
     primary = send = None
-    more, danger, outside = [], [], []
+    more, danger, outside, groups = [], [], [], []
     send_labels = {t("btn.send"), t("account.doc_send_offer_button")}
     for el in items:
         if not el:
@@ -7862,6 +7862,10 @@ def _header_actions(items: list, primary_fallback=None) -> list:
         cls = (getattr(el, "attrs", {}) or {}).get("class", "") or ""
         if tag in ("script", "dialog") or not tag:
             outside.append(el)
+        elif tag in ("span", "div") and "btn" not in cls:
+            # A group of actions the caller keeps together (a module slot, or a page's own group
+            # it swaps in place by id) stays in the header beside the primary, never in More.
+            groups.append(el)
         elif primary is None and "btn--primary" in cls.split():
             primary = el
         elif send is None and tag == "button" and _ft_text(el).strip() in send_labels:
@@ -7878,7 +7882,7 @@ def _header_actions(items: list, primary_fallback=None) -> list:
             Div(*more, Hr(cls="doc-more-divider") if more and danger else "", *danger, cls="doc-more-menu"),
             cls="doc-more",
         )
-    return [x for x in (primary, send, menu) if x] + outside
+    return [x for x in (primary, *groups, send, menu) if x] + outside
 
 
 def _doc_summary_strip(doc: dict, currency: str, cell, outstanding, original: dict | None = None,
