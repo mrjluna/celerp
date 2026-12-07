@@ -2008,6 +2008,8 @@ async def get_doc(entity_id: str, company_id: str = Depends(get_current_company_
                         line["return_split_lots"] = split_lots[i]
                 # A lot lines share counts only this line's goods in it.
                 parts = [traced.line_parts.get((lot, i)) for lot, _ in lots]
+                # What the line has sent back so far, in stock units (beside quantity_received).
+                line["quantity_sent_back"] = sum(sent_back.get(lot, 0.0) for lot, _ in lots)
                 if sum(p[0] - p[1] if p else sent_back.get(lot, 0.0) for p, (lot, _) in zip(parts, lots)) > 1e-9:
                     line["return_status"] = ("returned" if sum(p[1] if p else kept.get(lot, 0.0)
                                                                for p, (lot, _) in zip(parts, lots)) <= 1e-9

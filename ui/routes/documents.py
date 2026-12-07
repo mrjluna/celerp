@@ -7143,6 +7143,15 @@ def _return_held_note(li: dict, has_some: bool) -> str:
     return t("documents.return_held_some" if has_some else "documents.return_held_none", held=", ".join(parts))
 
 
+def _return_note(li: dict, has_some: bool) -> str:
+    """A Return Goods row's counts, Received, Returned and Returnable, then what holds the rest."""
+    counts = t("documents.return_counts", received=f"{float(li.get('quantity_received') or 0):g}",
+               returned=f"{float(li.get('quantity_sent_back') or 0):g}",
+               returnable=f"{float(li.get('returnable_quantity') or 0):g}")
+    held = _return_held_note(li, has_some)
+    return f"{counts}. {held}" if held else counts
+
+
 def _return_measure_inputs(meta: dict, key: str, disabled: bool = False,
                            cls: str = "li-measure-input") -> list:
     """The optional weight and pieces fields of a Return Goods row (``weight_<key>``,
@@ -7216,7 +7225,7 @@ def _return_rows(line_items: list, unit_map: dict, item_meta_map: dict) -> list:
         lambda li: li.get("unit") or "",
         t("documents.nothing_to_return"),
         unit_map,
-        _return_held_note,
+        _return_note,
         _return_row_extras(item_meta_map, unit_map),
     )
 
@@ -7265,7 +7274,7 @@ def _line_action_submit(label: str, cls: str, **attrs) -> FT:
     return Button(label, type="submit", cls=cls, onclick="if(event.detail>1)event.preventDefault()", **attrs)
 
 
-def _li_bulk_toolbar(entity_id: str, is_list: bool, labels_only: bool = False, show_fulfill: bool = False, is_inbound: bool = False, inbound_line_items: list | None = None, locations: list | None = None, scan_marks: bool = False, show_reserve: bool = False, show_release: bool = False, can_delete: bool = True, unit_map: dict | None = None, item_meta_map: dict | None = None, draw_panel: FT | None = None, show_back_to_memo: bool = False) -> FT:
+def _li_bulk_toolbar(entity_id: str, is_list: bool, labels_only: bool = False, show_fulfill: bool = False, is_inbound: bool = False, inbound_line_items: list | None = None, locations: list | None = None, scan_marks: bool = False, show_reserve: bool = False, show_release: bool = False, can_delete: bool = True, unit_map: dict | None = None, item_meta_map: dict | None = None, draw_panel: FT | None = None, show_back_to_memo: bool = False, show_return: bool | None = None) -> FT:
     """Bulk action toolbar for line items. Hidden until JS detects 1+ checked rows.
     labels_only=True: finalized docs - only Print Labels action, no delete.
     can_delete=False: the line structure is locked (a counting audit), so no Delete selected.
@@ -7274,6 +7283,8 @@ def _li_bulk_toolbar(entity_id: str, is_list: bool, labels_only: bool = False, s
     show_release=True: add Set as available alone, for a draft that may still hold stock
     (a draft cannot reserve, but gives back what it holds).
     is_inbound=True: show Receive Goods / Return Goods for the selected lines' quantities.
+    show_return: on an inbound document, whether Return Goods is offered, apart from Receive Goods
+    (which then shows only while a line awaits goods); None keeps both on show_fulfill.
     unit_map: the company units, so each quantity field steps by what its unit allows.
     item_meta_map: the lines' item measures, so a return row offers the weight and pieces its item keeps.
     draw_panel: a live memo's Invoice selected panel (_draw_panel), offered as an action.
@@ -7285,6 +7296,14 @@ def _li_bulk_toolbar(entity_id: str, is_list: bool, labels_only: bool = False, s
         (a for a in get_slot("bulk_action") if a.get("_module") == "celerp-labels"),
         None,
     )
+    if is_inbound and show_return is None:
+        show_return = show_fulfill
+    elif is_inbound:
+        # The document page says what can go back (show_return), so Receive Goods follows only
+        # what is left to receive: each is offered independent of the other.
+        _lines = inbound_line_items or []
+        show_fulfill = show_fulfill and any(
+            float(li.get("quantity") or 0) - float(li.get("quantity_received") or 0) > 1e-9 for li in _lines)
     _fulfill_label = t("doc.receive_goods") if is_inbound else t("documents.set_as_shipped")
     _revert_label = t("documents.return_goods") if is_inbound else t("documents.set_as_available")
     _reserve_label = t("documents.set_as_reserved")
@@ -7300,7 +7319,7 @@ def _li_bulk_toolbar(entity_id: str, is_list: bool, labels_only: bool = False, s
             options.append(Option(_fulfill_label, value="li-fulfill"))
         if show_reserve:
             options.append(Option(_reserve_label, value="li-reserve"))
-        if show_fulfill or show_reserve or show_release:
+        if (show_return if is_inbound else (show_fulfill or show_reserve or show_release)):
             options.append(Option(_revert_label, value="li-revert"))
         if show_back_to_memo:
             options.append(Option(t("btn.back_to_memo"), value="li-back-to-memo"))
@@ -7314,7 +7333,7 @@ def _li_bulk_toolbar(entity_id: str, is_list: bool, labels_only: bool = False, s
             options.append(Option(_fulfill_label, value="li-fulfill"))
         if show_reserve:
             options.append(Option(_reserve_label, value="li-reserve"))
-        if show_fulfill or show_reserve:
+        if (show_return if is_inbound else (show_fulfill or show_reserve)):
             options.append(Option(_revert_label, value="li-revert"))
         if draw_panel is not None:
             options.append(Option(t("btn.invoice_selected"), value="li-invoice"))
@@ -7355,13 +7374,13 @@ def _li_bulk_toolbar(entity_id: str, is_list: bool, labels_only: bool = False, s
                    cls="btn btn--secondary btn--sm", style="display:none",
                    onclick="liBulkSetScanned(false, event)"),
         ]
-    if show_fulfill or show_reserve or show_release:
+    if show_fulfill or show_reserve or show_release or (is_inbound and show_return):
         if is_inbound:
             loc_opts = [Option(loc.get("name", ""), value=loc.get("id", "")) for loc in (locations or [])]
             loc_el = (Select(*loc_opts, name="location_id", cls="form-input form-input--sm", id="li-bulk-location")
                       if loc_opts else "")
             children += [
-                Form(
+                (Form(
                     *_receive_rows(inbound_line_items or [], unit_map or {}),
                     operation_key_input(),
                     Div(
@@ -7375,7 +7394,7 @@ def _li_bulk_toolbar(entity_id: str, is_list: bool, labels_only: bool = False, s
                     hx_swap="none",
                     hx_confirm=t("documents.confirm_receive_selected"),
                     hx_disabled_elt="find button[type=submit]",
-                ),
+                ) if show_fulfill else None),
                 Form(
                     *_return_rows(inbound_line_items or [], unit_map or {}, item_meta_map or {}),
                     operation_key_input(),
@@ -11193,6 +11212,13 @@ async function celerpCsvImport(input, entityId) {
             and status in RECEIVABLE_STATUSES[doc_type]
             and bool(line_items)
         )
+        # Return Goods follows what can still go back (received minus returned), whatever is left
+        # to receive, for a user who may return goods; the API proves the quantities again.
+        _inbound_returnable = (
+            _is_vendor_doc
+            and role_has_permission(_s, role, "fulfill_documents")
+            and any(float(li.get("returnable_quantity") or 0) > 1e-9 for li in line_items)
+        )
         _fin_show_fulfill = _fulfillable_status or _inbound_receivable
         # Reservable surface (manual reservation): an invoice/memo in a reservable status, OR a
         # finalized list of any type. Reserve/Release are ledger-neutral, so a list qualifies
@@ -11208,7 +11234,7 @@ async function celerpCsvImport(input, entityId) {
         # A live memo invoices chosen goods (Invoice selected), paid or not: the server names why it cannot.
         _fin_draw_panel = (_draw_panel(entity_id, doc, draw_targets, _unit_map)
                            if doc_type == "memo" and status in MEMO_DRAW_STATUSES else None)
-        _fin_show_bulk = (_fin_labels_active or _fin_show_fulfill or _fin_show_reserve
+        _fin_show_bulk = (_fin_labels_active or _fin_show_fulfill or _fin_show_reserve or _inbound_returnable
                           or _fin_draw_panel is not None) and bool(line_items)
         _show_item_status = (doc_type in _FULFILLABLE_DOC_TYPES or _inbound_receivable or _fin_show_reserve) and bool(line_items)
         # Memo lines carry a derived shipped-state label (Returned / Not shipped /
@@ -11375,7 +11401,7 @@ async function celerpCsvImport(input, entityId) {
         _fin_total = line_total if line_total is not None else len(line_items)
         _fin_pager = _list_line_pager(entity_id, line_offset, line_limit, _fin_total) if is_list else None
         lines_section = Div(
-            _li_bulk_toolbar(entity_id, is_list, labels_only=True, show_fulfill=_fin_show_fulfill, show_reserve=_fin_show_reserve, is_inbound=_is_vendor_doc, inbound_line_items=line_items if _is_vendor_doc else None, locations=locations, unit_map=_unit_map, item_meta_map=item_meta_map, draw_panel=_fin_draw_panel) if _fin_show_bulk else None,
+            _li_bulk_toolbar(entity_id, is_list, labels_only=True, show_fulfill=_fin_show_fulfill, show_reserve=_fin_show_reserve, show_return=_inbound_returnable, is_inbound=_is_vendor_doc, inbound_line_items=line_items if _is_vendor_doc else None, locations=locations, unit_map=_unit_map, item_meta_map=item_meta_map, draw_panel=_fin_draw_panel) if _fin_show_bulk else None,
             (fund_set_all(_fv) if _fv else None),
             Table(
                 Thead(Tr(*_thead_base)),
