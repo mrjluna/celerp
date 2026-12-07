@@ -307,6 +307,8 @@ class TestChatView:
         box.click()
         before = box.bounding_box()["height"]
         box.type("first")
+        # One line fits without a scrollbar: the grown height counts the border too.
+        assert box.evaluate("e => e.scrollHeight <= e.clientHeight")
         box.press("Shift+Enter")
         box.type("second")
         assert box.input_value() == "first\nsecond"

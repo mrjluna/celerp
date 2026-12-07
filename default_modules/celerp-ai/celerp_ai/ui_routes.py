@@ -2402,7 +2402,8 @@ function celerpAiBeforeRequest() {
 // The query box grows with what is typed, up to its CSS max-height, then scrolls.
 function celerpAiGrow(el) {
     el.style.height = 'auto';
-    el.style.height = el.scrollHeight + 'px';
+    // scrollHeight leaves out the border, which a border-box height includes.
+    el.style.height = (el.scrollHeight + el.offsetHeight - el.clientHeight) + 'px';
 }
 
 // Enter sends (Ctrl/Cmd+Enter too, once); Shift+Enter is a new line.
