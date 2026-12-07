@@ -3210,6 +3210,8 @@ async def split_preview(
     parent = await session.get(Projection, {"company_id": company_id, "entity_id": entity_id})
     if parent is None or not is_item_available(parent.state):
         raise HTTPException(status_code=404, detail=t("inventory.err_split_not_in_stock"))
+    if not splitting_allowed(parent.state):
+        raise HTTPException(status_code=422, detail=t("inventory.err_allow_splitting_set_no_item_change"))
 
     parent_qty = float(parent.state.get("quantity") or 0)
     if parent_qty <= 0:

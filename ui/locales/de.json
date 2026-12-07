@@ -825,7 +825,6 @@
   "inv.split_delta": "Differenz",
   "inv.split_delta_tooltip": "Erwartetes Gewicht minus gemessenes Gewicht. Ein kleines Delta ist normal; ein großes oder negatives bedeutet, dass der Bestand nicht mit den Aufzeichnungen übereinstimmt - prüfen Sie ihn erneut.",
   "inv.split_quantity_must_be_greater_than_0": "Geben Sie eine Aufteilungsmenge größer als null ein.",
-  "inv.splitting_disabled_hint": "Das Aufteilen ist für diesen Artikel deaktiviert. Aktiviere es über „Aufteilen erlauben“ oben.",
   "inv.target_item_selection_is_required": "Wählen Sie den Artikel, der bleiben soll.",
   "inv.these_category_schemas_are_active_on_your_inventor": "Diese Kategorieschemata sind in Ihrem Lager aktiv.",
   "inv.to_merge_items_select_multiple_from_the_inventory": "Hinweis: Artikel können nur über die Inventarseite mithilfe der Mehrfachaktionen-Symbolleiste zusammengeführt werden.",

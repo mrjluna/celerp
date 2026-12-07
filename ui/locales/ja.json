@@ -825,7 +825,6 @@
   "inv.split_delta": "デルタ",
   "inv.split_delta_tooltip": "予想重量から実測重量を引いた値です。小さなデルタは正常ですが、大きい場合やマイナスの場合は在庫が記録と一致していないことを意味します。再確認してください。",
   "inv.split_quantity_must_be_greater_than_0": "0 より大きい分割数量を入力してください。",
-  "inv.splitting_disabled_hint": "このアイテムの分割は無効です。上の「分割を許可」から有効にしてください。",
   "inv.target_item_selection_is_required": "残す品目を選んでください。",
   "inv.these_category_schemas_are_active_on_your_inventor": "これらのカテゴリ スキーマは在庫上でアクティブになります。",
   "inv.to_merge_items_select_multiple_from_the_inventory": "アイテムを結合するには、在庫リストから複数を選択し、一括ツールバーの結合を使用します。",

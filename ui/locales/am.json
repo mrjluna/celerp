@@ -888,7 +888,6 @@
   "inv.original_parcel_weight": "የመጀመሪያ ጥቅል ክብደት",
   "inv.split_weight": "የተከፈለ ክብደት",
   "inv.split_quantity_must_be_greater_than_0": "ከዜሮ የሚበልጥ የክፍፍል ብዛት ያስገቡ።",
-  "inv.splitting_disabled_hint": "ለዚህ ዕቃ መከፋፈል ተሰናክሏል። ከላይ ባለው መከፋፈል ፍቀድ ውስጥ ያንቁት።",
   "inv.target_item_selection_is_required": "የሚቀረውን ዕቃ ይምረጡ።",
   "inv.these_category_schemas_are_active_on_your_inventor": "እነዚህ የምድብ ስኪማዎች በክምችትዎ ላይ ንቁ ናቸው።",
   "inv.to_merge_items_select_multiple_from_the_inventory": "ማስታወሻ፦ ዕቃዎችን ማዋሃድ የሚቻለው ከክምችት ገጹ ብቻ የጅምላ እርምጃዎች መሳሪያ ሰሌዳን በመጠቀም ነው።",

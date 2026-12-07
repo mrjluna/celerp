@@ -12,6 +12,7 @@ from ui.i18n import t, t_or, field_label
 from ui.components.encode import call, EVENT, html_response, js_value, safe_url, THIS
 from ui.components.icons import icon
 from celerp.services.field_schema import MIXED_VALUE
+from celerp.services.line_measures import splitting_allowed
 from celerp.services.units import plain_number
 # Canonical definitions live with the shared document renderer; re-exported
 # here for the UI's many call sites. EMPTY is the canonical empty-value
@@ -1515,6 +1516,7 @@ def data_row(
                  data_weight_unit=row.get("weight_unit", ""),
                  data_sell_by=row.get("sell_by", ""),
                  data_status=status_val,
+                 data_splitting=None if splitting_allowed(row) else "off",
                  disabled=row_read_only,
            ), cls="col-checkbox")] if show_checkboxes else []
     row_cls = "data-row data-row--inactive" if status_val in INACTIVE_ITEM_STATUSES else "data-row"
@@ -2295,7 +2297,7 @@ function sendToTypeChanged(docType, docLabel){
     }).catch(function(){});
 }
 (function(){
-  function _meta(cb){return {sku:cb.dataset.sku||'',name:cb.dataset.name||'',qty:cb.dataset.qty||'0',weight:cb.dataset.weight||'',weight_unit:cb.dataset.weightUnit||'',sell_by:cb.dataset.sellBy||'',status:cb.dataset.status||''};}
+  function _meta(cb){return {sku:cb.dataset.sku||'',name:cb.dataset.name||'',qty:cb.dataset.qty||'0',weight:cb.dataset.weight||'',weight_unit:cb.dataset.weightUnit||'',sell_by:cb.dataset.sellBy||'',status:cb.dataset.status||'',splitting:cb.dataset.splitting||''};}
   function updateBulkToolbar(){
     var n=CelerpSelection.count();
     var toolbar=document.getElementById('bulk-toolbar');
@@ -2315,6 +2317,8 @@ function sendToTypeChanged(docType, docLabel){
     var revertOpt=document.querySelector('#bulk-action-select option[value="revert_to_draft"]');
     if(makeAvailOpt) makeAvailOpt.hidden=!hasDraft;
     if(revertOpt) revertOpt.hidden=!hasNonDraft;
+    var splitOpt=document.querySelector('#bulk-action-select option[value="split"]');
+    if(splitOpt) splitOpt.hidden=Object.keys(all).some(function(id){return all[id].splitting==='off'});
     var deleteOpt=document.querySelector('#bulk-action-select option[value="delete"]');
     if(deleteOpt) deleteOpt.hidden=!(deleteOpt.hasAttribute('data-samples')||((hasDraft||hasDeleted)&&!hasNonDraft));
   }

@@ -8212,10 +8212,6 @@ def _advanced_panel(entity_id: str, item: dict, split_preview: dict | None = Non
     sell_by = item.get("sell_by") or "piece"
     # Splittable only when the server preview resolved and the parcel can be carved.
     can_split = bool(allow_splitting and split_preview and not split_preview.get("cannot_split"))
-    if not allow_splitting:
-        split_refusal = t("inv.splitting_disabled_hint")
-    else:
-        split_refusal = (split_preview or {}).get("reason") or t("inventory.cannot_split_one_piece")
     if can_split:
         sell_by_label = sell_by.capitalize()
         # Batch Split reuses the unit classification for its optional complement field.
@@ -8305,10 +8301,12 @@ def _advanced_panel(entity_id: str, item: dict, split_preview: dict | None = Non
             ), data_split_mode="batch", hidden=True),
             cls="action-card split-control",
         )
+    elif not allow_splitting:
+        split_card = None
     else:
         split_card = Div(
             Strong(icon("scissors"), " ", t("inv.u2702_split"), cls="action-card-title"),
-            P(split_refusal, cls="action-card-hint"),
+            P((split_preview or {}).get("reason") or t("inventory.cannot_split_one_piece"), cls="action-card-hint"),
             cls="action-card action-card--disabled",
         )
 

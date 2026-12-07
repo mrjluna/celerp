@@ -748,9 +748,9 @@ def test_toggle_allow_splitting_shows_card_no_reload(page, ui_server, api):
 
     page.goto(f"{ui_server}/inventory/{item['id']}", wait_until="domcontentloaded")
     _assert_no_crash(page, "item detail page (splitting disabled)")
-    page.wait_for_selector(".action-card--disabled", timeout=5000)
+    page.wait_for_selector("#item-advanced-panel .action-card", timeout=5000)
     assert page.locator(".action-card .split-preview-table").count() == 0, (
-        "the disabled item must not show the split table before the toggle"
+        "an item with splitting off must not offer Split before the toggle"
     )
 
     url_before = page.url
@@ -760,3 +760,19 @@ def test_toggle_allow_splitting_shows_card_no_reload(page, ui_server, api):
     assert page.url == url_before, "the card must refresh in place with no navigation"
 
     _save_screenshot(page, "toggle-allow-splitting-no-reload")
+
+
+def test_bulk_menu_hides_split_for_an_item_with_splitting_off(page, ui_server, api):
+    ids = []
+    for sku, allow in (("BULK-SPLIT-ON", True), ("BULK-SPLIT-OFF", False)):
+        r = api.post("/items", json={"status": "available", "sku": sku, "name": sku,
+                                     "sell_by": "gram", "quantity": 10.0, "allow_splitting": allow})
+        assert r.status_code in {200, 201}, r.text
+        ids.append(r.json()["id"])
+    page.goto(f"{ui_server}/inventory?q=BULK-SPLIT", wait_until="domcontentloaded")
+    split = page.locator('#bulk-action-select option[value="split"]')
+    page.check(f'.row-select[value="{ids[0]}"]')
+    assert split.get_attribute("hidden") is None
+    page.uncheck(f'.row-select[value="{ids[0]}"]')
+    page.check(f'.row-select[value="{ids[1]}"]')
+    assert split.get_attribute("hidden") is not None

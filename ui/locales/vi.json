@@ -825,7 +825,6 @@
   "inv.split_delta": "Chênh lệch",
   "inv.split_delta_tooltip": "Trọng lượng dự kiến trừ đi trọng lượng đo được. Delta nhỏ là bình thường; delta lớn hoặc âm nghĩa là tồn kho không khớp với hồ sơ - hãy kiểm tra lại.",
   "inv.split_quantity_must_be_greater_than_0": "Hãy nhập số lượng chia lớn hơn 0.",
-  "inv.splitting_disabled_hint": "Tính năng tách đã bị tắt cho mặt hàng này. Bật trong «Cho phép tách» ở trên.",
   "inv.target_item_selection_is_required": "Hãy chọn mặt hàng cần giữ lại.",
   "inv.these_category_schemas_are_active_on_your_inventor": "Các lược đồ danh mục này đang hoạt động trên khoảng không quảng cáo của bạn.",
   "inv.to_merge_items_select_multiple_from_the_inventory": "Để hợp nhất các mục, hãy chọn nhiều mục từ danh sách kho và sử dụng Hợp nhất trong thanh công cụ hàng loạt.",

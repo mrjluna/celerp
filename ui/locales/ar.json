@@ -825,7 +825,6 @@
   "inv.split_delta": "دلتا",
   "inv.split_delta_tooltip": "الوزن المتوقع ناقص الوزن المقاس. قيمة الدلتا الصغيرة أمر طبيعي؛ أما الكبيرة أو السالبة فتعني أن المخزون لا يطابق السجلات، فأعد فحصه.",
   "inv.split_quantity_must_be_greater_than_0": "أدخل كمية مقسمة أكبر من صفر.",
-  "inv.splitting_disabled_hint": "تقسيم هذا العنصر معطّل. فعّله من خيار «السماح بالتقسيم» أعلاه.",
   "inv.target_item_selection_is_required": "اختر العنصر المراد الاحتفاظ به.",
   "inv.these_category_schemas_are_active_on_your_inventor": "مخططات الفئات هذه نشطة في مخزونك.",
   "inv.to_merge_items_select_multiple_from_the_inventory": "ملاحظة: لا يمكن دمج العناصر إلا من صفحة المخزون باستخدام شريط أدوات الإجراءات الجماعية.",

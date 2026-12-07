@@ -825,7 +825,6 @@
   "inv.split_delta": "Selisih",
   "inv.split_delta_tooltip": "Berat yang diharapkan dikurangi berat yang diukur. Delta kecil itu normal; delta besar atau negatif berarti stok tidak sesuai dengan catatan - periksa ulang.",
   "inv.split_quantity_must_be_greater_than_0": "Masukkan kuantitas pemisahan lebih dari nol.",
-  "inv.splitting_disabled_hint": "Pemisahan dinonaktifkan untuk item ini. Aktifkan di Izinkan Pemisahan di atas.",
   "inv.target_item_selection_is_required": "Pilih item yang dipertahankan.",
   "inv.these_category_schemas_are_active_on_your_inventor": "Skema kategori ini aktif di inventaris Anda.",
   "inv.to_merge_items_select_multiple_from_the_inventory": "Untuk menggabungkan item, pilih beberapa item dari daftar inventaris dan gunakan Gabung di toolbar massal.",

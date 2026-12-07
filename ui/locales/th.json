@@ -825,7 +825,6 @@
   "inv.split_delta": "ส่วนต่าง",
   "inv.split_delta_tooltip": "น้ำหนักที่คาดไว้ลบด้วยน้ำหนักที่วัดได้ ค่า Delta น้อยถือว่าปกติ แต่ถ้าค่ามากหรือติดลบ แสดงว่าสต็อกไม่ตรงกับบันทึก ให้ตรวจสอบอีกครั้ง",
   "inv.split_quantity_must_be_greater_than_0": "ป้อนปริมาณการแยกที่มากกว่าศูนย์",
-  "inv.splitting_disabled_hint": "การแยกสินค้าถูกปิดใช้งาน เปิดใช้งานได้ที่ อนุญาตการแยก ด้านบน",
   "inv.target_item_selection_is_required": "เลือกรายการที่จะเก็บไว้",
   "inv.these_category_schemas_are_active_on_your_inventor": "สคีมาหมวดหมู่เหล่านี้ใช้งานอยู่ในสินค้าคงคลังของคุณ",
   "inv.to_merge_items_select_multiple_from_the_inventory": "หากต้องการรวมรายการ ให้เลือกหลายรายการจากรายการสินค้าคงคลัง และใช้ Merge ในแถบเครื่องมือจำนวนมาก",

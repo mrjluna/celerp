@@ -825,7 +825,6 @@
   "inv.split_delta": "Écart",
   "inv.split_delta_tooltip": "Poids attendu moins poids mesuré. Un petit delta est normal ; un delta important ou négatif signifie que le stock ne correspond pas aux enregistrements - vérifiez-le de nouveau.",
   "inv.split_quantity_must_be_greater_than_0": "Saisissez une quantité à diviser supérieure à zéro.",
-  "inv.splitting_disabled_hint": "La division est désactivée pour cet article. Activez-la dans « Autoriser la division » ci-dessus.",
   "inv.target_item_selection_is_required": "Choisissez l'article à conserver.",
   "inv.these_category_schemas_are_active_on_your_inventor": "Ces schémas de catégories sont actifs sur votre inventaire.",
   "inv.to_merge_items_select_multiple_from_the_inventory": "Pour fusionner des éléments, sélectionnez-en plusieurs dans la liste d'inventaire et utilisez Fusionner dans la barre d'outils groupée.",

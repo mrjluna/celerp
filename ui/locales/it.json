@@ -825,7 +825,6 @@
   "inv.split_delta": "Delta",
   "inv.split_delta_tooltip": "Peso previsto meno peso misurato. Un delta piccolo è normale; uno grande o negativo indica che la giacenza non corrisponde ai registri - ricontrollala.",
   "inv.split_quantity_must_be_greater_than_0": "Inserisci una quantità da dividere maggiore di zero.",
-  "inv.splitting_disabled_hint": "La divisione è disabilitata per questo articolo. Abilitala in «Consenti divisione» in alto.",
   "inv.target_item_selection_is_required": "Scegli l'articolo da mantenere.",
   "inv.these_category_schemas_are_active_on_your_inventor": "Questi schemi di categoria sono attivi nel tuo inventario.",
   "inv.to_merge_items_select_multiple_from_the_inventory": "Per unire articoli, selezionane più d'uno dall'elenco inventario e usa Unisci nella barra degli strumenti collettiva.",
