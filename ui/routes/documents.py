@@ -4849,6 +4849,21 @@ def setup_routes(app):
     app.get("/docs/{entity_id}/gl-impact")(doc_gl_impact)
     app.get("/lists/{entity_id}/gl-impact")(doc_gl_impact)
 
+    async def doc_related(request: Request, entity_id: str):
+        from starlette.responses import Response as _R
+        token = _token(request)
+        if not token:
+            return _R("", status_code=401)
+        try:
+            data = await api.get_related_records(token, entity_id)
+        except APIError:
+            # Gone, not readable by this role, or its module is off: no card, and nothing of it shown.
+            return Div(id=_related_dom_id(entity_id))
+        return _doc_related_section(data, entity_id)
+
+    app.get("/docs/{entity_id}/related")(doc_related)
+    app.get("/lists/{entity_id}/related")(doc_related)
+
     async def doc_history_paginated(request: Request, entity_id: str):
         from starlette.responses import Response as _R
         # Docs and Lists share this handler at both doors; the record's kind names the page it lives on.
@@ -11916,6 +11931,11 @@ async function celerpCsvImport(input, entityId) {
              hx_trigger="load",
              hx_swap="outerHTML")
          if not _is_sub_template and role_has_permission(settings or {}, role, "view_financial_reports") else ""),
+        # --- Related records (what this was created from, and what from it) ---
+        Div(id=_related_dom_id(entity_id),
+            hx_get=f"{_base}/related",
+            hx_trigger="load",
+            hx_swap="outerHTML"),
         # --- History / Activity section ---
         Div(id=f"doc-history-{entity_id.replace(':', '-').replace('/', '-')}",
             hx_get=f"{_base}/history?page=1",
@@ -11923,6 +11943,52 @@ async function celerpCsvImport(input, entityId) {
             hx_swap="outerHTML"),
         cls="doc-detail doc-detail--gc",
     )
+
+
+def _related_dom_id(entity_id: str) -> str:
+    return "doc-related-" + entity_id.replace(":", "-").replace("/", "-")
+
+
+def _related_row(r: dict) -> FT:
+    """One related record: its type and number (a link when the reader may open it), date,
+    status and total. A reference with no record behind it (a proforma or PO number) is text."""
+    number = str(r.get("number") or EMPTY)
+    linked = r.get("linked") and r.get("id")
+    status = r.get("status")
+    if status and r.get("entity_type") == "doc":
+        status_text = _doc_status_label(str(r.get("type") or ""), str(status))
+    else:
+        status_text = display_enum(str(status), "doc_status") if status else EMPTY
+    total = r.get("total")
+    return Tr(
+        Td(doc_type_label(str(r.get("type") or "")) if r.get("type") else EMPTY),
+        Td(A(number, href=doc_href(r["id"]), cls="table-link") if linked else number),
+        Td(str(r.get("date") or "")[:10] or EMPTY),
+        Td(status_text),
+        Td(fmt_money(total, r.get("currency")) if total not in (None, "") else EMPTY, cls="cell--number"),
+    )
+
+
+def _doc_related_section(data: dict, entity_id: str) -> FT:
+    """The Related records card: what this record was created from and what was created from it."""
+    heading = Div(Span(icon("link"), cls="section-icon"), H3(t("documents.related_records"), cls="section-title"),
+                  cls="section-header")
+    groups = []
+    for key, label_key in (("created_from", "documents.related_created_from"),
+                           ("created_to", "documents.related_created_to")):
+        rows = data.get(key) or []
+        if not rows:
+            continue
+        groups.append(Div(
+            H4(t(label_key), cls="doc-card-subtitle"),
+            Table(
+                Thead(Tr(Th(t("th.type")), Th(t("th.number")), Th(t("th.date")), Th(t("th.status")),
+                         Th(t("th.total"), cls="cell--number"))),
+                Tbody(*[_related_row(r) for r in rows]),
+                cls="data-table doc-card-table"),
+            cls="doc-card-group"))
+    body = groups or [P(t("documents.related_none"), cls="empty-state-msg")]
+    return Div(heading, *body, id=_related_dom_id(entity_id), cls="doc-section")
 
 
 def _gl_impact_dom_id(entity_id: str) -> str:

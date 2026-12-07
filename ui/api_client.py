@@ -2093,6 +2093,13 @@ async def get_extended_journal(token: str, params: dict | None = None) -> dict:
         return _raise(await c.get("/accounting/extended-journal", params=params or {})).json()
 
 
+async def get_related_records(token: str, entity_id: str) -> dict:
+    """{"created_from": [...], "created_to": [...]} for a document or list."""
+    base = "/lists" if entity_id.startswith("list:") else "/docs"
+    async with _api_client(token) as c:
+        return _raise(await c.get(f"{base}/{entity_id}/related")).json()
+
+
 async def get_doc_gl_impact(token: str, doc_id: str) -> dict:
     async with _api_client(token) as c:
         return _raise(await c.get(f"/accounting/journal/by-doc/{doc_id}")).json()

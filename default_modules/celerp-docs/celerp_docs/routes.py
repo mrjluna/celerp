@@ -2019,6 +2019,14 @@ async def get_doc(entity_id: str, company_id: str = Depends(get_current_company_
     return doc
 
 
+@router.get("/{entity_id}/related", dependencies=[require_permission("view_documents")], openapi_extra={"x-celerp-agent": True}, summary="Read the records a document was created from and the ones created from it.")
+async def get_doc_related(entity_id: str, company_id: str = Depends(get_current_company_id),
+                          session: AsyncSession = Depends(get_session)) -> dict:
+    """The records this document was created from and the ones created from it (direct only)."""
+    from celerp_docs.related import related_records
+    return await related_records(session, company_id, await _get_doc(session, company_id, entity_id))
+
+
 @router.get("/{entity_id}/pdf", dependencies=[require_permission("view_documents")], openapi_extra={"x-celerp-agent": True, "x-celerp-agent-download": "/docs/{entity_id}/pdf"}, summary="Download a document as a PDF file.")
 async def get_doc_pdf(
     entity_id: str,
@@ -9391,6 +9399,14 @@ def _page_bounds(offset: str, limit: str) -> tuple[int, int]:
     if lim <= 0:
         raise HTTPException(status_code=400, detail=t("documents.err_limit_must_greater_than_zero"))
     return off, min(lim, _PAGE_LIMIT_MAX)
+
+
+@lists_router.get("/{entity_id}/related", dependencies=[require_permission("view_documents")], openapi_extra={"x-celerp-agent": True}, summary="Read the records a list was created from and the ones created from it.")
+async def get_list_related(entity_id: str, company_id: str = Depends(get_current_company_id),
+                           session: AsyncSession = Depends(get_session)) -> dict:
+    """The records this list was created from and the ones created from it (direct only)."""
+    from celerp_docs.related import related_records
+    return await related_records(session, company_id, await _get_list(session, company_id, entity_id))
 
 
 @lists_router.get("/{entity_id}/page", dependencies=[require_permission("view_documents")], openapi_extra={"x-celerp-agent": True}, summary="Read one list with one page of its lines, for long lists.")

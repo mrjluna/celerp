@@ -340,6 +340,9 @@
   "GET /docs/{entity_id}/pdf": {
     "path:entity_id": "Identifier of the requested Celerp record."
   },
+  "GET /docs/{entity_id}/related": {
+    "path:entity_id": "Identifier of the requested Celerp record."
+  },
   "GET /docs/{entity_id}/share": {
     "path:entity_id": "Identifier of the requested Celerp record."
   },
@@ -636,6 +639,9 @@
     "path:file_id": "Identifier of the uploaded or stored file."
   },
   "GET /lists/{entity_id}/notes": {
+    "path:entity_id": "Identifier of the requested Celerp record."
+  },
+  "GET /lists/{entity_id}/related": {
     "path:entity_id": "Identifier of the requested Celerp record."
   },
   "GET /lists/{entity_id}/page": {
