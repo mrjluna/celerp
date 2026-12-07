@@ -1305,6 +1305,7 @@ async def _inventory_content(
         _filter_scope_banner(p),
         _category_tabs(category_counts, p, total_scoped=total_scoped, label_map=category_label_map),
         _valuation_bar(aggregates, currency, lang),
+        _inventory_filter_bar(p, category_counts, category_label_map, locations, lang),
         _inventory_status_cards(count_by_status, p.get("status", ""), vertical, p, lang=lang,
                                 sold_total=sold_total, sold_total_missing=sold_total_missing,
                                 currency=currency, cost_by_status=valuation.get("cost_by_status")),
@@ -5402,6 +5403,40 @@ def _vertical_status_filter_tabs(vertical: str) -> list[tuple[str, str]]:
 
 def _vertical_status_card_defs(vertical: str) -> list[tuple[str, str, str]]:
     return _VERTICAL_STATUS_CARDS.get(vertical, _DEFAULT_STATUS_CARDS)
+
+
+_INVENTORY_TYPES = ("stocked", "component", "non_stocked", "service", "freight")
+
+
+def _inventory_filter_bar(p: dict, category_counts: dict, label_map: dict | None, locations: list,
+                          lang: str = "en") -> FT:
+    """Category, Type and Location filters and Clear filters, in the URL beside the search and
+    the status card, so the list, its totals and its cards follow them (the API filters before
+    paging). Every status view (Sold, Archived, Disposed ...) keeps the same bar."""
+    keep = {k: v for k, v in _base_state(p).items() if k not in ("category", "inventory_type", "location_id")}
+
+    def select(name: str, label: str, options: list[tuple[str, str]]) -> FT:
+        chosen = p.get(name) or ""
+        return Label(Span(label, cls="filter-label"),
+                     Select(Option(t("doc.all", lang), value=""),
+                            *[Option(text, value=v, selected=(v == chosen)) for v, text in options],
+                            name=name, cls="form-input form-input--sm", onchange="this.form.requestSubmit()"),
+                     cls="filter-field")
+
+    cats = sorted({*(category_counts or {}), *([p["category"]] if p.get("category") else [])})
+    locs = [(str(l.get("id") or l.get("location_id")), l.get("name") or "") for l in locations or []
+            if l.get("id") or l.get("location_id")]
+    active = any(p.get(k) for k in ("category", "inventory_type", "location_id"))
+    return Form(
+        *[Input(type="hidden", name=k, value=v) for k, v in keep.items()],
+        select("category", t("field.label.category", lang), [(c, (label_map or {}).get(c, c)) for c in cats]),
+        select("inventory_type", t("field.label.inventory_type", lang),
+               [(v, display_enum(v, "inventory_type")) for v in _INVENTORY_TYPES]),
+        select("location_id", t("label.location", lang), locs),
+        A(t("acct.filter_clear", lang), href="/inventory" + (f"?{urlencode(keep)}" if keep else ""),
+          cls="btn btn--ghost btn--sm") if active else "",
+        method="get", action="/inventory", cls="list-filters inventory-filters",
+    )
 
 
 def _inventory_status_cards(count_by_status: dict, active_status: str, vertical: str = "", p: dict | None = None, lang: str = "en",
