@@ -179,6 +179,19 @@ def test_reload_keeps_thread(page: Page, ui_server):
     expect(page.locator(".ai-msg--ai")).to_contain_text("Revenue was 12,000.")
 
 
+def test_a_markdown_reply_shows_as_a_table_live_and_after_reload(page: Page, ui_server):
+    _SCRIPT.append(_answer("**Totals**\n\n| Item | Qty |\n|---|---|\n| Ring | 3 |"))
+    _open_chat(page, ui_server)
+    _send(page, "table please")
+    reply = page.locator(".ai-msg--ai").last
+    for _ in range(2):
+        expect(reply.locator("table td").first).to_have_text("Ring")
+        expect(reply.locator("strong")).to_have_text("Totals")
+        expect(reply).not_to_contain_text("|")
+        page.wait_for_url("**/ai?conversation=*")
+        page.reload(wait_until="domcontentloaded")
+
+
 def test_sidebar_link_opens_thread(page: Page, ui_server):
     _SCRIPT.append(_answer("Stock looks healthy."))
     _open_chat(page, ui_server)

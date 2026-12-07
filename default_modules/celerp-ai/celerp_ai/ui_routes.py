@@ -23,6 +23,7 @@ from ui.components.cloud_gate import (
     is_partner_managed,
 )
 from ui.components.icons import icon
+from ui.components.markdown import render_markdown
 from ui.components.shell import base_shell, load_error
 from ui.config import get_token as _token, get_role
 from ui.i18n import doc_type_label, read_kept, refusal_text, t, t_or, get_lang, tier_label
@@ -1128,7 +1129,8 @@ def _msg_bubble(role: str, text: str, *, error: bool = False, help_pages: list[s
     cls = "ai-msg ai-msg--user" if role == "user" else "ai-msg ai-msg--ai"
     if error:
         cls += " ai-msg--error"
-    return Div(text, *_help_sources(help_pages, lang), *_download_links(downloads, lang),
+    # A reply is written in Markdown; the reader's own words and errors show as typed.
+    return Div(text if role == "user" or error else render_markdown(text), *_help_sources(help_pages, lang), *_download_links(downloads, lang),
                *([extra] if extra is not None else []), cls=cls)
 
 
