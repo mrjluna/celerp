@@ -9120,7 +9120,8 @@ def _list_index_where(company_id, f: ListIndexFilters, sort_date) -> list:
     ``_list_sort_date`` expression the caller also orders by."""
     base_where = _list_base_where(company_id)
     if f.list_type:
-        base_where.append(Projection.state["list_type"].as_string() == f.list_type)
+        # A list saved without a type is a quotation everywhere else, so the type filter reads it as one.
+        base_where.append(_func.coalesce(Projection.state["list_type"].as_string(), DEFAULT_LIST_TYPE) == f.list_type)
     if f.all_issued:
         base_where.append(Projection.state["status"].as_string().notin_((DRAFT, VOID)))
     elif f.status:

@@ -552,14 +552,24 @@ _LIST_TYPE_LABEL_KEYS = {"quotation": "settings_sales.doc_type_quotation",
                          "shipping_doc": "settings_sales.doc_type_shipping_doc"}
 
 
+# The menu entry of each list type: its label heads the type's page, and its key is the entry
+# its pages highlight. Quotations, and any page showing no single known type, use the rest.
+_LIST_NAV: dict[str, tuple[str, str]] = {
+    "transfer": ("nav.transfers", "transfers"),
+    "audit": ("nav.audits", "audits"),
+    "writeoff": ("nav.write_offs", "write-offs"),
+    "shipping_doc": ("nav.shipping_documents", "shipping-docs"),
+}
+
+
+def _list_nav(list_type: str | None) -> tuple[str, str]:
+    return _LIST_NAV.get(list_type or "", ("page.lists", "lists"))
+
+
 def _lists_page_heading(list_type: str | None, lang: str | None = None) -> str:
-    """The lists page heading: Quotations, or the type the page is filtered to (Stock Counts,
-    Transfer Order, ...), so a filtered page never calls its documents quotations."""
-    if not list_type or list_type == "quotation":
-        return t("page.lists", lang)
-    if list_type == "audit":
-        return t("nav.audits", lang)
-    return _list_type_label(list_type)
+    """The lists page heading, named as the menu entry for its type, so a filtered page never
+    calls its documents quotations."""
+    return t(_list_nav(list_type)[0], lang)
 
 
 def _list_type_label(list_type: str | None) -> str:
@@ -900,7 +910,8 @@ def _list_cards(state: dict[str, str], summary: dict, *, oob: bool = False) -> F
         _list_status_cards(summary, "all_issued" if all_issued else state.get("status", ""),
                            converted_to_type=state.get("converted_to_type", ""),
                            base_url="/lists?" + _state_query(state, without=_LIST_STATUS_KEYS),
-                           dates_chosen=any(state.get(k) for k in _DATE_KEYS)),
+                           dates_chosen=any(state.get(k) for k in _DATE_KEYS),
+                           list_type=state.get("type", "")),
         id="list-cards", **({"hx_swap_oob": "true"} if oob else {}),
     )
 
@@ -948,7 +959,8 @@ def _list_filters(state: dict[str, str], date_from: str, date_to: str, preset: s
         *[Input(type="hidden", name=k, value=state[k], cls="list-status-filter")
           for k in _LIST_STATUS_KEYS if state.get(k)],
         hidden={"per_page": state.get("per_page", "")},
-        reset_href="/lists", show_apply=preset == "custom", lang=lang, panel_id="list-filters",
+        reset_href="/lists?" + urlencode({"type": state["type"]}) if state.get("type") else "/lists",
+        show_apply=preset == "custom", lang=lang, panel_id="list-filters",
     )
 
 _DOC_TYPES = ["invoice", "purchase_order", "bill", "receipt", "credit_note", "memo", "consignment_in", "list"]
@@ -4985,8 +4997,8 @@ def setup_routes(app):
                 _lists_content(state, lists, filtered_total, page, per_page, lang, date_from, date_to),
                 cls="list-page",
             ),
-            title=page_title("page.lists"),
-            nav_active="lists",
+            title=page_title(_list_nav(list_type)[0]),
+            nav_active=_list_nav(list_type)[1],
             request=request,
         )
 
@@ -5160,13 +5172,13 @@ def setup_routes(app):
             return await base_shell(
                 page_header(t("documents.new_audit_title")),
                 P(error_message(e), cls="flash flash--error"),
-                title=page_title("documents.new_audit_title"), nav_active="lists", request=request,
+                title=page_title("documents.new_audit_title"), nav_active="audits", request=request,
             )
         if not locations:
             return await base_shell(
                 page_header(t("documents.new_audit_title")),
                 P(t("documents.audit_no_locations"), cls="hint"),
-                title=page_title("documents.new_audit_title"), nav_active="lists", request=request,
+                title=page_title("documents.new_audit_title"), nav_active="audits", request=request,
             )
         loc_options = [(l.get("id"), l.get("name") or l.get("id")) for l in locations]
         form = Form(
@@ -5184,7 +5196,7 @@ def setup_routes(app):
                         A(t("documents.all_audits"), href="/lists?type=audit", cls="btn btn--sm btn--secondary")),
             P(t("documents.audit_pick_location_hint"), cls="hint"),
             form,
-            title=page_title("documents.new_audit_title"), nav_active="lists", request=request,
+            title=page_title("documents.new_audit_title"), nav_active="audits", request=request,
         )
 
     @app.post("/lists/new-audit")
@@ -5321,13 +5333,15 @@ def setup_routes(app):
                         line_identifier_mode=_ident_mode, relay_error=_ls_error,
                         line_offset=_line_offset, line_total=_line_total, line_limit=_line_limit)
         _total_notice = await _list_total_notice(token, entity_id, lst)
+        _type = lst.get("list_type") or ""
+        _type_page = (t(_list_nav(_type)[0]), f"/lists?type={_type}") if _type in _LIST_NAV else (t("nav.lists"), "/lists")
         return await base_shell(
-            breadcrumbs([(t("nav.dashboard"), "/dashboard"), (t("nav.lists"), "/lists"), (f"{status_label} {ref}", None)]),
+            breadcrumbs([(t("nav.dashboard"), "/dashboard"), _type_page, (f"{status_label} {ref}", None)]),
             page_header(f"{list_type_label} - {status_label} {ref}"),
             *([_total_notice] if _total_notice is not None else []),
             _detail,
             title=f"{t('documents.doc_list')} {ref} - Celerp",
-            nav_active="lists",
+            nav_active=_list_nav(_type)[1],
             request=request,
         )
 
@@ -12226,7 +12240,7 @@ def _list_table(lists: list[dict], lang: str = "en", period: tuple[str, str, str
 
 
 def _list_status_cards(summary: dict, active_status: str = "", converted_to_type: str = "", base_url: str = "/lists?",
-                       dates_chosen: bool = False) -> FT:
+                       dates_chosen: bool = False, list_type: str = "") -> FT:
     """base_url carries the filters a card click keeps (search, type, dates); it always holds a query string.
     The Draft card counts every draft, like the drafts view it opens, unless the user chose a date range."""
     count_by_status = summary.get("count_by_status", {})
@@ -12252,4 +12266,7 @@ def _list_status_cards(summary: dict, active_status: str = "", converted_to_type
         {"label": t("status.converted_to_invoice"), "count": invoice_cnt,    "total": None, "status": "converted_to_invoice","color": "green","_url": f"{base_url}&converted_to_type=invoice","_active_key": "converted_to_invoice"},
         {"label": t("enum.doc_status.void"),                 "count": void_cnt,       "total": None, "status": "void",             "color": "gray"},
     ]
+    # Only a quotation converts to a memo or an invoice; a page of every type holds quotations too.
+    if list_type in _LIST_NAV:
+        cards = [c for c in cards if not c["status"].startswith("converted_to_")]
     return status_cards(cards, base_url, _active_key or None, show_all_card=False)

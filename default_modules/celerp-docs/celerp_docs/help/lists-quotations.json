@@ -3,10 +3,10 @@
   "title": "Lists and quotations",
   "summary": "Draft a list or quotation and convert it to an invoice once it is accepted.",
   "keywords": ["list", "quotation", "quote", "draft", "convert"],
-  "routes": ["/lists", "/lists/{entity_id}", "/lists/import"],
+  "routes": ["/lists", "/lists?type=quotation", "/lists?type=shipping_doc", "/lists?type=transfer", "/lists?type=writeoff", "/lists/{entity_id}", "/lists/import"],
   "permission": "view_documents",
   "order": 3,
-  "checked": "8b396180d37b24e85c7cd84bf1fdc6c70d6fac96f2d191b3bc8e4e587c872bc0",
+  "checked": "2f139fee0a98073ae74867387216136e96ac3bcff92369d82780af0a539d0bfa",
   "steps": [
     {
       "text": "Open {lists} from the sidebar, then click {new} to start a draft.",
