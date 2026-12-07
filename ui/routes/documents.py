@@ -54,7 +54,7 @@ from ui.module_slots import connected_connector_ids, required_connectors, visibl
 from celerp.output.document_context import prepare_document_output
 from ui.components.activity import EVENT_TYPE_LABELS
 from ui.components.notes import notes_tab as _shared_notes_tab, note_edit_form as _shared_note_edit_form
-from ui.components.cards import section_header
+from ui.components.cards import section_card, section_header
 from ui.components.files import files_error, files_section as _shared_doc_files_section, files_session_expired
 from ui.components.encode import as_js, call, EVENT, html_response, js_value, raw_html, safe_url, THIS, to_markup
 from ui.components.doc_money import ATTRS as DOC_MONEY_ATTRS, redraw_trigger as doc_money_redraw
@@ -6374,8 +6374,9 @@ def _doc_display_cell(entity_id: str, field: str, value, doc_type: str = "") -> 
             doc_status_badge(doc_type, value),
             cls="editable-cell",
         )
+    shown = format_value(value, "badge" if field in {"purchase_kind"} else ("money" if field in {"total_amount", "tax_amount", "outstanding_balance"} else "date" if field in {"issue_date", "due_date"} else "text"))
     return Div(
-        format_value(value, "badge" if field in {"purchase_kind"} else ("money" if field in {"total_amount", "tax_amount", "outstanding_balance"} else "date" if field in {"issue_date", "due_date"} else "text")),
+        empty_mark() if shown == EMPTY else shown,
         hx_get=f"{_prefix}/{entity_id}/field/{field}/edit",
         hx_target="this", hx_swap="outerHTML", hx_trigger="click",
         title=t("documents.click_to_edit"),
@@ -11831,6 +11832,11 @@ async function celerpCsvImport(input, entityId) {
             _outstanding_hint = P(t("doc.memo_outstanding_hint"), cls="form-hint") if doc_type == "memo" else ""
             _contact_rows.append(Div(Div(t("doc.outstanding"), cls="form-label"), Span(fmt_money(float(outstanding_value or 0), currency), id="doc-outstanding", cls="meta-value", **DOC_MONEY_ATTRS), _outstanding_hint, cls="form-group"))
 
+    # Cards show an empty value as "Not set" (CSS reads the word from this variable, so a cell's
+    # own value, the one its editor opens with, stays empty).
+    _not_set_var = f"--not-set:{_json.dumps(t('doc.not_set'))}"
+    _party_summary = (_resolve_contact_display(doc, "contact_id").replace("--", "")
+                      or doc.get("contact_company_name") or t("doc.not_set"))
     _is_sub_template = doc_type in ("subscription_invoice", "subscription_po")
     # The primary action of an issued invoice, bill or credit memo is its own payment or apply
     # form further down; the header points to it (the form keeps its own permission check).
@@ -11894,40 +11900,40 @@ async function celerpCsvImport(input, entityId) {
                 if not is_list else "")),
             cls="doc-meta-bar",
         ),
-        # Company (left) + Contact/Ship To (right, stacked)
-        Div(
+        # From (closed: it rarely changes), then the party with its shipping (open). Each says
+        # what it holds in one line while closed; an empty value reads "Not set".
+        section_card(
+            t("page.from"),
+            Div(Div(t("doc.company"), cls="form-label"), _cell("company_name", doc.get("company_name") or "--"), cls="form-group"),
             Div(
-                Div(Span(icon("building"), cls="section-icon"), H3(t("page.from"), cls="section-title"), cls="section-header"),
-                Div(Div(t("doc.company"), cls="form-label"), _cell("company_name", doc.get("company_name") or "--"), cls="form-group"),
-                Div(
-                    Div(t("doc.address"), cls="form-label"),
-                    _company_address_picker(entity_id, doc.get("company_address") or "", company_locations or []),
-                    cls="form-group",
-                ),
-                Div(Div(t("doc.phone"), cls="form-label"), _cell("company_phone", doc.get("company_phone") or "--"), cls="form-group"),
-                Div(Div(t("doc.email"), cls="form-label"), _cell("company_email", doc.get("company_email") or "--"), cls="form-group"),
-                Div(Div(t("doc.tax_id"), cls="form-label"), _cell("company_tax_id", doc.get("company_tax_id") or "--"), cls="form-group"),
-                Div(Div(t("doc.website"), cls="form-label"), _cell("company_website", doc.get("company_website") or "--"), cls="form-group"),
-                cls="doc-section doc-section--half",
+                Div(t("doc.address"), cls="form-label"),
+                _company_address_picker(entity_id, doc.get("company_address") or "", company_locations or []),
+                cls="form-group",
             ),
-            Div(
-                Div(*_contact_rows, cls="doc-section"),
-                Div(
-                    Div(Span(icon("truck"), cls="section-icon"), H3(t("page.ship_to"), cls="section-title"), cls="section-header"),
-                    Div(Div(t("doc.address"), cls="form-label"),
-                        _cell("contact_shipping_address", doc.get("contact_shipping_address") or "--")
-                        if not is_draft and not is_list else
-                        _ship_to_picker(entity_id, doc.get("contact_shipping_address") or "", locations or [], is_list)
-                        if _is_vendor_doc else
-                        (_contact_ship_to_picker(entity_id, doc.get("contact_shipping_address") or "", contact_shipping_addresses or [], doc.get("contact_id") or "")
-                         if doc.get("contact_id") else Span("--", cls="form-value-placeholder", title=t("documents.select_customer_first"))),
-                        cls="form-group"),
-                    Div(Div(t("doc.attn"), cls="form-label"), _cell("shipping_attn", doc.get("shipping_attn")), cls="form-group"),
-                    cls="doc-section", style="margin-top:0.75rem",
-                ),
-                cls="doc-section doc-section--half",
-            ),
-            cls="doc-row",
+            Div(Div(t("doc.phone"), cls="form-label"), _cell("company_phone", doc.get("company_phone") or "--"), cls="form-group"),
+            Div(Div(t("doc.email"), cls="form-label"), _cell("company_email", doc.get("company_email") or "--"), cls="form-group"),
+            Div(Div(t("doc.tax_id"), cls="form-label"), _cell("company_tax_id", doc.get("company_tax_id") or "--"), cls="form-group"),
+            Div(Div(t("doc.website"), cls="form-label"), _cell("company_website", doc.get("company_website") or "--"), cls="form-group"),
+            icon_name="building", collapsible=True, body_cls="detail-grid",
+            summary=doc.get("company_name") or t("doc.not_set"), cls="doc-card-from",
+            style=_not_set_var,
+        ),
+        section_card(
+            contact_label,
+            *_contact_rows[1:],
+            Div(Span(icon("truck"), cls="section-icon"), H3(t("page.ship_to"), cls="section-title"),
+                cls="detail-grid-subtitle"),
+            Div(Div(t("doc.address"), cls="form-label"),
+                _cell("contact_shipping_address", doc.get("contact_shipping_address") or "--")
+                if not is_draft and not is_list else
+                _ship_to_picker(entity_id, doc.get("contact_shipping_address") or "", locations or [], is_list)
+                if _is_vendor_doc else
+                (_contact_ship_to_picker(entity_id, doc.get("contact_shipping_address") or "", contact_shipping_addresses or [], doc.get("contact_id") or "")
+                 if doc.get("contact_id") else Span("--", cls="form-value-placeholder", title=t("documents.select_customer_first"))),
+                cls="form-group"),
+            Div(Div(t("doc.attn"), cls="form-label"), _cell("shipping_attn", doc.get("shipping_attn")), cls="form-group"),
+            icon_name="user", collapsible=True, open=True, body_cls="detail-grid",
+            summary=_party_summary, cls="doc-card-party", style=_not_set_var,
         ),
         # Shipping documents: a full-width Shipment section right above the lines.
         # The draft carries EVERY field the printouts need (draft shows more, the

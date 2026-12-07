@@ -152,7 +152,8 @@ def test_the_memo_page_explains_its_lines_and_totals(page, ui_server, fresh_comp
     open_more(page)
     for name in ("Invoice all", "Close", "Revert to Draft", "Void"):
         expect(page.locator(".doc-more-menu").get_by_text(name, exact=True).first).to_be_visible()
-    ship_to = page.locator(".doc-section", has_text="Ship To").last
+    # Ship To is the address row under the party card's Ship To subtitle (GEN-063).
+    ship_to = page.locator(".doc-card-party .detail-grid-subtitle + .form-group")
     expect(ship_to.locator("select")).to_have_count(0)
     ship_to.locator(".editable-cell").first.click()
     expect(ship_to.locator("select")).to_have_count(1)
