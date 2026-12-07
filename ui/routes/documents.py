@@ -4883,7 +4883,7 @@ def setup_routes(app):
         from urllib.parse import parse_qsl, urlencode, urlsplit
         from ui.components.activity import (
             HISTORY_FILTERS, filter_history, history_choices, history_cursor, history_query, history_rows,
-            history_table,
+            history_table, quiet_history,
         )
         from ui.components.table import cursor_pager
         qp = request.query_params
@@ -4899,12 +4899,24 @@ def setup_routes(app):
             api.entity_history(token, entity_id, history_query(filters), limit=per_page, cursor=history_cursor(qp)),
             api.get_category_labels(token))
         # A Documents page: it opens only while the company can open Documents.
-        rows = filter_history(history_rows(page["items"], category_names=category_names, docs_on=True), filters)
+        rows = quiet_history(filter_history(
+            history_rows(page["items"], category_names=category_names, docs_on=True), filters))
         dom_id = f"doc-history-{safe_id}"
-        footer = cursor_pager(
-            page, per_page,
-            lambda cursor, l: f"{page_path}/history?" + urlencode({**cursor, "per_page": l, **filters}),
-            page_sizes=_HISTORY_PAGE_SIZES, hx_target=f"#{dom_id}",
+        # "Showing n of N" events, with Show all (the largest page) while more are left.
+        total = int(page.get("total") or 0)
+        shown = len(page.get("items") or [])
+        show_all = (Button(t("activity.show_all"), type="button", cls="btn btn--ghost btn--sm",
+                           hx_get=f"{page_path}/history?" + urlencode({"per_page": _HISTORY_PAGE_SIZES[-1], **filters}),
+                           hx_target=f"#{dom_id}", hx_swap="outerHTML")
+                    if total > shown and per_page < _HISTORY_PAGE_SIZES[-1] else None)
+        footer = Div(
+            Div(Span(t("activity.showing_n_of_total", n=shown, total=total), cls="text-muted"), show_all,
+                cls="history-count gap-sm"),
+            cursor_pager(
+                page, per_page,
+                lambda cursor, l: f"{page_path}/history?" + urlencode({**cursor, "per_page": l, **filters}),
+                page_sizes=_HISTORY_PAGE_SIZES, hx_target=f"#{dom_id}",
+            ),
         )
         card = history_table([], rows=rows, choices=history_choices(facets), filters=filters,
                              filter_url=f"{page_path}/history", filter_target=f"#{dom_id}",
@@ -11973,7 +11985,10 @@ async function celerpCsvImport(input, entityId) {
                 cls="doc-section doc-section--half",
             ),
             Div(
-                Div(Span(icon("message-square"), cls="section-icon"), H3(t("page.note_to_customer"), cls="section-title"), cls="section-header"),
+                Div(Span(icon("message-square"), cls="section-icon"),
+                    H3(t("page.note_to_vendor") if _is_vendor_doc else t("page.note_to_customer"), cls="section-title"),
+                    cls="section-header"),
+                P(t("doc.printed_on_pdf"), cls="section-hint"),
                 Div(
                     Textarea(doc.get("customer_note") or "", name="customer_note", rows="4",
                              placeholder=t("documents.customer_note_placeholder"), cls="form-input",
@@ -11990,7 +12005,8 @@ async function celerpCsvImport(input, entityId) {
         Details(
             Summary(
                 H2(t("page.additional_internal_information"), cls="internal-section-title"),
-                P(t("doc.this_will_not_be_seen_by_your_clients"), cls="internal-section-sub"),
+                P(t("doc.not_visible_to_vendor") if _is_vendor_doc else t("doc.not_visible_to_customer"),
+                  cls="internal-section-sub"),
             ),
             Div(
                 Div(
@@ -12009,13 +12025,13 @@ async function celerpCsvImport(input, entityId) {
                     cls="doc-section doc-section--half",
                     id=f"notes-section-{_safe_id(entity_id)}",
                 ),
-                Div(
+                (Div(
                     Div(Span(icon("handshake"), cls="section-icon"), H3(t("page.sales_commissions"), cls="section-title"), cls="section-header"),
                     P(t("doc.commission_agent_and_fee_for_this_document_agent_m"), cls="section-hint"),
                     Div(Div(t("doc.commission_agent"), cls="form-label"), _cell("commission_contact_id", _resolve_contact_display(doc, "commission_contact_id")), cls="form-group"),
                     Div(Div(t("doc.commission"), cls="form-label"), _cell("commission_rate_pct", doc.get("commission_rate_pct")), cls="form-group"),
                     cls="doc-section doc-section--half",
-                ),
+                ) if not _is_vendor_doc else ""),
                 cls="doc-row",
             ),
             cls="doc-internal",

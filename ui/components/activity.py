@@ -1459,7 +1459,8 @@ def history_rows(ledger: list[dict], *, currency: str | None = None,
     out: list[dict] = []
     for e in ledger:
         specs = _entry_specs(e, currency, category_names, deleted, docs_on)
-        base = {"id": e.get("id"), "when": format_timestamp(str(e.get("ts") or "")) or EMPTY,
+        base = {"id": e.get("id"), "event_type": str(e.get("event_type") or ""),
+                "when": format_timestamp(str(e.get("ts") or "")) or EMPTY,
                 "who": actor_label(e), "event": event_label(str(e.get("event_type") or ""), e.get("metadata"))}
         data = e.get("data") or {}
         changes = (field_changes(data, str(e.get("event_type") or ""), currency, category_names)
@@ -1505,6 +1506,22 @@ def filter_history(rows: list[dict], filters: dict | None) -> list[dict]:
     # An event whose change to the field reads as nothing keeps its first row, so the page
     # shows every event the ledger counted.
     return [r for r in rows if r["field_key"] in fields or (r["first"] and r["id"] not in matched)]
+
+
+def quiet_history(rows: list[dict]) -> list[dict]:
+    """A History's rows as read: an update that changed no field, and a row repeating the one
+    before it (same maker, event and change), are left out. Display only; the ledger keeps all."""
+    out: list[dict] = []
+    prev = None
+    for r in rows:
+        if r.get("event_type", "").endswith("updated") and not r.get("field_key") and r.get("new") in (EMPTY, "", None):
+            continue
+        key = (r.get("who"), r.get("event"), r.get("field_key"), str(r.get("old")), str(r.get("new")))
+        if key == prev:
+            continue
+        prev = key
+        out.append(r)
+    return out
 
 
 _NEVER_SHOWN_FIELDS = _SYSTEM_FIELDS | {"attachments", "preview_image_id"}
