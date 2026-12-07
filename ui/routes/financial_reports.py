@@ -26,7 +26,7 @@ from ui.components.table import (
 )
 from ui.components.journal import (
     journal_bulk_toolbar, journal_csv_rows, journal_export_name, journal_filter_bar,
-    journal_filter_qs, journal_filter_words, journal_filters, journal_print_subtitle,
+    journal_filter_qs, journal_filter_words, journal_filters, journal_print_subtitle, journal_accounts,
     journal_rows, journal_table,
 )
 from ui.components.report_kit import (
@@ -1135,24 +1135,28 @@ def setup_routes(app):
         token = _token(request)
         if not token:
             return RedirectResponse("/login", status_code=302)
+        bars: list = []
         try:
             company = await _get_company(token)
             currency = company.get("currency")
             d_from, d_to, preset = await _dates(request, token)
             filters = journal_filters(request)
             params = {**date_params(d_from, d_to), **filters}
-            data = await api.get_extended_journal(token, params)
             path = _report_path("extended-journal")
             # The period as the reader set it, so applying a filter does not turn
             # their preset into a fixed range that no longer moves with the year.
             carried = ({"preset": preset} if preset and preset != "custom"
                        else {"from": d_from, "to": d_to})
-            content = Div(
+            bars = [
                 report_nav("extended-journal", d_from or "", d_to or "", company),
                 _date_filter_bar(path, d_from, d_to, preset,
                                  settings_link="/settings/general?tab=company",
                                  extra_params=journal_filter_qs(filters)),
-                journal_filter_bar(path, filters, carried, get_lang(request)),
+                journal_filter_bar(path, filters, carried, await journal_accounts(token), get_lang(request)),
+            ]
+            data = await api.get_extended_journal(token, params)
+            content = Div(
+                *bars,
                 journal_totals(data, currency,
                                filter_words=journal_filter_words(filters, get_lang(request)),
                                clear_href=href(path, carried)),
@@ -1168,6 +1172,8 @@ def setup_routes(app):
             if e.status == 401:
                 return RedirectResponse("/login", status_code=302)
             content = _error_content(e)
+            if e.status == 422:
+                content = Div(*bars, content)
         return await _page(request, page_header(t("acct.tab_extended_journal", get_lang(request))),
                            content, title=page_title("acct.tab_extended_journal"))
 

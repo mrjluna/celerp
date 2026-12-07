@@ -20,19 +20,21 @@ from urllib.parse import quote_plus
 
 from fasthtml.common import *
 
+import ui.api_client as api
 from celerp.services.money import EXCHANGE_RATE_DP, to_decimal
+from ui.components.list_page import filter_field, filter_panel, select_field
 from ui.components.report_kit import (
     fname_date, fx_line_amounts, href, je_source_label, period_subtitle,
 )
 from ui.components.shell import refusal_fix, toast_header
-from ui.components.table import EMPTY, bulk_toolbar, select_all_th, fmt_money, period_empty_note
-from ui.i18n import refusal_text, t
-from ui.components.encode import safe_url
+from ui.components.table import EMPTY, bulk_toolbar, select_all_th, fmt_money, period_empty_note, searchable_select
+from ui.i18n import doc_type_label, refusal_text, t
+from ui.components.encode import as_js, call, safe_url
 
-# What the journal can be narrowed by: one search box. The API takes this name and
-# both books read it back under it, so a filtered page, its print sheet and its
-# export cannot end up narrowing to different things.
-JOURNAL_FILTER_KEYS = ("q",)
+# What the journal can be narrowed by. The API takes these names and both books read
+# them back under them, so a filtered page, its print sheet and its export cannot end
+# up narrowing to different things.
+JOURNAL_FILTER_KEYS = ("q", "account", "doc_type", "status", "min_amount", "max_amount")
 
 # The rendered table's id, written once. The selection toolbar reads its rows
 # through it and an action swaps the table it posted from, so the toolbar, the
@@ -63,16 +65,31 @@ def journal_filter_qs(filters: dict) -> str:
     return "".join(f"&{k}={quote_plus(v)}" for k, v in filters.items() if v)
 
 
+def _doc_type_options(lang: str | None = None) -> list[tuple[str, str]]:
+    documents = ("invoice", "credit_note", "bill", "debit_note", "purchase_order")
+    return ([(dt, doc_type_label(dt)) for dt in documents]
+            + [("payment", t("acct.soa_kind_payment", lang)), ("manual", t("acct.source_manual", lang))])
+
+
+def _status_options(lang: str | None = None) -> list[tuple[str, str]]:
+    return [("posted", t("documents.gl_impact_posted", lang)), ("voided", t("doc.voided", lang))]
+
+
 def journal_filter_words(filters: dict, lang: str | None = None) -> str:
     """The filters in words, for the page and the print sheet to state.
 
     Both read it from here, so a printed page says exactly what the screen it came
     from said, and neither can be mistaken for the whole book.
     """
-    q = filters.get("q")
-    if not q:
-        return ""
-    return f'{t("acct.filtered_totals", lang)}: {t("label.search", lang)} = "{q}"'
+    shown = {**dict(_doc_type_options(lang)), **dict(_status_options(lang))}
+    words = []
+    if q := filters.get("q"):
+        words.append(f'{t("label.search", lang)} = "{q}"')
+    for key, label_key in (("account", "label.account"), ("doc_type", "th.type"), ("status", "label.status"),
+                           ("min_amount", "acct.filter_min_amount"), ("max_amount", "acct.filter_max_amount")):
+        if value := filters.get(key):
+            words.append(f"{t(label_key, lang)} = {shown.get(value, value)}")
+    return f'{t("acct.filtered_totals", lang)}: {", ".join(words)}' if words else ""
 
 
 def journal_print_subtitle(d_from: str, d_to: str, filters: dict,
@@ -96,41 +113,69 @@ def journal_export_name(stem: str, d_from: str, d_to: str, filters: dict) -> str
 
 
 def journal_filter_bar(base_url: str, filters: dict, carried: dict,
-                       lang: str | None = None) -> FT:
-    """The journal's one search box, as a GET form beside the date bar.
+                       accounts: list[dict] | None = None, lang: str | None = None) -> FT:
+    """The journal's filters, on the shared filters panel, beside the date bar.
 
-    One box, not three: account, figure and free text were three fields that ANDed
-    together, which is three ways to ask one question. Now a comma separates terms
-    that OR together and each term is tried against all three, the way the inventory
-    search box reads a run of scanned codes. Inventory appends a comma on Enter so a
-    barcode scanner can rattle off codes without submitting; there is no scanner here,
-    so a comma is typed by hand and Enter applies the search like any other form.
+    One search box for free text, account codes and exact figures (a comma separates
+    terms that OR together), then the filters that narrow by account, document type,
+    status and amount.
 
-    A GET form, so the search lives in the URL and a filtered journal can be linked,
+    A GET form, so the filters live in the URL and a filtered journal can be linked,
     bookmarked and reloaded (GDR 2m). It carries the period as hidden fields for the
     same reason the date bar carries its non-date params: a GET form submits its own
-    fields and nothing else, so applying a search would otherwise reset the period.
+    fields and nothing else, so applying a filter would otherwise reset the period.
     """
     # Escape clears the box; Enter submits the form (applies the search) natively,
     # since there is no scanner here that needs Enter to chain terms with a comma.
     keydown = (
         "if(event.key==='Escape'){this.value='';this.blur();event.preventDefault();}"
     )
-    controls: list = [
-        Input(type="hidden", name=k, value=v) for k, v in carried.items() if v
-    ]
-    controls += [
-        Input(type="search", name="q", value=filters.get("q", ""),
-              placeholder=t("acct.journal_search", lang),
-              title=t("acct.journal_search_hint", lang),
-              cls="form-input form-input--sm journal-search", onkeydown=keydown),
-        Button(t("btn.apply", lang), type="submit", cls="btn btn--secondary btn--sm"),
-    ]
-    if filters:
-        controls.append(A(t("acct.filter_clear", lang), href=safe_url(href(base_url, carried)),
-                          cls="btn btn--ghost btn--sm"))
-    return Form(*controls, action=safe_url(base_url), method="get",
-                cls="journal-filter-bar flex-row gap-sm mb-md")
+    search = Input(type="search", name="q", value=filters.get("q", ""),
+                   placeholder=t("acct.journal_search", lang),
+                   title=t("acct.journal_search_hint", lang),
+                   cls="form-input form-input--sm journal-search", onkeydown=keydown)
+    all_accounts = t("older_stock.all_accounts", lang)
+    chosen = filters.get("account", "")
+    # Unchosen, the box is empty so typing searches; chosen, it offers the way back to all.
+    account = searchable_select(
+        "account",
+        ([("", all_accounts)] if chosen else [])
+        + [(a["code"], f'{a["code"]} {a.get("name", "")}') for a in accounts or []],
+        value=chosen, placeholder=all_accounts,
+        aria_label=t("label.account", lang), onchange=as_js(call("this.form.submit")),
+    )
+
+    def amount(name: str, label_key: str) -> FT:
+        return filter_field(t(label_key, lang), Input(
+            type="text", inputmode="decimal", name=name, value=filters.get(name, ""),
+            cls="form-input form-input--sm"), field_id=f"filter-{name}")
+
+    every = [("", t("doc.all", lang))]
+    panel = filter_panel(
+        base_url,
+        filter_field(t("label.search", lang), search, field_id="filter-q", wide=True),
+        filter_field(t("label.account", lang), account, field_id="filter-account"),
+        select_field("doc_type", t("th.type", lang), every + _doc_type_options(lang),
+                     filters.get("doc_type", ""), lang=lang),
+        select_field("status", t("label.status", lang), every + _status_options(lang),
+                     filters.get("status", ""), lang=lang),
+        amount("min_amount", "acct.filter_min_amount"),
+        amount("max_amount", "acct.filter_max_amount"),
+        hidden=carried, reset_href=href(base_url, carried), show_apply=True, lang=lang,
+    )
+    # The panel's styles are scoped to .list-page.
+    return Div(panel, cls="list-page mb-md")
+
+
+async def journal_accounts(token: str) -> list[dict]:
+    """The accounts the account filter offers, archived ones included: their entries are
+    still in the books. An unreadable chart leaves the filter empty, not the page."""
+    try:
+        return (await api.get_chart(token)).get("items", [])
+    except api.APIError as e:
+        if e.status == 401:
+            raise
+        return []
 
 
 def journal_rows(data: dict, *, items: bool, newest_first: bool = True) -> list[dict]:

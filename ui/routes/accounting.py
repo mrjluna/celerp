@@ -35,7 +35,7 @@ from ui.components.report_kit import (
 )
 from ui.components.journal import (
     journal_bulk_toolbar, journal_csv_rows, journal_export_name, journal_filter_bar,
-    journal_filter_qs, journal_filter_words, journal_filters, journal_print_subtitle,
+    journal_filter_qs, journal_filter_words, journal_filters, journal_print_subtitle, journal_accounts,
     FUND_CHANGE_PATH, JOURNAL_TABLE_ID, journal_rows, journal_table, journal_void_toast,
 )
 from ui.components.table import (
@@ -115,24 +115,28 @@ def setup_routes(app):
                        if k != "tab"]
             return RedirectResponse(
                 _href(REPORTS[MOVED_TABS[tab]][0], carried), status_code=302)
+        bars: list = []
         try:
             company = await api.get_company(token)
             currency = company.get("currency")
             d_from, d_to, preset = _parse_dates(request, company)
             filters = journal_filters(request)
             params = {**_date_params(d_from, d_to), **filters}
-            data = await api.get_journal(token, params)
             # What the period is, in the terms the reader set it: a preset stays a
             # preset through a filter change, so the button they picked stays lit.
             carried = ({"preset": preset} if preset and preset != "custom"
                        else {"from": d_from, "to": d_to})
-            content = Div(
+            bars = [
                 report_nav("journal", d_from or "", d_to or "", company),
                 _date_filter_bar("/accounting", d_from, d_to, preset,
                                  settings_link="/settings/general?tab=company",
                                  extra_params=journal_filter_qs(filters)),
                 journal_filter_bar("/accounting", filters, carried,
-                                   get_lang(request)),
+                                   await journal_accounts(token), get_lang(request)),
+            ]
+            data = await api.get_journal(token, params)
+            content = Div(
+                *bars,
                 _journal_totals(data, currency,
                                 filter_words=journal_filter_words(filters, get_lang(request)),
                                 clear_href=_href("/accounting", carried)),
@@ -167,6 +171,9 @@ def setup_routes(app):
                 content = no_access_banner(e)
             else:
                 content = Div(e.detail or t("acct.error_loading_data"), cls="error-banner")
+                if e.status == 422:
+                    # A refused filter is corrected in the form, so the form stays.
+                    content = Div(*bars, content)
 
         # The journal answers HX-Request with the page body alone, like every other
         # report page, so a caller can swap it into #main-content.

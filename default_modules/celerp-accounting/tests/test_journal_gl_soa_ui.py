@@ -25,6 +25,8 @@ from httpx import ASGITransport, AsyncClient
 
 from celerp.services.permissions import missing_permission_text
 from test_helpers import make_test_token, script_cfg
+from urllib.parse import urlencode
+
 from ui.api_client import APIError, _api_error
 from ui.i18n import t
 
@@ -953,3 +955,37 @@ async def test_je_form_keeps_a_chosen_party_through_a_failed_post(ui_client):
             p.stop()
     assert r.status_code == 200
     assert 'value="contact:9"' in r.text
+
+
+_ALL_FILTERS = {"q": "rent", "account": "1111", "doc_type": "payment", "status": "posted",
+                "min_amount": "5", "max_amount": "50"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page,call", [("/accounting", "get_journal"),
+                                       ("/reports/extended-journal", "get_extended_journal"),
+                                       ("/accounting/export/journal/csv", "get_journal"),
+                                       ("/reports/export/extended-journal/csv", "get_extended_journal"),
+                                       ("/accounting/print/journal", "get_journal"),
+                                       ("/reports/print/extended-journal", "get_extended_journal")])
+async def test_every_filter_travels_from_the_url_to_the_api(ui_client, page, call):
+    spy = AsyncMock(return_value=_filtered_payload())
+    r = await _get_spied(ui_client, f"{page}?{urlencode(_ALL_FILTERS)}", call, spy)
+    assert r.status_code == 200
+    params = spy.await_args.args[1]
+    assert {k: params[k] for k in _ALL_FILTERS} == _ALL_FILTERS
+    if "export" not in page and "print" not in page:
+        # The form holds what was asked for, and the links that leave the page keep it.
+        assert 'value="5"' in r.text and 'value="50"' in r.text
+        for key, value in _ALL_FILTERS.items():
+            assert f"{key}={value}" in r.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page,call", [("/accounting", "get_journal"),
+                                       ("/reports/extended-journal", "get_extended_journal")])
+async def test_a_refused_amount_keeps_the_filters_on_screen(ui_client, page, call):
+    spy = AsyncMock(side_effect=APIError(422, "Min amount is not a number"))
+    r = await _get_spied(ui_client, f"{page}?min_amount=abc", call, spy)
+    assert "Min amount is not a number" in r.text
+    assert 'name="min_amount"' in r.text and 'value="abc"' in r.text

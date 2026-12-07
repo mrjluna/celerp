@@ -134,7 +134,12 @@
   "GET /accounting/extended-journal": {
     "query:date_from": "Start date for the requested reporting or search period.",
     "query:date_to": "End date for the requested reporting or search period.",
-    "query:q": "Search text used to filter matching records."
+    "query:q": "Search text used to filter matching records.",
+    "query:account": "Account code; only entries posting to it are returned.",
+    "query:doc_type": "Kind of record behind the entry: a document type, payment, or manual.",
+    "query:status": "Entry status: posted or voided.",
+    "query:min_amount": "Smallest posting amount to match, in the books currency.",
+    "query:max_amount": "Largest posting amount to match, in the books currency."
   },
   "GET /accounting/general-ledger": {
     "query:contact_id": "Identifier of the customer, supplier, or other CRM contact.",
@@ -145,7 +150,12 @@
   "GET /accounting/journal": {
     "query:date_from": "Start date for the requested reporting or search period.",
     "query:date_to": "End date for the requested reporting or search period.",
-    "query:q": "Search text used to filter matching records."
+    "query:q": "Search text used to filter matching records.",
+    "query:account": "Account code; only entries posting to it are returned.",
+    "query:doc_type": "Kind of record behind the entry: a document type, payment, or manual.",
+    "query:status": "Entry status: posted or voided.",
+    "query:min_amount": "Smallest posting amount to match, in the books currency.",
+    "query:max_amount": "Largest posting amount to match, in the books currency."
   },
   "GET /accounting/journal-entries/{entity_id}/prefill": {
     "path:entity_id": "Identifier of the journal entry from which to prefill a new entry."

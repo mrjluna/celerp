@@ -887,15 +887,25 @@ class _JournalFilter:
     1200, or naming coffee, or posting 90.00. Each term is tried against the three
     things a term could mean - an account code, free text, or a figure - so the
     reader never has to say which of them they meant.
+
+    The other filters each narrow the answer further (an AND): an account, the kind of
+    record behind the entry (_journal_kind), posted or voided, and a smallest and largest
+    posting. An amount is a posting's figure, as in the search box, and with an account
+    chosen it is that account's postings that are measured.
     """
 
     terms: tuple[str, ...] = ()
+    account: str = ""
+    doc_type: str = ""
+    status: str = ""
+    min_amount: Decimal | None = None
+    max_amount: Decimal | None = None
 
     @property
     def active(self) -> bool:
-        return bool(self.terms)
+        return self != _JournalFilter()
 
-    def matches(self, entry: dict) -> bool:
+    def matches(self, entry: dict, ref: dict | None = None) -> bool:
         """Whether an entry belongs in a filtered journal.
 
         Any one term matching keeps the entry (the commas are ORs), and a term
@@ -903,9 +913,15 @@ class _JournalFilter:
         emitting only the matching lines would print half an entry, which does not
         balance and is not a journal.
         """
+        lines = entry.get("lines") or []
+        if self.status and entry.get("status") != {"posted": "posted", "voided": "void"}.get(self.status):
+            return False
+        if self.doc_type and _journal_kind(entry, ref) != self.doc_type:
+            return False
+        if not self._posting_matches(lines):
+            return False
         if not self.terms:
             return True
-        lines = entry.get("lines") or []
         haystack = [(entry.get("memo") or "").lower(),
                     ((entry.get("source_doc") or {}).get("doc_ref") or "").lower()]
         figures: list[Decimal] = []
@@ -913,6 +929,20 @@ class _JournalFilter:
             haystack += [(l.get("account") or "").lower(), (l.get("name") or "").lower()]
             figures += [to_decimal(l.get("debit") or 0), to_decimal(l.get("credit") or 0)]
         return any(self._term_matches(term, haystack, figures) for term in self.terms)
+
+    def _posting_matches(self, lines: list[dict]) -> bool:
+        """Whether some posting is on the chosen account and within the chosen amounts."""
+        if not (self.account or self.min_amount is not None or self.max_amount is not None):
+            return True
+        for line in lines:
+            if self.account and line.get("account") != self.account:
+                continue
+            # One side of a posting is zero; its figure is the other.
+            figure = to_decimal(line.get("debit") or 0) or to_decimal(line.get("credit") or 0)
+            if ((self.min_amount is None or figure >= self.min_amount)
+                    and (self.max_amount is None or figure <= self.max_amount)):
+                return True
+        return False
 
     @staticmethod
     def _term_matches(term: str, haystack: list[str], figures: list[Decimal]) -> bool:
@@ -949,18 +979,58 @@ def _parse_amount(term: str) -> Decimal | None:
     return figure
 
 
-def _journal_filter(q: str | None) -> _JournalFilter:
-    """Parse the journal's one search box into the rule that matches.
+def _journal_filter(q: str | None, account: str | None = None, doc_type: str | None = None,
+                    status: str | None = None, min_amount: str | None = None,
+                    max_amount: str | None = None) -> _JournalFilter:
+    """Parse what the journal was asked for into the rule that matches.
 
-    A comma separates terms; blank terms (a trailing comma, a double comma) are
-    dropped rather than matching everything. The whole string is length-guarded
-    before it is split, so a pathological query is refused once, not per term.
-    Clearing the box submits it empty, which is no filter, never a refusal.
+    In the search box a comma separates terms; blank terms (a trailing comma, a double
+    comma) are dropped rather than matching everything. The whole string is length-guarded
+    before it is split, so a pathological query is refused once, not per term. Clearing a
+    field submits it empty, which is no filter, never a refusal. An amount that is not a
+    figure is refused: ignoring it would show a book the reader did not ask for.
     """
     q = (q or "").strip()
     _require_q(q)
     terms = tuple(t for t in (part.strip().lower() for part in q.split(",")) if t)
-    return _JournalFilter(terms=terms)
+    low = _filter_amount(min_amount, "acct.filter_min_amount")
+    high = _filter_amount(max_amount, "acct.filter_max_amount")
+    if low is not None and high is not None and low > high:
+        raise HTTPException(status_code=422, detail=t("acct.err_filter_amount_range"))
+    return _JournalFilter(terms=terms, account=(account or "").strip(), doc_type=(doc_type or "").strip(),
+                          status=(status or "").strip(), min_amount=low, max_amount=high)
+
+
+def _filter_amount(value: str | None, label_key: str) -> Decimal | None:
+    value = (value or "").strip()
+    if not value:
+        return None
+    figure = _parse_amount(value)
+    if figure is None:
+        raise HTTPException(status_code=422, detail=t("acct.err_filter_amount", field=t(label_key)))
+    return figure
+
+
+def _journal_kind(entry: dict, ref: dict | None) -> str:
+    """What the journal's document type filter calls an entry: the type of the document
+    behind it (never read from its number), "payment" for anything a payment posted, or
+    "manual" for an entry a person typed."""
+    if ref:
+        if str(ref.get("trigger") or "").startswith("doc.payment"):
+            return "payment"
+        return _statement_kind(ref)
+    return "manual" if entry.get("je_type") == "manual" else ""
+
+
+def _journal_query(
+    q: str | None = None,
+    account: str | None = None,
+    doc_type: str | None = None,
+    status: str | None = None,
+    min_amount: str | None = None,
+    max_amount: str | None = None,
+) -> _JournalFilter:
+    return _journal_filter(q, account, doc_type, status, min_amount, max_amount)
 
 
 # Account types whose balance is credit-normal. Every other type, including the
@@ -1456,7 +1526,7 @@ async def _journal_payload(
             "lines": lines,
             "fx": entry_fx,
         }
-        if filt is not None and not filt.matches(out):
+        if filt is not None and not filt.matches(out, ref):
             continue
         total_debit += entry_debit
         total_credit += entry_credit
@@ -1479,9 +1549,9 @@ async def _journal_payload(
 async def journal(
     date_from: str | None = None,
     date_to: str | None = None,
-    q: str | None = None,
     company_id: uuid.UUID = Depends(get_current_company_id),
     _: None = require_permission("view_financial_reports"),
+    filt: _JournalFilter = Depends(_journal_query),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Journal: every entry with its lines, source-doc link, and FX info.
@@ -1490,10 +1560,11 @@ async def journal(
     hiding voids would misstate it - but they are excluded from the period totals.
 
     `q` is the one search box: comma-separated terms that OR together, each tried
-    against an account code, free text, or a figure. A narrowed answer says so in
-    `filtered` and its totals are the totals of what it returned.
+    against an account code, free text, or a figure. `account`, `doc_type` (a document
+    type, "payment" or "manual"), `status` ("posted" or "voided"), `min_amount` and
+    `max_amount` each narrow further. A narrowed answer says so in `filtered` and its
+    totals are the totals of what it returned.
     """
-    filt = _journal_filter(q)
     payload, _refs, _base = await _journal_payload(
         session, company_id, date_from, date_to, filt)
     return payload
@@ -1668,9 +1739,9 @@ def _expand_item_lines(lines: list[dict], ref: dict | None, base: str) -> tuple[
 async def extended_journal(
     date_from: str | None = None,
     date_to: str | None = None,
-    q: str | None = None,
     company_id: uuid.UUID = Depends(get_current_company_id),
     _: None = require_permission("view_financial_reports"),
+    filt: _JournalFilter = Depends(_journal_query),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """The journal with the item behind each posting named, where it can be.
@@ -1688,7 +1759,6 @@ async def extended_journal(
     any item detail is derived, so a search can never give the two books
     different entry sets.
     """
-    filt = _journal_filter(q)
     payload, refs, base = await _journal_payload(
         session, company_id, date_from, date_to, filt)
     for entry in payload["entries"]:
