@@ -1,6 +1,7 @@
 """Shared record sections, using the document card's header and body styles."""
 from fasthtml.common import A, Button, Details, Div, H3, P, Span, Summary
 from ui.components.icons import icon
+from ui.i18n import t
 
 
 def cell_edit_actions(*buttons):
@@ -53,16 +54,33 @@ def detail_views(panes, *, label):
     A count of None shows no pill; a lazy pane fills its pill from the [data-pane-count] its
     content carries once loaded."""
     panes = [(k, title, count, kids) for k, title, count, kids in panes if any(kids)]
-    tabs = [Button(title, Span('' if count is None else str(count), cls='tab-count',
-                               hidden=count is None and None),
+    def pill(k, count):
+        return Span('' if count is None else str(count), cls='tab-count', data_count_for=k,
+                    hidden=count is None and None)
+    tabs = [Button(title, pill(k, count),
                    type='button', role='tab', id=f'dv-tab-{k}', aria_controls=f'dv-pane-{k}',
                    aria_selected='true' if i == 0 else 'false', tabindex='0' if i == 0 else '-1',
                    data_pane=k, cls='detail-tab')
             for i, (k, title, count, kids) in enumerate(panes)]
+    # List view (GEN-066) shows the same panes as cards: each pane's own header opens and closes
+    # it, so the section markup is never repeated. The header only shows in list view.
     return Div(
         Div(*tabs, role='tablist', aria_label=label, cls='detail-tabs'),
-        *[Div(*kids, id=f'dv-pane-{k}', role='tabpanel', aria_labelledby=f'dv-tab-{k}', data_pane=k,
+        Div(Button(t('btn.expand_all'), type='button', cls='btn btn--ghost btn--sm', data_dv_all='open'),
+            Button(t('btn.collapse_all'), type='button', cls='btn btn--ghost btn--sm', data_dv_all='close'),
+            cls='detail-list-tools'),
+        *[Div(Button(title, pill(k, count), Span(icon('chevron-down'), cls='section-chevron'),
+                     type='button', cls='detail-pane-head', aria_expanded='true', aria_controls=f'dv-pane-{k}'),
+              *kids, id=f'dv-pane-{k}', role='tabpanel', aria_labelledby=f'dv-tab-{k}', data_pane=k,
               cls='detail-pane', hidden=i > 0 or None)
           for i, (k, title, count, kids) in enumerate(panes)],
         cls='detail-views', data_detail_views='1',
     )
+
+
+def detail_view_toggle():
+    """The square button that switches a record between tab view and list view (GEN-066). Its
+    tooltip names the view it switches to; the browser keeps the choice for every record."""
+    return Button(icon('rows-3'), type='button', cls='btn btn--ghost btn--icon detail-view-toggle',
+                  title=t('doc.view_as_list'), aria_label=t('doc.view_as_list'),
+                  data_title_list=t('doc.view_as_list'), data_title_tabs=t('doc.view_as_tabs'))

@@ -278,11 +278,69 @@
     if (root.classList.contains('detail-views--list')) pane.classList.remove('detail-pane--closed');
     el.scrollIntoView({block: 'start'});
   }
+  // List view (GEN-066): every pane shows as a card that its own header opens and closes. The
+  // choice is kept for every record in localStorage; a blocked storage just keeps tabs.
+  var VIEW = 'celerp_detail_view';
+  function viewPref() { try { return localStorage.getItem(VIEW) || 'tabs'; } catch (e) { return 'tabs'; } }
+  function setPane(p, open) {
+    p.classList.toggle('detail-pane--closed', !open);
+    var h = p.querySelector(':scope > .detail-pane-head');
+    if (h) h.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  function current(root) {
+    var tab = root.querySelector('.detail-tab[aria-selected="true"]');
+    return tab ? tab.dataset.pane : null;
+  }
+  function setView(root, view, keepPlace) {
+    var list = view === 'list';
+    var key = current(root);
+    if (keepPlace && !list) {
+      // Open the tab of the section nearest the top of the window.
+      var top = null;
+      root.querySelectorAll(':scope > .detail-pane').forEach(function (p) {
+        if (top === null && p.getBoundingClientRect().bottom > 80) top = p.dataset.pane;
+      });
+      key = top || key;
+    }
+    root.classList.toggle('detail-views--list', list);
+    root.querySelectorAll(':scope > .detail-pane').forEach(function (p) {
+      p.hidden = !list && p.dataset.pane !== key;
+    });
+    if (!list && key) show(root, key);
+    document.querySelectorAll('.detail-view-toggle').forEach(function (b) {
+      var t = list ? b.dataset.titleTabs : b.dataset.titleList;
+      b.title = t; b.setAttribute('aria-label', t); b.setAttribute('aria-pressed', list ? 'true' : 'false');
+    });
+    if (keepPlace && list && key) {
+      var pane = root.querySelector('#dv-pane-' + key);
+      setPane(pane, true);
+      pane.scrollIntoView({block: 'start'});
+    }
+  }
+  document.addEventListener('click', function (ev) {
+    var tog = ev.target.closest && ev.target.closest('.detail-view-toggle');
+    var root = document.querySelector('[data-detail-views]');
+    if (tog && root) {
+      var next = root.classList.contains('detail-views--list') ? 'tabs' : 'list';
+      try { localStorage.setItem(VIEW, next); } catch (e) {}
+      setView(root, next, true);
+      return;
+    }
+    var head = ev.target.closest && ev.target.closest('.detail-pane-head');
+    if (head) { var p = head.parentElement; setPane(p, p.classList.contains('detail-pane--closed')); return; }
+    var all = ev.target.closest && ev.target.closest('[data-dv-all]');
+    if (all) {
+      all.closest('.detail-views').querySelectorAll(':scope > .detail-pane').forEach(function (p) {
+        setPane(p, all.dataset.dvAll === 'open');
+      });
+    }
+  });
   function init(root) {
     if (root._dv) return;
     root._dv = true;
     var saved = store(true, KEY + location.pathname);
     if (saved) show(root, saved);
+    setView(root, viewPref(), false);
     root.querySelector('.detail-tabs').addEventListener('click', function (ev) {
       var b = ev.target.closest('.detail-tab');
       if (b) show(root, b.dataset.pane);
@@ -309,8 +367,9 @@
     var pane = ev.target.closest && ev.target.closest('.detail-pane');
     var c = pane && pane.querySelector('[data-pane-count]');
     if (!c) return;
-    var pill = document.querySelector('#dv-tab-' + pane.dataset.pane + ' .tab-count');
-    if (pill) { pill.textContent = c.dataset.paneCount; pill.hidden = false; }
+    document.querySelectorAll('.tab-count[data-count-for="' + pane.dataset.pane + '"]').forEach(function (pill) {
+      pill.textContent = c.dataset.paneCount; pill.hidden = false;
+    });
   });
   document.addEventListener('click', function (ev) {
     var a = ev.target.closest && ev.target.closest('a[href^="#"]');

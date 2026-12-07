@@ -54,7 +54,7 @@ from ui.module_slots import connected_connector_ids, required_connectors, visibl
 from celerp.output.document_context import prepare_document_output
 from ui.components.activity import EVENT_TYPE_LABELS
 from ui.components.notes import notes_tab as _shared_notes_tab, note_edit_form as _shared_note_edit_form
-from ui.components.cards import detail_views, section_card, section_header
+from ui.components.cards import detail_view_toggle, detail_views, section_card, section_header
 from ui.components.files import files_error, files_section as _shared_doc_files_section, files_session_expired
 from ui.components.encode import as_js, call, EVENT, html_response, js_value, raw_html, safe_url, THIS, to_markup
 from ui.components.doc_money import ATTRS as DOC_MONEY_ATTRS, redraw_trigger as doc_money_redraw
@@ -8540,6 +8540,7 @@ def _doc_detail(doc: dict, locations: list | None = None, ledger: list | None = 
                                        title=t("btn.print_commercial_invoice")))
         else:
             action_btns_print.append(A(raw_html(_ICON_PRINT), href=_print_href, target="_blank", cls="btn btn--ghost btn--icon", title=t("btn.print")))
+        action_btns_print.append(detail_view_toggle())
         # CSV line items export/import icons
         action_btns_print.append(
             A(raw_html(_ICON_CSV_EXPORT), href=safe_url(f"{_base}/items/csv"),
