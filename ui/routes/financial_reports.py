@@ -1158,9 +1158,11 @@ def setup_routes(app):
                                clear_href=href(path, carried)),
                 Div(_bars("extended-journal", params), cls="flex-row mt-md mb-md"),
                 journal_bulk_toolbar(params, carried, items=True),
-                journal_table(journal_rows(data, items=True), items=True, currency=currency,
-                              select=True, filtered=bool(data.get("filtered")),
-                              period=(d_from, d_to, f"{path}?preset=all")),
+                # The table scrolls sideways in its own box; a void swaps the table inside it.
+                Div(journal_table(journal_rows(data, items=True), items=True, currency=currency,
+                                  select=True, filtered=bool(data.get("filtered")),
+                                  period=(d_from, d_to, f"{path}?preset=all")),
+                    cls="table-scroll-wrap"),
             )
         except APIError as e:
             if e.status == 401:
