@@ -26,6 +26,7 @@ from ui.components.deleted_items import deleted_items, deleted_label, is_deleted
 from ui.components.demo_items import DEMO_ITEMS_FILTER
 from ui.components.icons import icon, import_icon
 from ui.api_client import APIError, _flatten_item_attrs, error_message
+from ui.components.list_page import list_selection_line
 from ui.components.cards import detail_view_toggle, detail_views, section_card, section_header
 from ui.components.item_fields import LEGACY_CORE_KEYS, core_field_key, item_detail_schema
 from ui.components.files import files_error, files_section as _shared_files_section, files_session_expired
@@ -1333,7 +1334,11 @@ async def _inventory_content(
             **table_args,
         ) if items else _inventory_empty_state(p, _settings, role),
         Div(
-            _valuation_bar(aggregates, currency, lang),
+            Div(_valuation_bar(aggregates, currency, lang), cls="list-footer-totals"),
+            # The selection spans pages (CelerpSelection): its quantities and weights by unit.
+            list_selection_line([("qty", t("th.quantity", lang), "sell_by"), ("weight", t("th.weight", lang), "weight_unit")],
+                                units={u.get("name", ""): display_unit(u.get("name", "")) for u in units or []},
+                                lang=lang),
             pagination(p["page"], list_total, p["per_page"], "/inventory", extra_params),
             cls="list-footer",
         ),
@@ -1341,7 +1346,7 @@ async def _inventory_content(
         Script(_CLEAR_SELECTION_JS) if p.get("filter") == DEMO_ITEMS_FILTER else None,
         Div(id="modal-container"),
         id="inventory-content",
-        cls="list-page",
+        cls="list-page", data_list_fill="1",
     )
 
 

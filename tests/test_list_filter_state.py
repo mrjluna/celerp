@@ -637,7 +637,7 @@ class TestDocsFilterPanel:
                    "invoice_unvalued_count": 2}
         r = await self._get(ui_client, "/docs?type=invoice", summary)
         # The totals of every match sit in the list footer, over the pager (GEN-069).
-        subtitle = re.search(r'<div class="list-footer">\s*(<span id="docs-summary".*?)\s*</?div', r.text, re.S)
+        subtitle = re.search(r'<div class="list-footer">\s*<div class="list-footer-totals">\s*(<span id="docs-summary".*?)\s*</?div', r.text, re.S)
         assert subtitle, r.text[-3000:]
         items = re.findall(r'<span class="doc-summary-item[^"]*">([^<]*)</span>', subtitle.group(1))
         assert items[0].startswith("AR: ") and "1,234.50" in items[0], items

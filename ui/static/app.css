@@ -3955,4 +3955,12 @@ details[open] > .section-header .section-chevron { transform: rotate(0deg); }
 .list-toolbar > .column-manager-row { margin: 0 0 0 auto; }
 .list-footer { display: flex; flex-direction: column; gap: var(--spacing-xs); margin-top: var(--spacing-sm); }
 .list-footer > * { margin: 0; }
+/* A list page on a tall, wide window (celerp-page.js): only the rows scroll, in a box that ends
+   with the page at the window's bottom, under a header that sticks to the top of the box. */
+@media screen {
+  .table-scroll-wrap.rows-scroll { max-height: var(--rows-h); overflow: auto; }
+  /* !important: the column resize script sets position: relative inline for its handle, which a
+     sticky cell holds just as well. */
+  .table-scroll-wrap.rows-scroll > .data-table.sticky-head > thead > tr > th { position: sticky !important; top: 0; z-index: 5; background: var(--c-bg3); }
+}
 .section-summary { text-transform: none; letter-spacing: 0; font-weight: 400; }

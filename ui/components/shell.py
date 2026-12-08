@@ -2193,6 +2193,10 @@ _STICKY_HEADER_JS = """
       for(var i=0;i<tables.length;i++){
         var t = tables[i];
         var thead = t.tHead; if(!thead){ continue; }
+        // A list page whose rows scroll in their own box (GEN-069, .rows-scroll) keeps its header
+        // at the top of that box by CSS; the window does not scroll, so nothing is pinned to it.
+        var box = wrapOf(t);
+        if(box && box.classList.contains('rows-scroll')){ if(isPinned(t)) unpin(t); continue; }
         // On a full re-evaluate (resize, re-render, reorder) drop stale geometry so widths recapture.
         if(full && isPinned(t)) unpin(t);
         var rect = t.getBoundingClientRect();

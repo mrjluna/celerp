@@ -31,7 +31,7 @@ from celerp.services.units import (
 )
 from celerp.services.line_measures import identifier_backfill, item_measure_meta, line_identifier, line_label, line_name, measure_locks, measure_sublines, qty_label, resolve_line_measures, splitting_allowed
 from ui.components.shell import base_shell, page_header, toast_header, page_title
-from ui.components.list_page import date_range_select, filter_field, filter_panel, list_page_header, period_fields, select_field
+from ui.components.list_page import date_range_select, filter_field, filter_panel, list_page_header, list_selection_line, period_fields, select_field
 from ui.security import not_permitted_redirect
 from celerp.services.peer_lines import UNRESTRICTED
 from ui.components.funds import ALL as FUND_ALL, DOCUMENT as FUND_DOCUMENT, FundView, document_meta as fund_document_meta, editor as fund_editor, line_cell as fund_line_cell, save_answer as fund_save_answer, set_all as fund_set_all, shows_funds
@@ -838,10 +838,12 @@ def _docs_content(state: dict[str, str], docs: list[dict], total_count: int,
             is_drafts_view=state.get("view") == "drafts" or state.get("status") == "draft",
             period=_list_period("docs", state, date_from, date_to),
         ),
-        Div(totals,
+        Div(Div(totals, cls="list-footer-totals"),
+            list_selection_line([("total", t("th.total", lang)), ("outstanding", t("th.outstanding", lang))],
+                                money=True, currency=currency, lang=lang),
             pagination(page, total_count, per_page, "/docs", _state_query(state, without=("per_page",))),
             cls="list-footer"),
-        id="doc-content",
+        id="doc-content", data_list_fill="1",
     )
 
 
@@ -6080,7 +6082,9 @@ def _doc_table(
         total_amount = d.get("total")
         outstanding_amount = d.get("amount_outstanding")
         outstanding = float(outstanding_amount or 0)
-        checkbox_td = [Td(Input(type="checkbox", cls="doc-row-select", value=eid,
+        checkbox_td = [Td(Input(type="checkbox", cls="doc-row-select", value=eid, data_list_row="1",
+                     # What the row shows, for the footer's selected totals (GEN-069).
+                     data_total=str(float(total_amount or 0)),
                      data_contact_id=d.get("contact_id") or "",
                      # Consignee identity for the bulk-ship mixed-customer check;
                      # mirrors how the API groups (id first, typed name as fallback).
@@ -6268,7 +6272,7 @@ def _doc_table(
 
     return Div(
         bulk_bar,
-        Table(
+        Div(Table(
             Thead(Tr(
                 *checkbox_th,
                 _th(t("th.number"), "number"), _th(t("th.type"), "type"), _th(t("th.contact"), "contact"), _th(t("th.date"), "date"),
@@ -6279,7 +6283,7 @@ def _doc_table(
             )),
             Tbody(*[_row(d) for d in docs]),
             cls="data-table sticky-head",
-        ),
+        ), cls="table-scroll-wrap"),
         bulk_js,
         id="doc-table",
     )

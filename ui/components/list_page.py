@@ -11,12 +11,16 @@ only when it wraps itself in ``Div(..., cls="list-page")``."""
 
 from __future__ import annotations
 
+import json
 from urllib.parse import parse_qsl
 
 from fasthtml.common import A, Button, Div, Form, Input, Label, Option, Select, Span
 
+from celerp.services.money import currency_dp
+
 from ui.components.encode import as_js, call, safe_url
 from ui.components.shell import page_header
+from ui.components.table import currency_symbol
 from ui.i18n import t
 
 DATE_KEYS = ("preset", "from", "to")
@@ -144,3 +148,18 @@ def date_range_select(base_url: str, date_from: str, date_to: str, preset: str,
         ),
         action=safe_url(base_url), method="get", cls="date-range-form",
     )
+
+
+def list_selection_line(sums: list[tuple], *, money: bool = False, currency: str | None = None,
+                        units: dict[str, str] | None = None, lang: str | None = None) -> object:
+    """The list footer's "N selected" line (GEN-069), hidden until rows are selected; then it
+    takes the place of the totals of every match (celerp-page.js). ``sums`` names each figure as
+    (field, label) or (field, label, unit field): the selected rows' own values of that field,
+    added up per unit where a unit field is named, so units are never mixed. ``money`` shows
+    them in ``currency``, the currency the rows show them in; ``units`` maps a unit to its name."""
+    spec = [{"field": s[0], "label": s[1], **({"unit": s[2], "units": units or {}} if len(s) > 2 else {}),
+             **({"money": True} if money else {})} for s in sums]
+    # Money is shown as fmt_money shows it: the currency's symbol and decimal places.
+    money_fmt = {"data_symbol": currency_symbol(currency), "data_dp": str(currency_dp(currency or "USD"))} if money else {}
+    return Span(hidden=True, cls="doc-summary list-footer-selected", aria_live="polite",
+                data_n=t("label.n_selected", lang), data_sums=json.dumps(spec), **money_fmt)

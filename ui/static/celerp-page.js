@@ -377,3 +377,101 @@
     if (a && a.getAttribute('href').length > 1) openTarget(a.getAttribute('href').slice(1));
   });
 })();
+
+// ---------------------------------------------------------------- list pages (GEN-069)
+// On a tall, wide window a list page fills it: its table box ([data-list-fill] .table-scroll-wrap)
+// is capped so the page ends at the window's bottom and only the rows scroll, under a header
+// that sticks to the top of the box (app.css .rows-scroll). A short or narrow window keeps the
+// normal page scroll and its pinned header. The footer's first row shows the totals of every
+// match, or "N selected" with the selection's own totals while rows are selected.
+(function () {
+  var MIN_ROWS_H = 240;
+  var roomy = window.matchMedia ? window.matchMedia('(min-width: 900px) and (min-height: 760px)') : null;
+  function fit() {
+    document.querySelectorAll('[data-list-fill]').forEach(function (root) {
+      var wrap = root.querySelector('.table-scroll-wrap');
+      if (!wrap) return;
+      wrap.classList.remove('rows-scroll');
+      wrap.style.removeProperty('--rows-h');
+      if (!roomy || !roomy.matches) return;
+      var box = wrap.getBoundingClientRect();
+      var top = box.top + window.scrollY;
+      // Everything after the box (footer, pager, the page's own bottom space) stays as it is.
+      var after = document.documentElement.scrollHeight - (box.bottom + window.scrollY);
+      var h = Math.floor(window.innerHeight - top - after);
+      if (h < MIN_ROWS_H || h >= box.height) return;
+      wrap.style.setProperty('--rows-h', h + 'px');
+      wrap.classList.add('rows-scroll');
+    });
+  }
+  var queued = false;
+  function later() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(function () { queued = false; fit(); });
+  }
+  document.addEventListener('DOMContentLoaded', later);
+  window.addEventListener('resize', later);
+  document.addEventListener('htmx:afterSettle', later);
+  if (roomy && roomy.addEventListener) roomy.addEventListener('change', later);
+
+  // "N selected": the selected rows' own totals in place of the totals of every match.
+  // As fmt_money: sign, the currency's symbol, then the amount at its decimal places.
+  function money(n, sel) {
+    var dp = parseInt(sel.dataset.dp || '2', 10);
+    var s = Math.abs(n).toLocaleString('en-US', {minimumFractionDigits: dp, maximumFractionDigits: dp});
+    return (n < 0 ? '-' : '') + (sel.dataset.symbol || '') + s;
+  }
+  function amount(n) { return (Math.round(n * 1000) / 1000).toLocaleString('en-US'); }
+  function entries(root) {
+    // The inventory keeps its selection across pages (CelerpSelection); other lists select
+    // the rows on the page.
+    if (root.querySelector('.row-select') && window.CelerpSelection) {
+      var all = window.CelerpSelection.all();
+      return Object.keys(all).map(function (k) { return all[k] || {}; });
+    }
+    return Array.prototype.map.call(root.querySelectorAll('[data-list-row]:checked'), function (cb) {
+      return cb.dataset;
+    });
+  }
+  function showSelection(root) {
+    var sel = root.querySelector('.list-footer-selected');
+    var totals = root.querySelector('.list-footer-totals');
+    if (!sel) return;
+    var rows = entries(root);
+    var sums = JSON.parse(sel.dataset.sums || '[]');
+    if (!rows.length) { sel.hidden = true; if (totals) totals.hidden = false; return; }
+    var parts = [sel.dataset.n.replace('{n}', rows.length)];
+    sums.forEach(function (s) {
+      var by = {};
+      rows.forEach(function (r) {
+        var v = parseFloat(r[s.field]);
+        if (!isFinite(v) || !v) return;
+        var unit = s.unit ? (r[s.unit] || '') : '';
+        by[unit] = (by[unit] || 0) + v;
+      });
+      Object.keys(by).forEach(function (unit) {
+        var label = unit ? s.label + ' (' + ((s.units || {})[unit] || unit) + ')' : s.label;
+        parts.push(label + ': ' + (s.money ? money(by[unit], sel) : amount(by[unit])));
+      });
+    });
+    sel.replaceChildren.apply(sel, parts.map(function (p) {
+      var s = document.createElement('span'); s.className = 'doc-summary-item'; s.textContent = p; return s;
+    }));
+    sel.hidden = false;
+    if (totals) totals.hidden = true;
+  }
+  function refresh() { document.querySelectorAll('[data-list-fill]').forEach(showSelection); }
+  document.addEventListener('change', function (ev) {
+    var root = ev.target.closest && ev.target.closest('[data-list-fill]');
+    if (root && ev.target.type === 'checkbox') setTimeout(function () { showSelection(root); }, 0);
+  });
+  document.addEventListener('DOMContentLoaded', refresh);
+  document.addEventListener('htmx:afterSettle', refresh);
+  // A cleared selection (the inventory's Clear, or a bulk action's HX-Trigger) unticks rows
+  // without a change event.
+  document.addEventListener('celerpSelectionClear', function () { setTimeout(refresh, 0); });
+  document.addEventListener('click', function (ev) {
+    if (ev.target.closest && ev.target.closest('#bulk-clear-btn')) setTimeout(refresh, 0);
+  });
+})();

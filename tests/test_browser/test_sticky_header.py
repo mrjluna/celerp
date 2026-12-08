@@ -32,7 +32,9 @@ def sticky_inventory(api):
 
 # ── helpers (viewport-relative geometry; controller-agnostic scroll) ───────────────────────
 def _goto(page, ui_server):
-    page.set_viewport_size({"width": 1440, "height": 900})
+    # A window under 760 high keeps the page scroll and this pinned header; a taller one scrolls
+    # only the rows in their own box (GEN-069), which test_list_fill covers.
+    page.set_viewport_size({"width": 1440, "height": 740})
     page.goto(f"{ui_server}/inventory", wait_until="domcontentloaded")
     page.wait_for_selector("#data-table thead th[data-key]", timeout=10000)
 
