@@ -45,7 +45,7 @@ def empty_section(text, add_label=None, add_href=None):
                cls='empty-section')
 
 
-def detail_views(panes, *, label):
+def detail_views(panes, *, label, initial=None):
     """A record's sections as tabs (GEN-065), built once for every detail page.
 
     ``panes`` is a list of (key, title, count, children); a pane whose children are all empty
@@ -53,14 +53,17 @@ def detail_views(panes, *, label):
     hidden one keeps its unsaved input, and its lazy parts load as before. The first pane is
     the default; the browser remembers the reader's tab for the page (celerp-page.js).
     A count of None shows no pill; a lazy pane fills its pill from the [data-pane-count] its
-    content carries once loaded."""
+    content carries once loaded. ``initial`` opens that pane first (an old ?tab= link), over the
+    remembered one."""
     panes = [(k, title, count, kids) for k, title, count, kids in panes if any(kids)]
+    keys = [k for k, *_ in panes]
+    first = keys.index(initial) if initial in keys else 0
     def pill(k, count):
         return Span('' if count is None else str(count), cls='tab-count', data_count_for=k,
                     hidden=True if count is None else None)
     tabs = [Button(title, pill(k, count),
                    type='button', role='tab', id=f'dv-tab-{k}', aria_controls=f'dv-pane-{k}',
-                   aria_selected='true' if i == 0 else 'false', tabindex='0' if i == 0 else '-1',
+                   aria_selected='true' if i == first else 'false', tabindex='0' if i == first else '-1',
                    data_pane=k, cls='detail-tab')
             for i, (k, title, count, kids) in enumerate(panes)]
     # List view (GEN-066) shows the same panes as cards: each pane's own header opens and closes
@@ -73,9 +76,9 @@ def detail_views(panes, *, label):
         *[Div(Button(title, pill(k, count), Span(icon('chevron-down'), cls='section-chevron'),
                      type='button', cls='detail-pane-head', aria_expanded='true', aria_controls=f'dv-pane-{k}'),
               *kids, id=f'dv-pane-{k}', role='tabpanel', aria_labelledby=f'dv-tab-{k}', data_pane=k,
-              cls='detail-pane', hidden=i > 0 or None)
+              cls='detail-pane', hidden=i != first or None)
           for i, (k, title, count, kids) in enumerate(panes)],
-        cls='detail-views', data_detail_views='1',
+        cls='detail-views', data_detail_views='1', data_dv_initial=keys[first] if initial in keys else None,
     )
 
 

@@ -40,7 +40,9 @@ def test_gallery_above_files_and_thumbnail_sets_hero(page, ui_server, api):
     page.goto(f"{ui_server}/inventory/{ring}?tab=manufacturing", wait_until="domcontentloaded")
     page.wait_for_selector("#wf-gallery .wf-hero-img", timeout=10000)
 
-    # The gallery sits above the Production documents (files) area in the right column.
+    # The gallery sits above the Production documents (files) area: Files is the tab after
+    # Manufacturing (GEN-025), so in list view, where every section shows, it comes below.
+    page.locator(".detail-view-toggle").click()
     sid = ring.replace(":", "-")
     gallery_box = page.locator("#wf-gallery").bounding_box()
     files_box = page.locator(f"#files-section-{sid}").bounding_box()

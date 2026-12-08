@@ -3,6 +3,8 @@
 """INV-012: the item's Manufacturing tab lines its cards up and leaves no bare "--" in a heading."""
 import pytest
 
+from .conftest import open_tab
+
 pytestmark = pytest.mark.browser
 
 
@@ -14,8 +16,13 @@ def test_manufacturing_cards_share_one_column(page, ui_server, api, width):
     page.wait_for_selector("#recipe-cost-card")
     sid = item.replace(":", "-")
     boxes = [page.locator(sel).bounding_box() for sel in
-             ("#recipe-form .doc-section >> nth=1", "#recipe-cost-card", "#wf-gallery", f"#files-section-{sid}")]
+             ("#recipe-form .doc-section >> nth=1", "#recipe-cost-card", "#wf-gallery")]
     assert all(boxes)
     assert len({round(b["x"]) for b in boxes}) == 1 and len({round(b["width"]) for b in boxes}) == 1
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    # The files card moved to its own tab (GEN-025); it lines up with the same column there.
+    open_tab(page, "files")
+    files = page.locator(f"#files-section-{sid}").bounding_box()
+    assert files and round(files["x"]) == round(boxes[0]["x"])
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert page.locator("#recipe-form .section-header .recipe-section-total").count() == 0

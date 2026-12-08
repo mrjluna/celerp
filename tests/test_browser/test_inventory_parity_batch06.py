@@ -1,6 +1,8 @@
 """Inventory uses the shared toolbar, record cards, file picker and print controls."""
 import pytest
 from playwright.sync_api import expect
+
+from .conftest import open_tab
 pytestmark = pytest.mark.browser
 
 
@@ -26,6 +28,8 @@ def test_item_tabs_share_one_working_file_picker_and_distinct_print_controls(pag
     assert response.status_code == 200, response.text
     iid = response.json()['id']
     page.goto(f'{ui_server}/inventory/{iid}?tab={tab}', wait_until='domcontentloaded')
+    # The item's files are one section on their own tab (GEN-025), reached from any old tab link.
+    open_tab(page, 'files')
     card = page.locator('[id^="files-section-"]')
     expect(card).to_have_class('doc-section')
     expect(card.locator('.section-header .section-title')).to_be_visible()

@@ -26,7 +26,7 @@ from ui.components.deleted_items import deleted_items, deleted_label, is_deleted
 from ui.components.demo_items import DEMO_ITEMS_FILTER
 from ui.components.icons import icon, import_icon
 from ui.api_client import APIError, _flatten_item_attrs, error_message
-from ui.components.cards import section_card, section_header
+from ui.components.cards import detail_view_toggle, detail_views, section_card, section_header
 from ui.components.item_fields import LEGACY_CORE_KEYS, core_field_key, item_detail_schema
 from ui.components.files import files_error, files_section as _shared_files_section, files_session_expired
 from ui.components.operation_key import kept_operation_key, operation_key_vals, required_operation_key
@@ -42,7 +42,7 @@ from ui.components.encode import (
     safe_url,
     THIS,
 )
-from ui.components.table import fmt_money, data_table, search_bar, pagination, per_page_value, EMPTY, empty_mark, breadcrumbs, status_cards, empty_state_cta, add_new_option, searchable_select, currency_symbol, SERVER_FILTER_JS, filter_th, sortable_th, table_pager, COLUMN_FILTER_JS, ENHANCED_TABLE_JS, date_range_filter, display_enum, display_unit, doc_href
+from ui.components.table import fmt_money, data_table, search_bar, pagination, per_page_value, EMPTY, empty_mark, breadcrumbs, status_cards, empty_state_cta, add_new_option, searchable_select, currency_symbol, SERVER_FILTER_JS, filter_th, sortable_th, table_pager, COLUMN_FILTER_JS, ENHANCED_TABLE_JS, date_range_filter, display_enum, display_unit, doc_href, status_chip
 from ui.config import get_token as _token, get_role as _get_role
 from celerp.services import import_stage
 from celerp.services.ledger_display import run_reference
@@ -2061,7 +2061,8 @@ def setup_routes(app):
         )
         return await base_shell(
             breadcrumbs([(t("nav.dashboard"), "/dashboard"), (t("nav.inventory"), "/inventory"), (item.get("name") or item.get("sku") or entity_id, None)]),
-            page_header(item.get("name") or item.get("sku") or entity_id),
+            page_header(Span(item.get("name") or item.get("sku") or entity_id, " ",
+                             status_chip("item", item.get("status"), domain="item_status"))),
             Div(
                 Div(_make_available_btn, cls="doc-actions-left"),
                 Div(
@@ -2070,6 +2071,7 @@ def setup_routes(app):
                           cls="btn btn--ghost btn--icon", title=t("inventory.print_production_worksheet")),
                         _print_label_dropdown(entity_id),
                         A(t("inv.back_to_inventory"), href="/inventory", cls="btn btn--secondary"),
+                        detail_view_toggle(),
                         cls="doc-actions-print",
                     ),
                     cls="doc-actions-right-group",
@@ -4851,7 +4853,7 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
             item = await api.get_item(token, entity_id)
         except APIError as e:
             return files_error(str(e.detail), e.status)
-        return _item_files_section(entity_id, item, show_preview=_item_files_preview(request))
+        return _item_files_section(entity_id, item, show_preview=True)
 
     @app.post("/items/{entity_id}/files/{file_id}/tag")
     async def item_tag_file(request: Request, entity_id: str, file_id: str):
@@ -4865,7 +4867,7 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
             item = await api.get_item(token, entity_id)
         except APIError as e:
             return files_error(str(e.detail), e.status)
-        return _item_files_section(entity_id, item, show_preview=_item_files_preview(request))
+        return _item_files_section(entity_id, item, show_preview=True)
 
     @app.post("/items/{entity_id}/files/{file_id}/description")
     async def item_describe_file(request: Request, entity_id: str, file_id: str):
@@ -4879,7 +4881,7 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
             item = await api.get_item(token, entity_id)
         except APIError as e:
             return files_error(str(e.detail), e.status)
-        return _item_files_section(entity_id, item, show_preview=_item_files_preview(request))
+        return _item_files_section(entity_id, item, show_preview=True)
 
     @app.post("/items/{entity_id}/files/{file_id}/hero")
     async def item_set_file_hero(request: Request, entity_id: str, file_id: str):
@@ -4891,7 +4893,7 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
             item = await api.get_item(token, entity_id)
         except APIError as e:
             return files_error(str(e.detail), e.status)
-        return _item_files_section(entity_id, item, show_preview=_item_files_preview(request))
+        return _item_files_section(entity_id, item, show_preview=True)
 
     @app.delete("/items/{entity_id}/files/{file_id}")
     async def item_delete_file(request: Request, entity_id: str, file_id: str):
@@ -4903,7 +4905,7 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
             item = await api.get_item(token, entity_id)
         except APIError as e:
             return files_error(str(e.detail), e.status)
-        return _item_files_section(entity_id, item, show_preview=_item_files_preview(request))
+        return _item_files_section(entity_id, item, show_preview=True)
 
     @app.get("/items/{entity_id}/files/_section")
     async def item_files_section_partial(request: Request, entity_id: str):
@@ -4916,7 +4918,7 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
             return files_error(str(e.detail), e.status)
         qp = request.query_params
         return _item_files_section(
-            entity_id, item, show_preview=_item_files_preview(request),
+            entity_id, item, show_preview=True,
             tag_filter=qp.get("tag_filter", ""), search=qp.get("search", ""),
             sort_dir=qp.get("sort_dir", "desc"), page=int(qp.get("page") or 1),
             date_from=qp.get("date_from", ""), date_to=qp.get("date_to", ""),
@@ -6517,17 +6519,6 @@ def _print_label_dropdown(entity_id: str) -> FT:
     )
 
 
-def _item_files_preview(request: Request) -> bool:
-    """Whether the item files table should show inline thumbnails.
-
-    Thumbnails show on the Details tab (the default); they stay hidden on the
-    Manufacturing tab, whose gallery already shows images large. HTMX file
-    mutations echo the originating tab back via the HX-Current-URL header, so the
-    re-rendered section keeps thumbnails on Details and omits them on Manufacturing.
-    """
-    return "tab=manufacturing" not in request.headers.get("HX-Current-URL", "")
-
-
 def _item_files_section(entity_id: str, item: dict, *, title: str | None = None, show_preview: bool = False, tag_filter: str = "", search: str = "", sort_dir: str = "desc", page: int = 1, date_from: str = "", date_to: str = "") -> FT:
     """Render the shared files section for an item, with hero toggle enabled.
 
@@ -7285,9 +7276,9 @@ def _recipe_section(entity_id: str, item: dict, items: list[dict], currency: str
     # (see the inventory pricing endpoint + manufacturing set_item_recipe), so there is no
     # manual "re-cost dependents" control here.
     # Under the recipe, top to bottom: product images, then the drop-files area.
+    # The item's files have their own tab (GEN-025): one files section per page.
     right_col = [
         _workflow_gallery(entity_id, item),
-        _item_files_section(entity_id, item),
     ]
 
     has_rows = bool(components or labor_rows or overhead_rows)
@@ -7505,83 +7496,65 @@ def _item_detail_tabs(
     deleted_parents: dict[str, dict] | None = None,
     manufacturing: bool,
 ) -> FT:
-    """Tabbed item detail: Details | Pricing | Manufacturing | Activity. The Manufacturing
-    tab exists only while the manufacturing module is on; asking for it otherwise shows Details."""
-    tabs = [("details", t("th.details")), ("pricing", t("page.pricing")),
-            *([("manufacturing", t("nav.manufacturing"))] if manufacturing else []), ("activity", t("inventory.tab_activity"))]
-    if active_tab not in {key for key, _ in tabs}:
-        active_tab = "details"
-    tab_bar = Div(
-        *[
-            A(
-                label,
-                href=f"/inventory/{entity_id}?tab={key}",
-                cls=f"category-tab{'  category-tab--active' if key == active_tab else ''}",
-            )
-            for key, label in tabs
-        ],
-        cls="category-tabs",
-    )
-    if active_tab == "pricing":
-        if price_lists:
-            # _pricing_form owns its own Cost / Sell-prices grid; no single-column wrapper.
-            panel = _pricing_form(entity_id, item, price_lists, currency, pricing_fields, base_price_list,
-                                  role=role, settings=settings, connected_connectors=connected_connectors)
-        else:
-            panel = Div(
-                _detail_table(entity_id, item, pricing_fields, title=t("page.pricing"), currency=currency),
-                cls="detail-grid detail-grid--single",
-            )
-    elif active_tab == "manufacturing":
-        # Lazy-loaded sections. recipe-section holds the recipe and cost summary, then the image gallery
-        # and drop-files area. The workflow renders below them, then the production hub (demand + runs).
-        panel = Div(
-            Div(
-                P(t("inventory.loading"), cls="hint"),
-                hx_get=f"/api/items/{entity_id}/recipe-section",
-                hx_trigger="load", hx_swap="outerHTML", id="recipe-section",
-            ),
-            Div(
-                P(t("inventory.loading"), cls="hint"),
-                hx_get=f"/api/items/{entity_id}/workflow-section",
-                hx_trigger="load", hx_swap="outerHTML", id="workflow-section",
-            ),
-            Div(
-                hx_get=f"/api/items/{entity_id}/production-block",
-                hx_trigger="load", hx_swap="outerHTML", id="production-block",
-            ),
-        )
-    elif active_tab == "activity":
-        panel = Div(
-            _undo_merge_block(entity_id, ledger),
-            _ledger_table(ledger, entity_id=entity_id, currency=currency, category_names=category_names,
-                          deleted=deleted_parents, docs_on=can_open({"settings": settings}, "celerp-docs")),
+    """The item's sections in the shared tab and list views (GEN-025): Details, Pricing,
+    Manufacturing (only while that module is on), Files and Activity. Every section is in the
+    page; ``active_tab`` (an old ?tab= link) opens its tab first."""
+    if price_lists:
+        # _pricing_form owns its own Cost / Sell-prices grid; no single-column wrapper.
+        pricing = _pricing_form(entity_id, item, price_lists, currency, pricing_fields, base_price_list,
+                                role=role, settings=settings, connected_connectors=connected_connectors)
+    else:
+        pricing = Div(
+            _detail_table(entity_id, item, pricing_fields, title=t("page.pricing"), currency=currency),
             cls="detail-grid detail-grid--single",
         )
-    else:
-        # Details tab: two-column layout — core fields left, attributes right
-        left = [f for f in detail_fields if f.get("key") in _ITEM_CORE_KEYS]
-        right = [f for f in detail_fields if f.get("key") not in _ITEM_CORE_KEYS]
-        panel = Div(
+    # Lazy-loaded sections. recipe-section holds the recipe and cost summary, then the image
+    # gallery. The workflow renders below them, then the production hub (demand + runs).
+    production = (
+        Div(
+            P(t("inventory.loading"), cls="hint"),
+            hx_get=f"/api/items/{entity_id}/recipe-section",
+            hx_trigger="load", hx_swap="outerHTML", id="recipe-section",
+        ),
+        Div(
+            P(t("inventory.loading"), cls="hint"),
+            hx_get=f"/api/items/{entity_id}/workflow-section",
+            hx_trigger="load", hx_swap="outerHTML", id="workflow-section",
+        ),
+        Div(
+            hx_get=f"/api/items/{entity_id}/production-block",
+            hx_trigger="load", hx_swap="outerHTML", id="production-block",
+        ),
+    ) if manufacturing else ()
+    activity = Div(
+        _undo_merge_block(entity_id, ledger),
+        _ledger_table(ledger, entity_id=entity_id, currency=currency, category_names=category_names,
+                      deleted=deleted_parents, docs_on=can_open({"settings": settings}, "celerp-docs")),
+        cls="detail-grid detail-grid--single",
+    )
+    # Details: core fields left, attributes right, then the item's operations.
+    left = [f for f in detail_fields if f.get("key") in _ITEM_CORE_KEYS]
+    right = [f for f in detail_fields if f.get("key") not in _ITEM_CORE_KEYS]
+    details = (
+        Div(
             _detail_table(entity_id, item, left, title=t("inventory.core_details"), currency=currency, cell_renderers=cell_renderers),
             Div(
                 _detail_table(entity_id, item, right, title=t("inventory.attributes"), currency=currency),
                 id="item-attributes-section",
             ) if right else Div(id="item-attributes-section"),
             cls="detail-grid",
-        )
-    # Files + item operations belong with the item's core details — keep them off the
-    # Pricing / Manufacturing / Activity tabs so each tab shows only its own concern.
-    extras = (
-        _item_files_section(entity_id, item, show_preview=True),
+        ),
         _advanced_panel(entity_id, item, split_preview, role=role, settings=settings,
                         connected_connectors=connected_connectors),
-    ) if active_tab == "details" else ()
-    return Div(
-        tab_bar,
-        panel,
-        *extras,
     )
+    return detail_views([
+        ("details", t("th.details"), None, details),
+        ("pricing", t("page.pricing"), None, (pricing,)),
+        ("manufacturing", t("nav.manufacturing"), None, production),
+        ("files", t("label.files"), len(item.get("files") or item.get("attachments") or []),
+         (_item_files_section(entity_id, item, show_preview=True),)),
+        ("activity", t("inventory.tab_activity"), None, (activity,)),
+    ], label=t("page.item_detail"), initial=active_tab)
 
 
 def _fmt_rate(v: float, rdp: int) -> str:

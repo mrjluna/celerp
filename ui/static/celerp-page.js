@@ -338,7 +338,8 @@
   function init(root) {
     if (root._dv) return;
     root._dv = true;
-    var saved = store(true, KEY + location.pathname);
+    // A link that names its tab (?tab=) wins over the tab remembered for the page.
+    var saved = root.dataset.dvInitial || store(true, KEY + location.pathname);
     if (saved) show(root, saved);
     setView(root, viewPref(), false);
     root.querySelector('.detail-tabs').addEventListener('click', function (ev) {

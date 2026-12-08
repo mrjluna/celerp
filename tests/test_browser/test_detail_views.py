@@ -90,3 +90,31 @@ def test_a_link_into_a_tab_opens_it(page, ui_server, api):
     page.goto(f"{ui_server}/docs/{doc_id}", wait_until="load")
     page.locator(".doc-actions a[href='#doc-payments']").click()
     expect(page.locator("#dv-tab-type")).to_have_attribute("aria-selected", "true")
+
+
+@pytest.mark.parametrize("old_tab", ["details", "pricing", "manufacturing", "activity"])
+def test_item_page_uses_the_same_views(page, ui_server, api, old_tab):
+    """GEN-025: the item page shows every section in the shared tab and list views; an old
+    ?tab= link still opens that tab, and the item's own controls are all still there."""
+    item = api.post("/items", json={"sku": f"DV-{old_tab}", "name": "Views", "quantity": 3,
+                                    "sell_by": "piece"}).json()["id"]
+    page.goto(f"{ui_server}/inventory/{item}?tab={old_tab}", wait_until="load")
+    page.evaluate("localStorage.removeItem('celerp_detail_view'); sessionStorage.clear()")
+    page.reload(wait_until="load")
+    expect(page.locator(f"#dv-tab-{old_tab}")).to_have_attribute("aria-selected", "true")
+    expect(page.locator(f"#dv-pane-{old_tab}")).to_be_visible()
+    assert page.locator(".detail-pane:visible").count() == 1
+    expect(page.locator(".page-title .status-chip")).to_be_visible()
+    keys = page.locator(".detail-tabs [role=tab]").evaluate_all("ts => ts.map(t => t.dataset.pane)")
+    assert keys == ["details", "pricing", "manufacturing", "files", "activity"]
+    # Every section is in the page in either view: the item's operations, print controls and files.
+    for sel in ('a[href$="/worksheet/print"]', ".print-label-wrapper", '[id^="files-section-"]',
+                "#item-attributes-section", "#recipe-section"):
+        assert page.locator(sel).count() >= 1, sel
+
+    _toggle(page)
+    assert page.locator(".detail-pane:visible").count() == len(keys)
+    page.reload(wait_until="load")
+    expect(page.locator(".detail-views")).to_have_class("detail-views detail-views--list")
+    _toggle(page)
+    expect(page.locator(".detail-tabs")).to_be_visible()

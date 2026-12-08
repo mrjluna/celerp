@@ -180,6 +180,6 @@ def test_without_accounting_production_runs_every_step_and_takes_each_back(tmp_p
         act("cancel")
         assert api.get(f"/manufacturing/{run}").json()["status"] == "cancelled"
         # The product page still offers Manufacturing, and inventory works.
-        assert "tab=manufacturing" in _page(ui, f"/inventory/{ring}")
+        assert 'data-pane="manufacturing"' in _page(ui, f"/inventory/{ring}")
         assert "GOLD" in _page(ui, "/inventory")
         _no_startup_errors(logs)
