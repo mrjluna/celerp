@@ -1,0 +1,43 @@
+# Copyright (c) 2026 Noah Severs. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
+"""GEN-067: the Returns and Receipts tab figures, read from the document's own lines."""
+from __future__ import annotations
+
+from fasthtml.common import to_xml
+
+from ui.routes.documents import _line_balance_section
+
+
+def _cells(html: str) -> list[str]:
+    import re
+    return re.findall(r'<td class="cell--number">([^<]*)</td>', html)
+
+
+def test_memo_counts_what_is_no_longer_out_as_back():
+    doc = {"doc_type": "memo", "status": "final", "line_items": [
+        {"sku": "A", "name": "Ring", "quantity": 5, "out_quantity": 2},
+        {"sku": "B", "name": "Pin", "quantity": 1, "out_quantity": 1}]}
+    html = to_xml(_line_balance_section(doc))
+    assert _cells(html)[:3] == ["5", "3", "2"]
+    assert "Sent 6, 3 came back; 3 still out" in html
+
+
+def test_consignment_in_holds_what_it_did_not_send_back():
+    doc = {"doc_type": "consignment_in", "status": "received", "line_items": [
+        {"sku": "A", "name": "Ring", "quantity": 4, "quantity_received": 4, "quantity_sent_back": 1}]}
+    html = to_xml(_line_balance_section(doc))
+    assert _cells(html)[:3] == ["4", "1", "3"]
+    assert "Received 4, sent back 1; 3 still held" in html
+
+
+def test_nothing_moved_reads_as_an_empty_section_and_other_types_have_none():
+    draft_memo = {"doc_type": "memo", "status": "draft", "line_items": [{"sku": "A", "quantity": 2}]}
+    assert "empty-section" in to_xml(_line_balance_section(draft_memo))
+    assert _line_balance_section({"doc_type": "invoice", "line_items": [{"sku": "A", "quantity": 1}]}) == ""
+
+
+def test_a_tax_names_its_rate_once():
+    from ui.routes.documents import _tax_with_rate
+    assert _tax_with_rate("VAT 7%", 7) == "VAT 7%"
+    assert _tax_with_rate("VAT", 7.0) == "VAT 7%"
+    assert _tax_with_rate("GST", 7.5) == "GST 7.5%"

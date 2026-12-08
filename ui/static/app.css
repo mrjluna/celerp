@@ -3920,6 +3920,8 @@ details[open] > .section-header .section-chevron { transform: rotate(0deg); }
 .empty-section { border: 1px dashed var(--c-border); border-radius: var(--radius); padding: var(--spacing-md); margin: var(--spacing-sm) 14px; text-align: center; }
 .empty-section-text { margin: 0; color: var(--c-text2); font-size: 13px; }
 .empty-section-add { display: inline-block; margin-top: var(--spacing-xs); }
+/* A memo's, consignment in's or purchase order's Returns or Receipts tab: the balance under its lines (GEN-067). */
+.doc-line-balance { margin: var(--spacing-sm) 0 0; color: var(--c-text2); }
 @media (max-width: 640px) { .detail-grid { grid-template-columns: 1fr; } }
 
 /* Tab view (GEN-065): a sticky tab bar under the app top bar; one pane shows at a time. */

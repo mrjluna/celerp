@@ -54,7 +54,7 @@ from ui.module_slots import connected_connector_ids, required_connectors, visibl
 from celerp.output.document_context import prepare_document_output
 from ui.components.activity import EVENT_TYPE_LABELS, actor_label, format_timestamp
 from ui.components.notes import notes_tab as _shared_notes_tab, note_edit_form as _shared_note_edit_form
-from ui.components.cards import detail_view_toggle, detail_views, section_card, section_header
+from ui.components.cards import detail_view_toggle, detail_views, empty_section, section_card, section_header
 from ui.components.files import files_error, files_section as _shared_doc_files_section, files_session_expired
 from ui.components.encode import as_js, call, EVENT, html_response, js_value, raw_html, safe_url, THIS, to_markup
 from ui.components.doc_money import ATTRS as DOC_MONEY_ATTRS, redraw_trigger as doc_money_redraw
@@ -1132,6 +1132,68 @@ def _item_status_badge_cell(status_val: str, eid: str, status_doc: tuple[str, st
             )
         return _badge_cell(badge_el, cls="col-item-status")
     return Td(empty_mark(), cls="col-item-status")
+
+
+# The type tab of a document whose goods move without a payment (GEN-067): what each line moved,
+# from the document's own lines, and a balance line under them.
+_LINE_BALANCE_KINDS = {"purchase_order": "receipts", "memo": "returns", "consignment_in": "returns"}
+
+
+def _line_balance_section(doc: dict) -> FT | str:
+    """A memo's, consignment in's or purchase order's goods, line by line: a purchase order what
+    each line ordered, received and has left to receive; a consignment in what it received,
+    sent back and still holds; a memo what it sent out, got back and still has out (on memo or
+    sold). Read from the lines the document page already holds, so nothing else is fetched.
+    Empty when no line has moved yet."""
+    doc_type = doc.get("doc_type") or ""
+    lines = [li for li in doc.get("line_items") or [] if li.get("sku") or li.get("name")]
+    if doc_type not in _LINE_BALANCE_KINDS or not lines:
+        return ""
+
+    def num(v) -> float:
+        return float(v or 0)
+
+    def qty(v: float, li: dict) -> FT:
+        unit = li.get("unit") or li.get("sell_by") or ""
+        return Td(f"{v:g}" + (f" {display_unit(unit)}" if unit else ""), cls="cell--number")
+
+    if doc_type == "purchase_order":
+        heads = (t("th.ordered"), t("documents.status_received"), t("documents.line_label_returned"), t("th.outstanding"))
+        figures = [(num(li.get("quantity")), num(li.get("quantity_received")), num(li.get("quantity_sent_back")),
+                    max(0.0, num(li.get("quantity")) - num(li.get("quantity_received")))) for li in lines]
+        moved = sum(f[1] for f in figures)
+        balance = "doc.receipts_balance"
+        empty = "doc.receipts_empty"
+    elif doc_type == "consignment_in":
+        heads = (t("documents.status_received"), t("documents.line_label_returned"), t("doc.still_held"))
+        figures = [(num(li.get("quantity_received")), num(li.get("quantity_sent_back")),
+                    max(0.0, num(li.get("quantity_received")) - num(li.get("quantity_sent_back")))) for li in lines]
+        moved = sum(f[0] for f in figures)
+        balance = "doc.returns_in_balance"
+        empty = "doc.returns_in_empty"
+    else:
+        # A memo line's goods that are no longer out came back.
+        heads = (t("th.quantity"), t("documents.line_label_returned"), t("doc.still_out"))
+        figures = [(num(li.get("quantity")),
+                    max(0.0, num(li.get("quantity")) - num(li.get("out_quantity", li.get("quantity")))),
+                    num(li.get("out_quantity", li.get("quantity")))) for li in lines]
+        moved = sum(f[1] for f in figures) if doc.get("status") != "draft" else 0
+        balance = "doc.returns_memo_balance"
+        empty = "doc.returns_memo_empty"
+    if moved <= 1e-9:
+        return Div(empty_section(t(empty)), cls="doc-section", id="doc-line-balance")
+    totals = [sum(f[i] for f in figures) for i in range(len(heads))]
+    return Div(
+        Table(
+            Thead(Tr(Th(t("th.sku")), Th(t("th.description")), *[Th(h, cls="cell--number") for h in heads])),
+            Tbody(*[Tr(Td(li.get("sku") or EMPTY, cls="cell--nowrap"), Td(li.get("name") or li.get("description") or EMPTY),
+                       *[qty(v, li) for v in f]) for li, f in zip(lines, figures)]),
+            Tfoot(Tr(Td(t("th.total"), colspan="2"), *[Td(f"{v:g}", cls="cell--number") for v in totals])),
+            cls="data-table",
+        ),
+        P(t(balance, **{k: f"{v:g}" for k, v in zip(("a", "b", "c", "d"), totals)}), cls="doc-line-balance"),
+        cls="doc-section", id="doc-line-balance",
+    )
 
 
 def _vendor_line_badge(li: dict, doc_status: str, receipt_unknown: bool = False) -> FT:
@@ -7539,6 +7601,13 @@ def _stored_doc_tax_rows(doc: dict, currency: str | None, can_edit: bool) -> FT:
     return Div(*rows, state, id="doc-stored-tax-rows")
 
 
+def _tax_with_rate(name: str, rate: float) -> str:
+    """A tax's name with its rate, once: "VAT 7%", never "VAT 7% (7%)" when the name already
+    says the rate. The page's live totals (celerpUpdateTotals, _celerpTaxLabel) follow the same rule."""
+    shown = f"{plain_number(float(rate or 0))}%"
+    return name if shown in name.replace(" ", "") else f"{name} {shown}"
+
+
 def _doc_tax_rows(doc: dict, currency: str, can_edit: bool) -> tuple[FT, FT]:
     """The tax rows of a document's totals, from the amounts the API stored: one row per tax on
     the lines (#doc-tax-rows) and the document-level taxes (#doc-stored-tax-rows). The page renders
@@ -7554,7 +7623,7 @@ def _doc_tax_rows(doc: dict, currency: str, can_edit: bool) -> tuple[FT, FT]:
         for item in tax_entries(li.get("taxes")):
             code = item.get("code") or ""
             rate = float(item.get("rate", 0) or 0)
-            label = f"{code} ({rate:g}%)" if code else f"{item.get('label') or t('documents.tax')} ({rate:g}%)"
+            label = _tax_with_rate(code or item.get("label") or t("documents.tax"), rate)
             _add_tax(code or f"custom_{rate}", label, item.get("amount"))
     stored_tax_rows = _stored_doc_tax_rows(doc, currency, can_edit)
     stored_tax = sum(float(d.get("amount") or 0) for d in tax_entries(doc.get("doc_taxes")))
@@ -7564,7 +7633,7 @@ def _doc_tax_rows(doc: dict, currency: str, can_edit: bool) -> tuple[FT, FT]:
         # The stored breakdown does not account for the stored tax (a line or header rate with no
         # per-line amounts): show the stored tax as one row, labelled with its rate when single.
         rates = {float(li.get("tax_rate") or 0) for li in line_items if float(li.get("tax_rate") or 0)}
-        label = f"{t('documents.tax')} ({next(iter(rates)):g}%)" if len(rates) == 1 else t("documents.tax")
+        label = _tax_with_rate(t("documents.tax"), next(iter(rates))) if len(rates) == 1 else t("documents.tax")
         code_totals = {"tax": {"label": label, "amount": tax_amount}} if tax_amount else {}
         stored_tax_rows = Div(id="doc-stored-tax-rows")
     rate_row = (Div(Span(t("label.tax_rate"), cls="total-label"),
@@ -10040,6 +10109,11 @@ function celerpTaxChange(sel) {
     }
     celerpUpdateTotals();
 }
+// A tax's name with its rate, once ("VAT 7%", not "VAT 7% (7%)"), as _tax_with_rate renders it.
+function _celerpTaxLabel(name, rate) {
+    const shown = (+rate) + '%';
+    return name.replace(/\\s/g, '').indexOf(shown) >= 0 ? name : name + ' ' + shown;
+}
 function _celerpTaxRate(row) {
     const sel = row.querySelector('[data-name="tax_select"]');
     if (!sel) return 0;
@@ -10177,9 +10251,9 @@ function celerpUpdateTotals() {
             const sel = row.querySelector('[data-name="tax_select"]');
             // A line's stored taxes are already labelled with their rates.
             const label = code
-                ? ((_CELERP_TAXES.find(t => t.name === code) || {}).name || code) + ' (' + rate + '%)'
+                ? _celerpTaxLabel((_CELERP_TAXES.find(t => t.name === code) || {}).name || code, rate)
                 : sel.value === '|stored' ? sel.selectedOptions[0].text
-                : (customLabel || 'Custom') + ' (' + rate + '%)';
+                : _celerpTaxLabel(customLabel || 'Custom', rate);
             if (!taxByCode[key]) taxByCode[key] = {label, amount: 0, isCustom: !code, rate};
             taxByCode[key].amount += lineTot * rate / 100;
         }
@@ -11762,6 +11836,13 @@ async function celerpCsvImport(input, entityId) {
             ),
             Span(fmt_money(total_amount, currency), id="doc-total", cls="total-value total-value--final"),
             cls="total-row total-row--final"),
+        # An issued invoice or bill says what was paid and what is still due under its total (GEN-067).
+        *([Div(Span(t("label.paid"), cls="total-label"),
+               Span(fmt_money(float(doc.get("amount_paid") or 0), currency), cls="total-value"), cls="total-row"),
+           Div(Span(t("doc.balance_due"), cls="total-label total-label--final"),
+               Span(fmt_money(float(outstanding_value or 0), currency), cls="total-value total-value--final"),
+               cls="total-row total-row--balance")]
+          if doc_type in ("invoice", "bill") and not is_draft and status != "void" else []),
         # Conversion note: shown only when doc currency differs from company base currency
         *([Div(
             Span(t("documents.conversion_note", amount=fmt_money(total_amount * float(doc.get('conversion_rate') or 1), company_currency), rate=doc.get('conversion_rate'), base=company_currency, currency=currency), cls="total-label total-label--conversion"),
@@ -11871,6 +11952,9 @@ async function celerpCsvImport(input, entityId) {
     _pay_el = "" if getattr(_pay_el, "tag", "") == "span" else _pay_el
     _payment_count = len([p for p in (doc.get("payments") or []) if p.get("status") != "deleted"])
     _type_tab_title = (t("doc.tab_applications") if doc_type in _NOTE_TARGETS else t("documents.payments"))
+    _line_balance = _line_balance_section(doc)
+    if _line_balance:
+        _type_tab_title = t(f"doc.tab_{_LINE_BALANCE_KINDS[doc_type]}")
     _is_sub_template = doc_type in ("subscription_invoice", "subscription_po")
     # The primary action of an issued invoice, bill or credit memo is its own payment or apply
     # form further down; the header points to it (the form keeps its own permission check).
@@ -12006,7 +12090,7 @@ async function celerpCsvImport(input, entityId) {
                     cls="doc-section doc-section--totals",
                 ),
             )),
-            ("type", _type_tab_title, _payment_count, (_pay_el,)),
+            ("type", _type_tab_title, _payment_count, (_line_balance, _pay_el)),
             ("terms", t("doc.tab_terms_notes"), None, (
                 # Terms & Conditions + Note to customer (2 columns). Both are customer-facing, so an
                 # internal money-less doc (production order) hides them - it uses the Internal Notes
