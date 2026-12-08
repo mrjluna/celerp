@@ -1063,7 +1063,7 @@ def _register_table(items: list[dict], classes: dict[str, str], currency: str) -
                               Th(t("fixed_assets.available_date")),
                               *[_money_th(t(f"fixed_assets.{k}")) for k in _REGISTER_MONEY],
                               Th(t("fixed_assets.status")))),
-                     Tbody(*rows), cls="data-table", id="fa-register"), cls="table-scroll-wrap")
+                     Tbody(*rows), cls="data-table data-table--wrap-head", id="fa-register"), cls="table-scroll-wrap")
 
 
 def _register_toolbar() -> FT:

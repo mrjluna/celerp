@@ -431,6 +431,11 @@ a:hover { text-decoration: underline; }
   user-select: none; overflow: hidden;
 }
 .data-table th[draggable="true"] { cursor: grab; }
+/* A table whose long headers would push it past its card (the fixed-asset register's two
+   Accumulated columns) fits the card and breaks them between words instead; a table that
+   still needs more room than the card has scrolls in its box as any other. */
+.data-table.data-table--wrap-head { width: auto; }
+.data-table--wrap-head th { white-space: normal; vertical-align: bottom; }
 /* Sticky (frozen) table header. A JS controller (_STICKY_HEADER_JS) pins the live
    thead while the table body is on screen, adding .hdr-pinned to the opted-in table.
    Screen only: print keeps the native per-page thead repeat, so position/top/z-index
