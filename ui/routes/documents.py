@@ -820,10 +820,10 @@ def _doc_cards(state: dict[str, str], summary: dict, currency: str | None, lang:
 
 def _docs_content(state: dict[str, str], docs: list[dict], total_count: int,
                   page: int, per_page: int, currency: str | None, lang: str,
-                  date_from: str = "", date_to: str = "") -> FT:
-    """Table and pager for a document list state: the page embeds it and the live search
-    replaces it (with the cards and the header summary out of band), so all of them always
-    describe the same result set."""
+                  date_from: str = "", date_to: str = "", totals: FT | str = "") -> FT:
+    """Table and footer for a document list state: the page embeds it and the live search
+    replaces it (with the cards out of band), so all of them always describe the same result
+    set. The footer (GEN-069) holds ``totals``, the figures of every match, over the pager."""
     doc_type = state.get("type", "")
     return Div(
         _accounting_sync_warning(state, lang),
@@ -838,7 +838,9 @@ def _docs_content(state: dict[str, str], docs: list[dict], total_count: int,
             is_drafts_view=state.get("view") == "drafts" or state.get("status") == "draft",
             period=_list_period("docs", state, date_from, date_to),
         ),
-        pagination(page, total_count, per_page, "/docs", _state_query(state, without=("per_page",))),
+        Div(totals,
+            pagination(page, total_count, per_page, "/docs", _state_query(state, without=("per_page",))),
+            cls="list-footer"),
         id="doc-content",
     )
 
@@ -918,12 +920,19 @@ def _list_cards(state: dict[str, str], summary: dict, *, oob: bool = False) -> F
 
 def _lists_content(state: dict[str, str], lists: list[dict], total_count: int,
                    page: int, per_page: int, lang: str, date_from: str = "", date_to: str = "") -> FT:
-    """Table and pager for a lists page state: the page embeds it and the live search replaces
-    it (with the cards out of band), so both always describe the same result set."""
+    """Table and footer for a lists page state: the page embeds it and the live search replaces
+    it (with the cards out of band), so both always describe the same result set. The footer
+    (GEN-069) counts every match over the pager. It shows no value: the lists summary adds each
+    list's total in its own currency, so no one currency could label the sum."""
+    list_type = state.get("type", "")
+    count = (t("documents.doc_type_count", lang, type=_list_type_label(list_type), count=total_count) if list_type
+             else f"{t('page.lists', lang)}: {total_count}")
     return Div(
         _list_table(lists, lang=lang, period=_list_period("lists", state, date_from, date_to),
-                    list_type=state.get("type", "")),
-        pagination(page, total_count, per_page, "/lists", _state_query(state, without=("per_page",))),
+                    list_type=list_type),
+        Div(Span(Span(count, cls="doc-summary-item"), id="lists-summary", cls="doc-summary"),
+            pagination(page, total_count, per_page, "/lists", _state_query(state, without=("per_page",))),
+            cls="list-footer"),
         id="list-content",
     )
 
@@ -2022,12 +2031,12 @@ def setup_routes(app):
                     ) if role_has_permission(_settings, _role, "edit_documents") else "",
                     export_link,
                     A(import_icon(), t("btn.import"), href="/docs/import", cls="btn btn--secondary", data_import_hint=True) if can_import_documents(_settings, _role) else "",
-                    summary=_doc_summary_line(state, chips, summary, currency, lang),
                 ),
                 _doc_type_intro(doc_type),
                 _doc_cards(state, summary, currency, lang),
                 _doc_filters(state, date_from, date_to, preset, lang),
-                _docs_content(state, docs, total_count, page, per_page, currency, lang, date_from, date_to),
+                _docs_content(state, docs, total_count, page, per_page, currency, lang, date_from, date_to,
+                              totals=_doc_summary_line(state, chips, summary, currency, lang)),
                 cls="list-page",
             ),
             title=page_title(section_label_key),
@@ -2056,10 +2065,10 @@ def setup_routes(app):
         can_export = role_has_permission(company.get("settings") or {}, _get_role(request), "import_export_data")
         currency = company.get("currency") or None
         return search_results(
-            _docs_content(state, docs, total_count, page, per_page, currency, lang, date_from, date_to),
+            _docs_content(state, docs, total_count, page, per_page, currency, lang, date_from, date_to,
+                          totals=_doc_summary_line(state, chips, summary, currency, lang)),
             "/docs?" + _state_query(state),
             _doc_cards(state, summary, currency, lang, oob=True),
-            _doc_summary_line(state, chips, summary, currency, lang, oob=True),
             _export_link("docs", state, can_export, oob=True),
         )
 
@@ -12495,11 +12504,11 @@ def _doc_chip_group(doc_type: str) -> str:
 
 
 def _doc_summary_line(state: dict[str, str], chips: dict, summary: dict, currency: str | None = None,
-                      lang: str = "en", *, oob: bool = False) -> FT:
-    """The /docs header summary: the figures _DOC_CHIPS names for the view, from the chip summary
-    of the rows the list shows (chips), and how many documents the totals on the page leave out.
-    summary is the card summary; the cards' totals may leave out more (_doc_cards_unvalued). The
-    live search sends it again out of band (oob=True)."""
+                      lang: str = "en") -> FT:
+    """The /docs list footer's totals (GEN-069): the figures _DOC_CHIPS names for the view, from
+    the chip summary of every row the list matches (chips), and how many documents the totals on
+    the page leave out. summary is the card summary; the cards' totals may leave out more
+    (_doc_cards_unvalued). It sits in #doc-content, so the live search renders it again."""
     doc_type = state.get("type", "")
     kinds = _DOC_CHIPS[(_doc_chip_group(doc_type), _doc_view_class(_doc_api_params(state, "", "", limit=None)))]
     rows = (chips.get("total_count") or 0) + (chips.get("draft_count") or 0)
@@ -12528,7 +12537,7 @@ def _doc_summary_line(state: dict[str, str], chips: dict, summary: dict, currenc
     unvalued = max(chip_unvalued, _doc_cards_unvalued(summary, doc_type))
     if unvalued:
         items.append(Span(t("chip.not_in_totals", lang, n=unvalued), cls="doc-summary-item doc-summary-alert"))
-    return Span(*items, id="docs-summary", cls="doc-summary", **({"hx_swap_oob": "true"} if oob else {}))
+    return Span(*items, id="docs-summary", cls="doc-summary")
 
 
 # ---------------------------------------------------------------------------

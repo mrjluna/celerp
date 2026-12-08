@@ -511,11 +511,15 @@ class TestLiveSearchResults:
             r = await ui_client.get("/docs/search?type=invoice&q=ruby", headers={"HX-Request": "true"})
         assert r.status_code == 200
         for text, oob in ((full.text, False), (r.text, True)):
-            for pattern in (r'<a[^>]*href="/docs/export/csv\?[^"]*"[^>]*>', r'<div[^>]*id="doc-cards"[^>]*>',
-                            r'<span[^>]*id="docs-summary"[^>]*>'):
+            for pattern in (r'<a[^>]*href="/docs/export/csv\?[^"]*"[^>]*>', r'<div[^>]*id="doc-cards"[^>]*>'):
                 tag = re.search(pattern, text)
                 assert tag, (pattern, text[:300])
                 assert ('hx-swap-oob="true"' in tag.group(0)) is oob, tag.group(0)
+            # The totals sit in the list footer inside #doc-content (GEN-069), which the search
+            # replaces, so they are sent again in place, never out of band.
+            tag = re.search(r'<span[^>]*id="docs-summary"[^>]*>', text)
+            assert tag and 'hx-swap-oob' not in tag.group(0), text[:300]
+            assert text.index('id="doc-content"') < text.index('id="docs-summary"')
         assert summary.call_args.args[1].get("q") == "ruby"
         assert re.search(r'id="docs-summary"[^>]*>.*?Invoices: 2<', r.text, re.S)
         assert 'id="doc-filters"' not in r.text and 'id="docs-dates"' not in r.text
@@ -632,9 +636,9 @@ class TestDocsFilterPanel:
         summary = {**_SUMMARY, "ar_outstanding": 1234.5, "ar_total": 5000, "ar_paid": 3765.5, "total_count": 12,
                    "invoice_unvalued_count": 2}
         r = await self._get(ui_client, "/docs?type=invoice", summary)
-        header = re.search(r'<div class="page-header">.*?<div class="page-actions">', r.text, re.S).group(0)
-        subtitle = re.search(r'<div class="page-subtitle">\s*(<span id="docs-summary".*?)\s*</div>', header, re.S)
-        assert subtitle, header
+        # The totals of every match sit in the list footer, over the pager (GEN-069).
+        subtitle = re.search(r'<div class="list-footer">\s*(<span id="docs-summary".*?)\s*</?div', r.text, re.S)
+        assert subtitle, r.text[-3000:]
         items = re.findall(r'<span class="doc-summary-item[^"]*">([^<]*)</span>', subtitle.group(1))
         assert items[0].startswith("AR: ") and "1,234.50" in items[0], items
         assert items[1].startswith("Billed: ") and "5,000.00" in items[1], items
@@ -657,5 +661,5 @@ class TestDocsFilterPanel:
         assert '<select name="type"' not in panel
         assert '<input type="hidden" name="type" value="invoice">' in panel
         assert re.search(r'<div class="list-page">', r.text)
-        order = [r.text.index(m) for m in ('id="docs-summary"', 'id="doc-cards"', 'id="doc-filters"', 'id="doc-content"')]
+        order = [r.text.index(m) for m in ('id="doc-cards"', 'id="doc-filters"', 'id="doc-content"', 'id="docs-summary"')]
         assert order == sorted(order), order
