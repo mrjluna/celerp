@@ -39,3 +39,10 @@ def test_the_readers_own_words_and_errors_show_as_typed():
 def test_arithmetic_and_names_with_stars_or_underscores_are_left_alone():
     html = to_xml(_msg_bubble("ai", "2 * 3 * 4 and unit_price_total"))
     assert "<em>" not in html and "2 * 3 * 4 and unit_price_total" in html
+
+
+def test_a_numbered_list_starts_at_its_first_number():
+    html = to_xml(_msg_bubble("ai", "3. third\n4. fourth"))
+    assert '<ol start="3">' in html and "<li>third</li>" in html
+    # The number is read as a number, so leading zeros fall away.
+    assert '<ol start="7">' in to_xml(_msg_bubble("ai", "007) seventh"))

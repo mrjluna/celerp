@@ -106,7 +106,8 @@ def render_markdown(text: str) -> Div:
             while i < len(lines) and (item := pattern.fullmatch(lines[i])):
                 items.append(Li(*_inline(item[item.lastindex])))
                 i += 1
-            blocks.append(Ul(*items) if pattern is _BULLET else Ol(*items, start=first[1]))
+            # The list's first number as a number: the reply's text never reaches the attribute.
+            blocks.append(Ul(*items) if pattern is _BULLET else Ol(*items, start=int(first[1])))
         else:
             if line.strip():
                 paragraph.append(line)
