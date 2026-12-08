@@ -1288,7 +1288,6 @@ async def _inventory_content(
     vertical = company.get("settings", {}).get("vertical", "") if isinstance(company.get("settings"), dict) else ""
 
     category_counts = valuation.get("category_counts", {})
-    total_scoped = valuation.get("total_scoped_count", sum(category_counts.values()))
     count_by_status = valuation.get("count_by_status", {})
     active_cat = p.get("category", "")
     eff_schema, visible_cols, table_args = _inventory_table(
@@ -1304,7 +1303,6 @@ async def _inventory_content(
     return Div(
         _holdings_scope_banner(p, holdings_total, currency, holdings_missing),
         _filter_scope_banner(p),
-        _category_tabs(category_counts, p, total_scoped=total_scoped, label_map=category_label_map),
         # GEN-069: status cards, then one row of filters with Columns, the table, and a footer
         # with the totals of every match above the pager.
         _inventory_status_cards(count_by_status, p.get("status", ""), vertical, p, lang=lang,
@@ -5427,7 +5425,8 @@ def _inventory_filter_bar(p: dict, category_counts: dict, label_map: dict | None
                           lang: str = "en") -> FT:
     """Category, Type and Location filters and Clear filters, in the URL beside the search and
     the status card, so the list, its totals and its cards follow them (the API filters before
-    paging). Every status view (Sold, Archived, Disposed ...) keeps the same bar."""
+    paging). Every status view (Sold, Archived, Disposed ...) keeps the same bar. Category is the
+    only way to pick a category (GEN-069 took out the tab row), so each one shows its count."""
     keep = {k: v for k, v in _base_state(p).items() if k not in ("category", "inventory_type", "location_id")}
 
     def select(name: str, label: str, options: list[tuple[str, str]]) -> FT:
@@ -5444,7 +5443,8 @@ def _inventory_filter_bar(p: dict, category_counts: dict, label_map: dict | None
     active = any(p.get(k) for k in ("category", "inventory_type", "location_id"))
     return Form(
         *[Input(type="hidden", name=k, value=v) for k, v in keep.items()],
-        select("category", t("field.label.category", lang), [(c, (label_map or {}).get(c, c)) for c in cats]),
+        select("category", t("field.label.category", lang),
+               [(c, f"{(label_map or {}).get(c, c)} ({int((category_counts or {}).get(c) or 0)})") for c in cats]),
         select("inventory_type", t("field.label.inventory_type", lang),
                [(v, display_enum(v, "inventory_type")) for v in _INVENTORY_TYPES]),
         select("location_id", t("label.location", lang), locs),
@@ -5510,38 +5510,6 @@ def _inventory_empty_state(p: dict, settings: dict, role: str) -> FT:
         return Div(P(t("inventory.no_results_for", q=active_q), cls="search-empty--table"), cls="empty-state", id="data-table")
     return empty_state_cta(t("msg.no_items_inventory"), t("inventory.import_from_csv"), "/inventory/import",
                            icon=import_icon())
-
-
-def _category_tabs(category_counts: dict, p: dict, total_scoped: int | None = None,
-                   label_map: dict | None = None) -> FT:
-    if not category_counts and not total_scoped:
-        return ""
-    label_map = label_map or {}
-
-    # Strip skus/q: clicking a category tab is a catalog navigation action and should
-    # clear any transient item-specific filters (post-split/merge result views etc.)
-    base = {k: v for k, v in _base_state(p).items() if k not in ("category", "skus", "q")}
-
-    def _tab(label: str, cat: str, active: bool) -> FT:
-        state = {**base, "category": cat} if cat else base
-        content_url = "/inventory/content" + (f"?{urlencode(state)}" if state else "")
-        page_url = "/inventory" + (f"?{urlencode(state)}" if state else "")
-        return A(
-            label,
-            href=page_url,
-            hx_get=content_url,
-            hx_target="#inventory-content",
-            hx_swap="outerHTML",
-            hx_push_url=page_url,
-            cls=f"category-tab {'category-tab--active' if active else ''}",
-        )
-
-    total = total_scoped if total_scoped is not None else sum(category_counts.values())
-    tabs = [_tab(f"{t('doc.all')} ({total})", "", not p.get("category"))]
-    for cat, count in sorted(category_counts.items()):
-        # cat is the schema key (a slug); show its human display label, keep the slug as the filter value.
-        tabs.append(_tab(f"{label_map.get(cat, cat)} ({count})", cat, p.get("category") == cat))
-    return Div(*tabs, cls="category-tabs", id="category-tabs")
 
 
 def _valuation_bar(aggregates: dict, currency: str | None = None, lang: str = "en") -> FT:

@@ -2254,9 +2254,11 @@ class TestInventoryCategoryTabs:
         ):
             r = await ui_client.get("/inventory")
         assert r.status_code == 200
-        assert b"category-tab" in r.content
-        assert b"C&amp;P Gemstone" in r.content or b"C&P Gemstone" in r.content
-        assert b"Jewelry" in r.content
+        # Categories are a filter now, not a tab row (GEN-069); each option carries its count.
+        assert b'class="category-tab' not in r.content
+        assert b'<select name="category"' in r.content
+        assert b"C&amp;P Gemstone (100)" in r.content or b"C&P Gemstone (100)" in r.content
+        assert b"Jewelry (10)" in r.content
 
     @pytest.mark.asyncio
     async def test_category_tabs_hidden_when_no_counts(self, ui_client):
@@ -2426,8 +2428,8 @@ class TestInventoryCategoryTabs:
         # The Ruby tab should have active class; verify order: Ruby tab comes after All tab
         ruby_idx = html.find("Ruby")
         all_idx = html.find("All (")
-        # Ruby tab is in the page with active marker
-        assert b"Ruby" in r.content
+        # Ruby is the chosen category in the Category filter (GEN-069 replaced the tabs)
+        assert re.search(r'<option value="Ruby" selected>Ruby \(5\)</option>', html), html[:500]
         # Totals bar counts the category-filtered result from the list response
         assert b"Items: 1" in r.content
     @pytest.mark.asyncio
