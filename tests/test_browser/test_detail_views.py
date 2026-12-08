@@ -118,3 +118,22 @@ def test_item_page_uses_the_same_views(page, ui_server, api, old_tab):
     expect(page.locator(".detail-views")).to_have_class("detail-views detail-views--list")
     _toggle(page)
     expect(page.locator(".detail-tabs")).to_be_visible()
+
+
+@pytest.mark.parametrize("kind", ["document", "item"])
+def test_detail_pages_keep_to_1040px(page, ui_server, api, kind):
+    """A detail page's content is at most 1040px wide on a wide window, and still fits a phone."""
+    if kind == "document":
+        url = f"/docs/{_doc(api, 'invoice', 'issued')}"
+    else:
+        url = "/inventory/" + api.post("/items", json={"sku": "DV-WIDTH", "name": "Width", "quantity": 1,
+                                                       "sell_by": "piece"}).json()["id"]
+    page.set_viewport_size({"width": 1920, "height": 1000})
+    page.goto(f"{ui_server}{url}", wait_until="load")
+    width = page.evaluate("""() => { const m = document.querySelector('#main-content'), s = getComputedStyle(m);
+        return m.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight); }""")
+    assert 1000 <= width <= 1040, width
+    assert page.locator(".detail-views").bounding_box()["width"] <= 1040.5
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.reload(wait_until="load")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

@@ -60,6 +60,7 @@
   /* One height for the top bar and the logo block above the sidebar menu, so they line up. */
   --bar-h: 44px;
   --c-row-h: 32px;
+  --detail-max: 1040px;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   /* The printed reports repeat this stack in report_kit.PRINT_CSS: change both together. */
   --font-mono: "SF Mono", "Fira Code", "Cascadia Code", monospace;
@@ -294,6 +295,13 @@ a:hover { text-decoration: underline; }
 .main-content { flex: 1; min-width: 0; padding: 24px 28px; }
 @media (max-width: 768px) {
   .main-content { padding: 16px 12px; }
+}
+/* A detail page (the shared tab and list views: documents, items) keeps its content within
+   --detail-max on a wide window; the box's own side padding (28px) comes on top. Narrower
+   windows are under the cap, so their padding rules above stand. Overlays are fixed to the
+   window and keep its width. */
+@media screen {
+  .main-content:has(.detail-views) { max-width: calc(var(--detail-max) + 2 * 28px); }
 }
 /* Up to tablet width the shared rule holds for every page: no box grows past the screen to
    fit its content (a grid's 1fr track or a flex row otherwise widens to its widest child),
