@@ -9375,5 +9375,15 @@
   "btn.collapse_all": "طي الكل",
   "doc.view_as_list": "عرض الأقسام كقائمة",
   "doc.view_as_tabs": "عرض الأقسام كعلامات تبويب",
-  "doc.voided_on_by": "أُلغي في {date} بواسطة {user}"
+  "doc.voided_on_by": "أُلغي في {date} بواسطة {user}",
+  "doc.tab_returns": "المرتجعات",
+  "doc.tab_receipts": "الاستلامات",
+  "doc.still_held": "ما زال محتفظًا به",
+  "doc.still_out": "ما زال في الخارج",
+  "doc.receipts_balance": "تم استلام {b} من {a} مطلوبة؛ يتبقى {d} للاستلام",
+  "doc.receipts_empty": "لم يُستلم شيء بعد.",
+  "doc.returns_in_balance": "تم استلام {a}، وإعادة {b}؛ ما زال {c} محتفظًا به",
+  "doc.returns_in_empty": "لم يُستلم أو يُعَد شيء بعد.",
+  "doc.returns_memo_balance": "أُرسل {a}، وعاد {b}؛ ما زال {c} في الخارج",
+  "doc.returns_memo_empty": "لم يعد شيء بعد."
 }

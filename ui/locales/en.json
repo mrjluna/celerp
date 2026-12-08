@@ -9375,5 +9375,15 @@
   "btn.collapse_all": "Collapse all",
   "doc.view_as_list": "Show sections as a list",
   "doc.view_as_tabs": "Show sections as tabs",
-  "doc.voided_on_by": "Voided {date} by {user}"
+  "doc.voided_on_by": "Voided {date} by {user}",
+  "doc.tab_returns": "Returns",
+  "doc.tab_receipts": "Receipts",
+  "doc.still_held": "Still held",
+  "doc.still_out": "Still out",
+  "doc.receipts_balance": "Received {b} of {a} ordered; {d} left to receive",
+  "doc.receipts_empty": "Nothing received yet.",
+  "doc.returns_in_balance": "Received {a}, sent back {b}; {c} still held",
+  "doc.returns_in_empty": "Nothing received or sent back yet.",
+  "doc.returns_memo_balance": "Sent {a}, {b} came back; {c} still out",
+  "doc.returns_memo_empty": "Nothing has come back yet."
 }

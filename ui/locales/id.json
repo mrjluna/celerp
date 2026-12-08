@@ -9375,5 +9375,15 @@
   "btn.collapse_all": "Tutup semua",
   "doc.view_as_list": "Tampilkan bagian sebagai daftar",
   "doc.view_as_tabs": "Tampilkan bagian sebagai tab",
-  "doc.voided_on_by": "Dibatalkan {date} oleh {user}"
+  "doc.voided_on_by": "Dibatalkan {date} oleh {user}",
+  "doc.tab_returns": "Retur",
+  "doc.tab_receipts": "Penerimaan",
+  "doc.still_held": "Masih dipegang",
+  "doc.still_out": "Masih di luar",
+  "doc.receipts_balance": "Diterima {b} dari {a} dipesan; {d} belum diterima",
+  "doc.receipts_empty": "Belum ada yang diterima.",
+  "doc.returns_in_balance": "Diterima {a}, dikembalikan {b}; {c} masih dipegang",
+  "doc.returns_in_empty": "Belum ada yang diterima atau dikembalikan.",
+  "doc.returns_memo_balance": "Dikirim {a}, {b} kembali; {c} masih di luar",
+  "doc.returns_memo_empty": "Belum ada yang kembali."
 }

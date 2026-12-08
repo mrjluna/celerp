@@ -9375,5 +9375,15 @@
   "btn.collapse_all": "ยุบทั้งหมด",
   "doc.view_as_list": "แสดงส่วนต่างๆ เป็นรายการ",
   "doc.view_as_tabs": "แสดงส่วนต่างๆ เป็นแท็บ",
-  "doc.voided_on_by": "ยกเลิกเมื่อ {date} โดย {user}"
+  "doc.voided_on_by": "ยกเลิกเมื่อ {date} โดย {user}",
+  "doc.tab_returns": "การคืนสินค้า",
+  "doc.tab_receipts": "การรับสินค้า",
+  "doc.still_held": "ยังถืออยู่",
+  "doc.still_out": "ยังอยู่ข้างนอก",
+  "doc.receipts_balance": "รับแล้ว {b} จากที่สั่ง {a}; เหลือรับอีก {d}",
+  "doc.receipts_empty": "ยังไม่ได้รับสินค้า",
+  "doc.returns_in_balance": "รับแล้ว {a} ส่งคืน {b}; ยังถืออยู่ {c}",
+  "doc.returns_in_empty": "ยังไม่ได้รับหรือส่งคืนสินค้า",
+  "doc.returns_memo_balance": "ส่งออก {a} กลับมา {b}; ยังอยู่ข้างนอก {c}",
+  "doc.returns_memo_empty": "ยังไม่มีสินค้ากลับมา"
 }

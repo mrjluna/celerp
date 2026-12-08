@@ -9375,5 +9375,15 @@
   "btn.collapse_all": "Comprimi tutto",
   "doc.view_as_list": "Mostra le sezioni come elenco",
   "doc.view_as_tabs": "Mostra le sezioni come schede",
-  "doc.voided_on_by": "Annullato il {date} da {user}"
+  "doc.voided_on_by": "Annullato il {date} da {user}",
+  "doc.tab_returns": "Resi",
+  "doc.tab_receipts": "Ricevimenti",
+  "doc.still_held": "Ancora in carico",
+  "doc.still_out": "Ancora fuori",
+  "doc.receipts_balance": "Ricevuto {b} di {a} ordinato; {d} ancora da ricevere",
+  "doc.receipts_empty": "Ancora nulla ricevuto.",
+  "doc.returns_in_balance": "Ricevuto {a}, reso {b}; {c} ancora in carico",
+  "doc.returns_in_empty": "Ancora nulla ricevuto o reso.",
+  "doc.returns_memo_balance": "Inviato {a}, rientrato {b}; {c} ancora fuori",
+  "doc.returns_memo_empty": "Ancora nulla rientrato."
 }

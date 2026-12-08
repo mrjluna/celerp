@@ -9375,5 +9375,15 @@
   "btn.collapse_all": "Alle zuklappen",
   "doc.view_as_list": "Abschnitte als Liste anzeigen",
   "doc.view_as_tabs": "Abschnitte als Registerkarten anzeigen",
-  "doc.voided_on_by": "Storniert am {date} von {user}"
+  "doc.voided_on_by": "Storniert am {date} von {user}",
+  "doc.tab_returns": "Rücksendungen",
+  "doc.tab_receipts": "Wareneingänge",
+  "doc.still_held": "Noch im Bestand",
+  "doc.still_out": "Noch draußen",
+  "doc.receipts_balance": "{b} von {a} bestellt erhalten; {d} noch zu erhalten",
+  "doc.receipts_empty": "Noch nichts erhalten.",
+  "doc.returns_in_balance": "{a} erhalten, {b} zurückgesandt; {c} noch im Bestand",
+  "doc.returns_in_empty": "Noch nichts erhalten oder zurückgesandt.",
+  "doc.returns_memo_balance": "{a} versandt, {b} zurückgekommen; {c} noch draußen",
+  "doc.returns_memo_empty": "Noch nichts zurückgekommen."
 }

@@ -9375,5 +9375,15 @@
   "btn.collapse_all": "すべて折りたたむ",
   "doc.view_as_list": "セクションを一覧で表示",
   "doc.view_as_tabs": "セクションをタブで表示",
-  "doc.voided_on_by": "{date} に {user} が無効化"
+  "doc.voided_on_by": "{date} に {user} が無効化",
+  "doc.tab_returns": "返品",
+  "doc.tab_receipts": "入荷",
+  "doc.still_held": "保有中",
+  "doc.still_out": "貸出中",
+  "doc.receipts_balance": "発注 {a} のうち {b} を受領、残り {d}",
+  "doc.receipts_empty": "まだ何も受領していません。",
+  "doc.returns_in_balance": "{a} を受領、{b} を返送、{c} を保有中",
+  "doc.returns_in_empty": "まだ何も受領・返送していません。",
+  "doc.returns_memo_balance": "{a} を送付、{b} が戻り、{c} が貸出中",
+  "doc.returns_memo_empty": "まだ何も戻っていません。"
 }

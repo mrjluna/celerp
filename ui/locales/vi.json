@@ -9375,5 +9375,15 @@
   "btn.collapse_all": "Thu gọn tất cả",
   "doc.view_as_list": "Hiện các phần dạng danh sách",
   "doc.view_as_tabs": "Hiện các phần dạng thẻ",
-  "doc.voided_on_by": "Đã hủy {date} bởi {user}"
+  "doc.voided_on_by": "Đã hủy {date} bởi {user}",
+  "doc.tab_returns": "Trả hàng",
+  "doc.tab_receipts": "Nhận hàng",
+  "doc.still_held": "Còn giữ",
+  "doc.still_out": "Còn ở ngoài",
+  "doc.receipts_balance": "Đã nhận {b} trên {a} đã đặt; còn {d} chưa nhận",
+  "doc.receipts_empty": "Chưa nhận được gì.",
+  "doc.returns_in_balance": "Đã nhận {a}, đã trả lại {b}; còn giữ {c}",
+  "doc.returns_in_empty": "Chưa nhận hoặc trả lại gì.",
+  "doc.returns_memo_balance": "Đã gửi {a}, {b} đã trả về; còn {c} ở ngoài",
+  "doc.returns_memo_empty": "Chưa có gì trả về."
 }

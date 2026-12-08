@@ -9375,5 +9375,15 @@
   "btn.collapse_all": "Tout réduire",
   "doc.view_as_list": "Afficher les sections en liste",
   "doc.view_as_tabs": "Afficher les sections en onglets",
-  "doc.voided_on_by": "Annulé le {date} par {user}"
+  "doc.voided_on_by": "Annulé le {date} par {user}",
+  "doc.tab_returns": "Retours",
+  "doc.tab_receipts": "Réceptions",
+  "doc.still_held": "Encore détenu",
+  "doc.still_out": "Encore dehors",
+  "doc.receipts_balance": "Reçu {b} sur {a} commandé ; {d} reste à recevoir",
+  "doc.receipts_empty": "Rien n'a encore été reçu.",
+  "doc.returns_in_balance": "Reçu {a}, renvoyé {b} ; {c} encore détenu",
+  "doc.returns_in_empty": "Rien n'a encore été reçu ni renvoyé.",
+  "doc.returns_memo_balance": "Envoyé {a}, {b} revenu ; {c} encore dehors",
+  "doc.returns_memo_empty": "Rien n'est encore revenu."
 }

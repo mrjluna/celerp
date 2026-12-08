@@ -9375,5 +9375,15 @@
   "btn.collapse_all": "ሁሉንም ሰብስብ",
   "doc.view_as_list": "ክፍሎችን እንደ ዝርዝር አሳይ",
   "doc.view_as_tabs": "ክፍሎችን እንደ ትሮች አሳይ",
-  "doc.voided_on_by": "በ{date} በ{user} ተሰርዟል"
+  "doc.voided_on_by": "በ{date} በ{user} ተሰርዟል",
+  "doc.tab_returns": "ተመላሾች",
+  "doc.tab_receipts": "ደረሰኞች",
+  "doc.still_held": "አሁንም ተይዟል",
+  "doc.still_out": "አሁንም ውጭ ነው",
+  "doc.receipts_balance": "ከታዘዘው {a} ውስጥ {b} ደርሷል፤ {d} ለመቀበል ቀርቷል",
+  "doc.receipts_empty": "እስካሁን ምንም አልደረሰም።",
+  "doc.returns_in_balance": "{a} ደርሷል፣ {b} ተመልሷል፤ {c} አሁንም ተይዟል",
+  "doc.returns_in_empty": "እስካሁን ምንም አልደረሰም ወይም አልተመለሰም።",
+  "doc.returns_memo_balance": "{a} ተልኳል፣ {b} ተመልሷል፤ {c} አሁንም ውጭ ነው",
+  "doc.returns_memo_empty": "እስካሁን ምንም አልተመለሰም።"
 }

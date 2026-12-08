@@ -9375,5 +9375,15 @@
   "btn.collapse_all": "Recolher tudo",
   "doc.view_as_list": "Mostrar seções como lista",
   "doc.view_as_tabs": "Mostrar seções como abas",
-  "doc.voided_on_by": "Anulado em {date} por {user}"
+  "doc.voided_on_by": "Anulado em {date} por {user}",
+  "doc.tab_returns": "Devoluções",
+  "doc.tab_receipts": "Recebimentos",
+  "doc.still_held": "Ainda em posse",
+  "doc.still_out": "Ainda fora",
+  "doc.receipts_balance": "Recebido {b} de {a} encomendado; faltam {d} por receber",
+  "doc.receipts_empty": "Nada recebido ainda.",
+  "doc.returns_in_balance": "Recebido {a}, devolvido {b}; {c} ainda em posse",
+  "doc.returns_in_empty": "Nada recebido ou devolvido ainda.",
+  "doc.returns_memo_balance": "Enviado {a}, voltou {b}; {c} ainda fora",
+  "doc.returns_memo_empty": "Nada voltou ainda."
 }
