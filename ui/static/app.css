@@ -1620,6 +1620,8 @@ option.unit-unknown-option { color: var(--c-red, #ef4444); font-style: italic; }
   padding: 12px 14px; background: var(--c-bg2); border: 1px solid var(--c-border); border-radius: var(--radius);
 }
 .list-page .filter-field { display: flex; flex-direction: column; gap: 4px; min-width: 140px; }
+.list-page .filter-range { display: flex; align-items: center; gap: 4px; }
+.list-page .filter-range-input { width: 84px; min-width: 0; }
 .list-page .filter-field--wide { flex: 1 1 240px; }
 .list-page .filter-field[hidden] { display: none; }
 .list-page .filter-field-label { font-size: 11px; color: var(--c-text2); font-weight: 500; }

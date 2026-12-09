@@ -1124,6 +1124,11 @@ class ItemListFilters:
     filter: str | None = None
     on_memo_to: str | None = None
     consigned_from: str | None = None
+    # Inclusive ranges: quantity, and the price on the company's base price list.
+    min_qty: float | None = None
+    max_qty: float | None = None
+    min_price: float | None = None
+    max_price: float | None = None
     sort: str | None = None
     dir: str = "desc"
 
@@ -1231,6 +1236,13 @@ def _in_categories(result: list[dict], category: str | None) -> list[dict]:
     every row when it is empty."""
     cats = {c.strip() for c in (category or "").split(",") if c.strip()}
     return [r for r in result if str(r.get("category") or "") in cats] if cats else result
+
+
+def _within(value: float | None, low: float | None, high: float | None) -> bool:
+    """True when ``value`` exists and lies in the inclusive range (either end may be open)."""
+    if value is None:
+        return False
+    return (low is None or value >= low) and (high is None or value <= high)
 
 
 async def query_items(
@@ -1384,6 +1396,14 @@ async def query_items(
     if f.location_id:
         locs = {loc.strip() for loc in f.location_id.split(",") if loc.strip()}
         result = [r for r in result if str(r.get("location_id") or "") in locs]
+    # Ranges read the visibility-stripped dicts too: a role denied the quantity or price sees the
+    # key absent, so it never matches and the range cannot disclose it. An item with no value
+    # (an unpriced one) is outside any range.
+    if f.min_qty is not None or f.max_qty is not None:
+        result = [r for r in result if _within(coerce_price(r.get("quantity")), f.min_qty, f.max_qty)]
+    if f.min_price is not None or f.max_price is not None:
+        base_list = (await get_price_config(session, company_id))[1]
+        result = [r for r in result if _within(stored_price(r, base_list), f.min_price, f.max_price)]
 
     # Distinct attribute values for the column-filter funnels, over the status/category/type/location
     # scope and BEFORE attribute filters are applied (so every available value stays selectable).

@@ -8,6 +8,7 @@ import csv
 import io
 import hashlib
 import json
+import math
 import logging
 import re
 import uuid
@@ -796,6 +797,7 @@ def _page_state(q) -> dict:
         "category": q.get("category", ""),
         "inventory_type": q.get("inventory_type", ""),
         "location_id": q.get("location_id", ""),  # column-filter funnel (csv of location ids)
+        **{k: _number_param(q.get(k, "")) for k in _RANGE_PARAMS},
         "source": q.get("source", ""),  # connector source filter (e.g. ?source=shopify)
         "filter": q.get("filter", ""),  # semantic filter (e.g. ?filter=low_stock)
         # Contact-scoped holdings: goods out on memo to a customer, or held on
@@ -811,9 +813,21 @@ def _page_state(q) -> dict:
     }
 
 
+# The filter bar's quantity and price ranges (inclusive, either end may be left empty).
+_RANGE_PARAMS = ("min_qty", "max_qty", "min_price", "max_price")
+
+
+def _number_param(raw: str) -> str:
+    """A range bound as typed when it is a finite number, else empty (a stray word is no filter)."""
+    try:
+        return raw.strip() if math.isfinite(float(raw)) else ""
+    except (TypeError, ValueError):
+        return ""
+
+
 def _base_state(p: dict, include_page: bool = False) -> dict:
     state = {}
-    for k in ("q", "skus", "status", "category", "inventory_type", "location_id", "source", "filter",
+    for k in ("q", "skus", "status", "category", "inventory_type", "location_id", *_RANGE_PARAMS, "source", "filter",
               "on_memo_to", "consigned_from", "sort", "dir"):
         if p.get(k):
             state[k] = p[k]
@@ -1237,6 +1251,7 @@ async def _inventory_content(
             row_filters["inventory_type"] = p["inventory_type"]
         if p.get("location_id"):
             row_filters["location_id"] = p["location_id"]
+        row_filters.update({k: p[k] for k in _RANGE_PARAMS if p.get(k)})
         if p.get("source"):
             row_filters["source"] = p["source"]
         if p.get("filter"):
@@ -1489,7 +1504,7 @@ def setup_routes(app):
         _search_filters = {k: v for k, v in (
             ("status", p.get("status")), ("category", p.get("category")),
             ("inventory_type", p.get("inventory_type")), ("location_id", p.get("location_id")),
-            ("filter", p.get("filter")),
+            ("filter", p.get("filter")), *((k, p.get(k)) for k in _RANGE_PARAMS),
         ) if v}
         _search_url = "/inventory/content" + (f"?{urlencode(_search_filters)}" if _search_filters else "")
 
@@ -5427,7 +5442,8 @@ def _inventory_filter_bar(p: dict, category_counts: dict, label_map: dict | None
     the status card, so the list, its totals and its cards follow them (the API filters before
     paging). Every status view (Sold, Archived, Disposed ...) keeps the same bar. Category is the
     only way to pick a category (GEN-069 took out the tab row), so each one shows its count."""
-    keep = {k: v for k, v in _base_state(p).items() if k not in ("category", "inventory_type", "location_id")}
+    own = ("category", "inventory_type", "location_id", *_RANGE_PARAMS)
+    keep = {k: v for k, v in _base_state(p).items() if k not in own}
 
     def select(name: str, label: str, options: list[tuple[str, str]]) -> FT:
         chosen = p.get(name) or ""
@@ -5440,7 +5456,19 @@ def _inventory_filter_bar(p: dict, category_counts: dict, label_map: dict | None
     cats = sorted({*(category_counts or {}), *([p["category"]] if p.get("category") else [])})
     locs = [(str(l.get("id") or l.get("location_id")), l.get("name") or "") for l in locations or []
             if l.get("id") or l.get("location_id")]
-    active = any(p.get(k) for k in ("category", "inventory_type", "location_id"))
+    active = any(p.get(k) for k in own)
+
+    def span(label: str, low: str, high: str) -> FT:
+        """A min and a max box that filter on Enter or when left, in the URL like the selects."""
+        def box(name: str, placeholder: str) -> FT:
+            return Input(type="number", name=name, value=p.get(name) or "", placeholder=placeholder, step="any",
+                         min="0", cls="form-input form-input--sm filter-range-input",
+                         aria_label=f"{label} {placeholder}", onchange="this.form.requestSubmit()")
+        return Label(Span(label, cls="filter-label"),
+                     Div(box(low, t("inventory.filter_min", lang)), Span("-", cls="filter-range-sep"),
+                         box(high, t("inventory.filter_max", lang)), cls="filter-range"),
+                     cls="filter-field")
+
     return Form(
         *[Input(type="hidden", name=k, value=v) for k, v in keep.items()],
         select("category", t("field.label.category", lang),
@@ -5448,6 +5476,8 @@ def _inventory_filter_bar(p: dict, category_counts: dict, label_map: dict | None
         select("inventory_type", t("field.label.inventory_type", lang),
                [(v, display_enum(v, "inventory_type")) for v in _INVENTORY_TYPES]),
         select("location_id", t("label.location", lang), locs),
+        span(t("field.label.quantity", lang), "min_qty", "max_qty"),
+        span(t("th.price", lang), "min_price", "max_price"),
         A(t("acct.filter_clear", lang), href="/inventory" + (f"?{urlencode(keep)}" if keep else ""),
           cls="btn btn--ghost btn--sm") if active else "",
         method="get", action="/inventory", cls="list-filters inventory-filters",

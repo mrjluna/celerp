@@ -62,3 +62,53 @@ def test_each_filter_alone_and_combined(page, ui_server, api, seeded):
     # The cards count what the list shows.
     counts = [int(x) for x in page.locator(".status-card-count").all_inner_texts()]
     assert counts[0] == 2
+
+
+@pytest.fixture()
+def ranged(api):
+    tag = uuid.uuid4().hex[:5].upper()
+    for i, (qty, price) in enumerate([(1, 10), (5, 20), (10, 30), (20, 40)]):
+        r = api.post("/items", json={"sku": f"R{tag}-{i}", "name": f"R{tag} {i}", "quantity": qty, "sell_by": "piece",
+                                     "retail_price": price})
+        assert r.status_code in (200, 201), r.text
+    return tag
+
+
+def _fill(page, name, value):
+    with page.expect_navigation():
+        page.locator(f".inventory-filters input[name='{name}']").fill(value)
+        page.locator(f".inventory-filters input[name='{name}']").press("Enter")
+    page.wait_for_selector("#data-table", timeout=10000)
+
+
+def test_price_and_quantity_ranges(page, ui_server, api, ranged):
+    tag = ranged
+    page.goto(f"{ui_server}/inventory?q=R{tag}", wait_until="domcontentloaded")
+    page.wait_for_selector("#data-table", timeout=10000)
+    every = [f"R{tag}-{i}" for i in range(4)]
+    assert sorted(set(re.findall(rf"R{tag}-\d", page.locator("#data-table").inner_text()))) == every
+
+    _fill(page, "min_qty", "5")
+    _fill(page, "max_qty", "10")
+    got = lambda: sorted(set(re.findall(rf"R{tag}-\d", page.locator("#data-table").inner_text())))
+    assert got() == [f"R{tag}-1", f"R{tag}-2"] and f"q=R{tag}" in page.url and "min_qty=5" in page.url
+    # The cards and the footer count what the filters list.
+    assert int(page.locator(".status-card-count").first.inner_text()) == 2
+    assert "2" in page.locator(".list-footer").inner_text()
+
+    _fill(page, "min_price", "25")
+    assert got() == [f"R{tag}-2"]
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("#data-table", timeout=10000)
+    assert got() == [f"R{tag}-2"]
+    assert page.locator(".inventory-filters input[name='min_price']").input_value() == "25"
+
+    # Ranges survive a status card click and a search, and Clear filters drops them.
+    with page.expect_navigation():
+        page.locator(".status-card").first.click()
+    page.wait_for_selector("#data-table", timeout=10000)
+    assert "min_price=25" in page.url and got() == [f"R{tag}-2"]
+    with page.expect_navigation():
+        page.locator(".inventory-filters a", has_text="Clear filters").click()
+    page.wait_for_selector("#data-table", timeout=10000)
+    assert "min_" not in page.url and "max_" not in page.url and got() == every
