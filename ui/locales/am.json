@@ -9357,7 +9357,7 @@
   "doc.order_date": "የትዕዛዝ ቀን",
   "doc.expected_date": "የሚጠበቅ ቀን",
   "activity.show_all": "ሁሉንም አሳይ",
-  "activity.showing_n_of_total": "{n} ከ {total} በማሳየት ላይ",
+  "activity.showing_n_of_total": "ከ{total} ክስተቶች {n} እየታዩ ነው",
   "page.note_to_vendor": "ለአቅራቢው ማስታወሻ",
   "doc.printed_on_pdf": "በPDF ላይ ይታተማል",
   "doc.not_visible_to_vendor": "ለአቅራቢው አይታይም",
@@ -9385,5 +9385,10 @@
   "doc.returns_in_balance": "{a} ደርሷል፣ {b} ተመልሷል፤ {c} አሁንም ተይዟል",
   "doc.returns_in_empty": "እስካሁን ምንም አልደረሰም ወይም አልተመለሰም።",
   "doc.returns_memo_balance": "{a} ተልኳል፣ {b} ተመልሷል፤ {c} አሁንም ውጭ ነው",
-  "doc.returns_memo_empty": "እስካሁን ምንም አልተመለሰም።"
+  "doc.returns_memo_empty": "እስካሁን ምንም አልተመለሰም።",
+  "doc.no_files_attached": "ለዚህ {type} የተያያዙ ፋይሎች የሉም።",
+  "documents.related_source": "ምንጭ {type}",
+  "documents.related_created": "የተፈጠረ {type}",
+  "inventory.filter_min": "ዝቅተኛ",
+  "inventory.filter_max": "ከፍተኛ"
 }

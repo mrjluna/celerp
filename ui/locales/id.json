@@ -9357,7 +9357,7 @@
   "doc.order_date": "Tanggal pesanan",
   "doc.expected_date": "Tanggal perkiraan",
   "activity.show_all": "Tampilkan semua",
-  "activity.showing_n_of_total": "Menampilkan {n} dari {total}",
+  "activity.showing_n_of_total": "Menampilkan {n} dari {total} peristiwa",
   "page.note_to_vendor": "Catatan untuk pemasok",
   "doc.printed_on_pdf": "Dicetak pada PDF",
   "doc.not_visible_to_vendor": "Tidak terlihat oleh pemasok",
@@ -9385,5 +9385,10 @@
   "doc.returns_in_balance": "Diterima {a}, dikembalikan {b}; {c} masih dipegang",
   "doc.returns_in_empty": "Belum ada yang diterima atau dikembalikan.",
   "doc.returns_memo_balance": "Dikirim {a}, {b} kembali; {c} masih di luar",
-  "doc.returns_memo_empty": "Belum ada yang kembali."
+  "doc.returns_memo_empty": "Belum ada yang kembali.",
+  "doc.no_files_attached": "Tidak ada file yang dilampirkan pada {type} ini.",
+  "documents.related_source": "{type} sumber",
+  "documents.related_created": "{type} dibuat",
+  "inventory.filter_min": "Minimal",
+  "inventory.filter_max": "Maks"
 }

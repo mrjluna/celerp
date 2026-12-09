@@ -9357,7 +9357,7 @@
   "doc.order_date": "Ngày đặt hàng",
   "doc.expected_date": "Ngày dự kiến",
   "activity.show_all": "Hiện tất cả",
-  "activity.showing_n_of_total": "Đang hiện {n} trên {total}",
+  "activity.showing_n_of_total": "Hiển thị {n} trên {total} sự kiện",
   "page.note_to_vendor": "Ghi chú cho nhà cung cấp",
   "doc.printed_on_pdf": "In trên PDF",
   "doc.not_visible_to_vendor": "Nhà cung cấp không thấy",
@@ -9385,5 +9385,10 @@
   "doc.returns_in_balance": "Đã nhận {a}, đã trả lại {b}; còn giữ {c}",
   "doc.returns_in_empty": "Chưa nhận hoặc trả lại gì.",
   "doc.returns_memo_balance": "Đã gửi {a}, {b} đã trả về; còn {c} ở ngoài",
-  "doc.returns_memo_empty": "Chưa có gì trả về."
+  "doc.returns_memo_empty": "Chưa có gì trả về.",
+  "doc.no_files_attached": "Chưa có tệp nào đính kèm {type} này.",
+  "documents.related_source": "{type} nguồn",
+  "documents.related_created": "{type} đã tạo",
+  "inventory.filter_min": "Tối thiểu",
+  "inventory.filter_max": "Tối đa"
 }

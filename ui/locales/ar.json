@@ -9357,7 +9357,7 @@
   "doc.order_date": "تاريخ الطلب",
   "doc.expected_date": "التاريخ المتوقع",
   "activity.show_all": "عرض الكل",
-  "activity.showing_n_of_total": "عرض {n} من {total}",
+  "activity.showing_n_of_total": "عرض {n} من {total} حدثًا",
   "page.note_to_vendor": "ملاحظة للمورد",
   "doc.printed_on_pdf": "مطبوع على ملف PDF",
   "doc.not_visible_to_vendor": "غير مرئي للمورد",
@@ -9385,5 +9385,10 @@
   "doc.returns_in_balance": "تم استلام {a}، وإعادة {b}؛ ما زال {c} محتفظًا به",
   "doc.returns_in_empty": "لم يُستلم أو يُعَد شيء بعد.",
   "doc.returns_memo_balance": "أُرسل {a}، وعاد {b}؛ ما زال {c} في الخارج",
-  "doc.returns_memo_empty": "لم يعد شيء بعد."
+  "doc.returns_memo_empty": "لم يعد شيء بعد.",
+  "doc.no_files_attached": "لا توجد ملفات مرفقة بهذا ({type}).",
+  "documents.related_source": "{type} المصدر",
+  "documents.related_created": "{type} المنشأ",
+  "inventory.filter_min": "الأدنى",
+  "inventory.filter_max": "الأقصى"
 }

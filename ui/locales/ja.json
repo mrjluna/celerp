@@ -9357,7 +9357,7 @@
   "doc.order_date": "注文日",
   "doc.expected_date": "予定日",
   "activity.show_all": "すべて表示",
-  "activity.showing_n_of_total": "{total} 件中 {n} 件を表示",
+  "activity.showing_n_of_total": "{total} 件中 {n} 件のイベントを表示",
   "page.note_to_vendor": "仕入先へのメモ",
   "doc.printed_on_pdf": "PDFに印刷されます",
   "doc.not_visible_to_vendor": "仕入先には表示されません",
@@ -9385,5 +9385,10 @@
   "doc.returns_in_balance": "{a} を受領、{b} を返送、{c} を保有中",
   "doc.returns_in_empty": "まだ何も受領・返送していません。",
   "doc.returns_memo_balance": "{a} を送付、{b} が戻り、{c} が貸出中",
-  "doc.returns_memo_empty": "まだ何も戻っていません。"
+  "doc.returns_memo_empty": "まだ何も戻っていません。",
+  "doc.no_files_attached": "この{type}に添付ファイルはありません。",
+  "documents.related_source": "元の{type}",
+  "documents.related_created": "作成した{type}",
+  "inventory.filter_min": "最小",
+  "inventory.filter_max": "最大"
 }

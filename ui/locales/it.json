@@ -9357,7 +9357,7 @@
   "doc.order_date": "Data ordine",
   "doc.expected_date": "Data prevista",
   "activity.show_all": "Mostra tutto",
-  "activity.showing_n_of_total": "{n} di {total} mostrati",
+  "activity.showing_n_of_total": "Visualizzati {n} eventi su {total}",
   "page.note_to_vendor": "Nota per il fornitore",
   "doc.printed_on_pdf": "Stampato sul PDF",
   "doc.not_visible_to_vendor": "Non visibile al fornitore",
@@ -9385,5 +9385,10 @@
   "doc.returns_in_balance": "Ricevuto {a}, reso {b}; {c} ancora in carico",
   "doc.returns_in_empty": "Ancora nulla ricevuto o reso.",
   "doc.returns_memo_balance": "Inviato {a}, rientrato {b}; {c} ancora fuori",
-  "doc.returns_memo_empty": "Ancora nulla rientrato."
+  "doc.returns_memo_empty": "Ancora nulla rientrato.",
+  "doc.no_files_attached": "Nessun file allegato a questo {type}.",
+  "documents.related_source": "{type} di origine",
+  "documents.related_created": "{type} creato",
+  "inventory.filter_min": "Min.",
+  "inventory.filter_max": "Max."
 }

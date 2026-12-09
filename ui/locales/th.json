@@ -9357,7 +9357,7 @@
   "doc.order_date": "วันที่สั่งซื้อ",
   "doc.expected_date": "วันที่คาดว่าจะได้รับ",
   "activity.show_all": "แสดงทั้งหมด",
-  "activity.showing_n_of_total": "แสดง {n} จาก {total}",
+  "activity.showing_n_of_total": "แสดง {n} จาก {total} เหตุการณ์",
   "page.note_to_vendor": "หมายเหตุถึงผู้ขาย",
   "doc.printed_on_pdf": "พิมพ์บน PDF",
   "doc.not_visible_to_vendor": "ผู้ขายมองไม่เห็น",
@@ -9385,5 +9385,10 @@
   "doc.returns_in_balance": "รับแล้ว {a} ส่งคืน {b}; ยังถืออยู่ {c}",
   "doc.returns_in_empty": "ยังไม่ได้รับหรือส่งคืนสินค้า",
   "doc.returns_memo_balance": "ส่งออก {a} กลับมา {b}; ยังอยู่ข้างนอก {c}",
-  "doc.returns_memo_empty": "ยังไม่มีสินค้ากลับมา"
+  "doc.returns_memo_empty": "ยังไม่มีสินค้ากลับมา",
+  "doc.no_files_attached": "ไม่มีไฟล์แนบกับ{type}นี้",
+  "documents.related_source": "{type}ต้นทาง",
+  "documents.related_created": "{type}ที่สร้าง",
+  "inventory.filter_min": "ต่ำสุด",
+  "inventory.filter_max": "สูงสุด"
 }

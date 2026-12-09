@@ -9357,7 +9357,7 @@
   "doc.order_date": "Order date",
   "doc.expected_date": "Expected date",
   "activity.show_all": "Show all",
-  "activity.showing_n_of_total": "Showing {n} of {total}",
+  "activity.showing_n_of_total": "Showing {n} of {total} events",
   "page.note_to_vendor": "Note to vendor",
   "doc.printed_on_pdf": "Printed on the PDF",
   "doc.not_visible_to_vendor": "Not visible to the vendor",
@@ -9385,5 +9385,10 @@
   "doc.returns_in_balance": "Received {a}, sent back {b}; {c} still held",
   "doc.returns_in_empty": "Nothing received or sent back yet.",
   "doc.returns_memo_balance": "Sent {a}, {b} came back; {c} still out",
-  "doc.returns_memo_empty": "Nothing has come back yet."
+  "doc.returns_memo_empty": "Nothing has come back yet.",
+  "doc.no_files_attached": "No files attached to this {type}.",
+  "documents.related_source": "Source {type}",
+  "documents.related_created": "Created {type}",
+  "inventory.filter_min": "Min",
+  "inventory.filter_max": "Max"
 }
