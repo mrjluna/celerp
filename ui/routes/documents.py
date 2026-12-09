@@ -56,7 +56,7 @@ from ui.components.activity import EVENT_TYPE_LABELS, actor_label, format_timest
 from ui.components.notes import notes_tab as _shared_notes_tab, note_edit_form as _shared_note_edit_form
 from ui.components.cards import detail_view_toggle, detail_views, empty_section, section_card, section_header
 from ui.components.files import files_error, files_section as _shared_doc_files_section, files_session_expired
-from ui.components.encode import as_js, call, EVENT, html_response, js_value, raw_html, safe_url, THIS, to_markup
+from ui.components.encode import as_js, call, css_string, EVENT, html_response, js_value, raw_html, safe_url, THIS, to_markup
 from ui.components.doc_money import ATTRS as DOC_MONEY_ATTRS, redraw_trigger as doc_money_redraw
 from ui.components.preview_confirm import FORM_ATTRS as CONFIRMS_PREVIEW, PREVIEW_ATTRS, binding_input, confirmed_binding
 from ui.components.operation_key import FIELD as OPERATION_KEY_FIELD
@@ -11967,7 +11967,7 @@ async function celerpCsvImport(input, entityId) {
 
     # Cards show an empty value as "Not set" (CSS reads the word from this variable, so a cell's
     # own value, the one its editor opens with, stays empty).
-    _not_set_var = f"--not-set:{_json.dumps(t('doc.not_set'))}"
+    _not_set_var = f"--not-set:{css_string(t('doc.not_set'))}"
     _party_summary = (_resolve_contact_display(doc, "contact_id").replace("--", "")
                       or doc.get("contact_company_name") or t("doc.not_set"))
     _doc_files = _enrich_doc_files(doc)

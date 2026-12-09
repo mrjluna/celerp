@@ -98,6 +98,15 @@ def css_color(v) -> str | None:
     return v if isinstance(v, str) and _HEX_COLOR.fullmatch(v) else None
 
 
+_CSS_STRING_BREAKERS = re.compile(r"[\"'\\;{}<>()\r\n]")
+
+
+def css_string(v) -> str:
+    """*v* as a quoted CSS string for a custom property (``--x: "Not set"``): the characters that
+    could end the string or the declaration are dropped, so a translation can never add its own."""
+    return '"' + _CSS_STRING_BREAKERS.sub("", str(v)) + '"'
+
+
 # ---------------------------------------------------------------- markup
 class Admitted(str):
     """Markup built by this module: a constant, a rendered FastHTML node or library markup.
