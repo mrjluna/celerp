@@ -203,10 +203,95 @@
     setTimeout(function () { btn.classList.remove('share-url__copy--done'); }, 1500);
   }
 
-  // Forget the stored column choices of a table, then reload.
-  function celerpResetColumns(keys) {
-    keys.forEach(function (k) { localStorage.removeItem(k); });
-    location.reload();
+  // A list's column layout (GEN-073): which columns show, their order and widths, for one view
+  // (inventory, customers ...). The server copy, saved for each user with an updated_at stamp, is
+  // the source of truth; localStorage only caches it for the first paint and stands in when the
+  // server copy could not be read. Every list's table and column manager go through this one
+  // helper, never through localStorage directly.
+  var CelerpColumns = (function () {
+    var current = {}, pending = {}, queue = {};
+    function keys(view) {
+      return {visible: 'celerp_cols_' + view, order: 'celerp_col_order_' + view,
+              widths: 'celerp_col_widths_' + view, stamp: 'celerp_col_stamp_' + view};
+    }
+    function read(key) {
+      try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { return null; }
+    }
+    function cached(view) {
+      var k = keys(view), visible = read(k.visible), order = read(k.order), widths = read(k.widths);
+      if (!visible && !order && !widths) return null;
+      var stamp = null;
+      try { stamp = localStorage.getItem(k.stamp) || null; } catch (e) {}
+      return {visible: visible || {}, order: order || [], widths: widths || {}, updated_at: stamp};
+    }
+    function cache(view, layout) {
+      var k = keys(view);
+      try {
+        localStorage.setItem(k.visible, JSON.stringify(layout.visible || {}));
+        localStorage.setItem(k.order, JSON.stringify(layout.order || []));
+        localStorage.setItem(k.widths, JSON.stringify(layout.widths || {}));
+        localStorage.setItem(k.stamp, layout.updated_at || '');
+      } catch (e) {}
+    }
+    function copy(layout) {
+      layout = layout || {};
+      var widths = {};
+      Object.keys(layout.widths || {}).forEach(function (k) {
+        var px = Math.round(parseFloat(layout.widths[k]));
+        if (px >= 10 && px <= 9999) widths[k] = px + 'px';  // what the server accepts
+      });
+      return {visible: Object.assign({}, layout.visible), order: (layout.order || []).slice(), widths: widths};
+    }
+    // The server keeps the layout and answers the copy it keeps; only then is it cached.
+    function send(view, body) {
+      return fetch('/list-columns/' + encodeURIComponent(view), {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+      }).then(function (r) {
+        if (!r.ok) throw new Error('layout not saved');
+        return r.json();
+      }).then(function (d) { cache(view, d.layout); return d.layout; });
+    }
+    // On load. ``server`` is the copy the page was rendered with, ``known`` false when the server
+    // could not be read. The server copy wins over the cache, unless the cache holds a newer copy
+    // the server answered (a save that landed after this page was rendered). With no server copy,
+    // the browser's own copy moves to the server once, and never replaces one it already has.
+    function init(view, server, known) {
+      if (pending[view]) return current[view];
+      var local = cached(view);
+      if (server) {
+        var stale = local && local.updated_at && server.updated_at && server.updated_at < local.updated_at;
+        current[view] = copy(stale ? local : server);
+        if (!stale) cache(view, server);
+        return current[view];
+      }
+      current[view] = copy(local);
+      if (known && local) {
+        var body = copy(local);
+        body.if_absent = true;
+        send(view, body).then(function (kept) { if (!pending[view]) current[view] = copy(kept); })
+          .catch(function () {});
+      }
+      return current[view];
+    }
+    function get(view) { return current[view] || init(view, null, false); }
+    // On change: the page shows it at once, the server takes it, then the cache. Saves of one view
+    // go one after another, so the last change is the one kept.
+    function save(view, change) {
+      var next = Object.assign(copy(get(view)), change || {});
+      current[view] = copy(next);
+      pending[view] = (pending[view] || 0) + 1;
+      queue[view] = (queue[view] || Promise.resolve()).then(function () {
+        return send(view, copy(next));
+      }).catch(function () {}).then(function () { pending[view] -= 1; });
+      return queue[view];
+    }
+    function reset(view) { return save(view, {visible: {}, order: [], widths: {}}); }
+    return {init: init, get: get, save: save, reset: reset};
+  })();
+
+  // Put a list's columns back to the defaults, for this user on every device, then reload.
+  function celerpResetColumns(view) {
+    CelerpColumns.reset(view).then(function () { location.reload(); });
   }
 
   // An inline panel's Cancel, or Escape on it (given ev), removes the element it sits in.
@@ -241,6 +326,7 @@
   window.celerpToastWhenReady = celerpToastWhenReady;
   window.celerpCopyField = celerpCopyField;
   window.celerpResetColumns = celerpResetColumns;
+  window.CelerpColumns = CelerpColumns;
   window.celerpRemoveClosest = celerpRemoveClosest;
 })();
 

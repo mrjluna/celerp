@@ -243,8 +243,33 @@ def browser_context(playwright, ui_server, seeded_user):
     # passes its warning line, and the banner, shown just after load, pushes the page down
     # under whatever a test is hovering. No browser test is about the host's load.
     ctx.route("**/health/system", lambda route: route.fulfill(json={"overall": "ok"}))
+    # Every worker shares this one account, so a column layout one test saves on the server
+    # would show in another test's list. Here a layout save is answered as the server would,
+    # stamped, and kept nowhere; the GEN-073 tests that are about the server copy use
+    # ``real_column_layouts`` on a company of their own.
+    ctx.route(_LAYOUT_SAVES, _layout_saved_nowhere)
     yield ctx
     browser.close()
+
+
+_LAYOUT_SAVES = "**/list-columns/**"
+
+
+def _layout_saved_nowhere(route) -> None:
+    import datetime as _dt
+    import json as _json
+    layout = _json.loads(route.request.post_data or "{}")
+    layout.pop("if_absent", None)
+    layout["updated_at"] = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    route.fulfill(json={"layout": layout})
+
+
+@pytest.fixture
+def real_column_layouts(browser_context):
+    """Column layout saves reach the server, for the tests of the layout sync itself."""
+    browser_context.unroute(_LAYOUT_SAVES, _layout_saved_nowhere)
+    yield
+    browser_context.route(_LAYOUT_SAVES, _layout_saved_nowhere)
 
 
 @pytest.fixture(autouse=True)

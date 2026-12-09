@@ -1264,6 +1264,8 @@ async def _inventory_content(
             if aval:
                 row_filters[f"attr.{akey}"] = aval
         valuation = await api.get_valuation(token, row_filters)
+        # The user's own saved column layout (GEN-073); a failed read keeps the browser's cache.
+        column_layout = await api.column_layout_state(token, "inventory")
         params: dict = {**row_filters, "limit": p["per_page"], "offset": (p["page"] - 1) * p["per_page"]}
         if p["sort"]:
             params["sort"] = p["sort"]
@@ -1344,6 +1346,7 @@ async def _inventory_content(
             sort_target="#inventory-content",
             auto_hide_empty=False,
             column_filters=_inventory_column_filters(eff_schema, schema, locations, attribute_facets, p),
+            column_layout=column_layout,
             **table_args,
         ) if items else _inventory_empty_state(p, _settings, role),
         Div(
@@ -6080,10 +6083,12 @@ async def _reorder_placeholder(token: str, entity_id: str, field: str, value) ->
 
 
 def _column_manager(schema: list[dict], p: dict, active_cat: str = "", visible_cols: list[str] | None = None, keep_open: bool = False) -> FT:
-    """Column manager dropdown with immediate JS toggle + localStorage + drag-and-drop reorder.
+    """Column manager dropdown with immediate JS toggle + drag-and-drop reorder.
 
-    Server-side pref save is preserved for cross-device sync (background fetch).
-    Client-side: checkboxes immediately show/hide columns and persist to localStorage.
+    Each change is saved as the user's own column layout for inventory through CelerpColumns
+    (celerp-page.js): the server copy, which follows the user to every device, then the
+    browser's cache (GEN-073). The company's column_prefs stay the defaults a user without a
+    layout starts from.
     """
     selected = set(visible_cols) if visible_cols else {f.get("key") for f in schema if f.get("show_in_table", True)}
     cat_pref = active_cat or "__all__"
@@ -6124,13 +6129,12 @@ def _column_manager(schema: list[dict], p: dict, active_cat: str = "", visible_c
 
     hidden_inputs = [Input(type="hidden", name=k, value=v) for k, v in hidden_state.items()]
 
-    # JS: localStorage key matches data_table's PAGE_KEY for inventory
+    # JS: the layout view is the one data_table reads for inventory
     paired_secondaries = list(_PAIRED_TABLE.values())
 
     col_mgr_js = """
 (function() {var CFG=JSON.parse(document.currentScript.dataset.cfg);
-  var LS_VIS_KEY = 'celerp_cols_inventory';
-  var LS_ORDER_KEY = 'celerp_col_order_inventory';
+  var VIEW = 'inventory';
   var CAT_PREF = CFG.catPref;
   var SELECTED_KEYS = CFG.selected;
   var ALL_COLS = CFG.allCols;
@@ -6142,20 +6146,15 @@ def _column_manager(schema: list[dict], p: dict, active_cat: str = "", visible_c
   var menu = document.getElementById('col-mgr-menu');
   if (!btn || !menu) return;
 
-  // Load visibility from localStorage
-  function loadVis() {
-    try { return JSON.parse(localStorage.getItem(LS_VIS_KEY) || 'null'); } catch(e) { return null; }
-  }
-  function saveVis(prefs) {
-    localStorage.setItem(LS_VIS_KEY, JSON.stringify(prefs));
-  }
-
-  // Load order from localStorage
-  function loadOrder() {
-    try { return JSON.parse(localStorage.getItem(LS_ORDER_KEY) || 'null'); } catch(e) { return null; }
-  }
-  function saveOrder(order) {
-    localStorage.setItem(LS_ORDER_KEY, JSON.stringify(order));
+  // Which columns show now: the table as drawn (it applied the saved layout), else the
+  // columns this view starts with.
+  function shown() {
+    var table = document.getElementById('data-table'), prefs = {};
+    ALL_COLS.forEach(function(c) {
+      var th = table && table.querySelector('thead th[data-key="' + c.key + '"]');
+      prefs[c.key] = th ? th.style.display !== 'none' : SELECTED_KEYS.indexOf(c.key) !== -1;
+    });
+    return prefs;
   }
 
   // Apply column visibility to the data table
@@ -6177,9 +6176,9 @@ def _column_manager(schema: list[dict], p: dict, active_cat: str = "", visible_c
     window.celerpSyncExportCols(table);
   }
 
-  // Sync checkboxes in menu to match localStorage
+  // Sync checkboxes in menu to match the table
   function syncCheckboxes() {
-    var prefs = loadVis() || {};
+    var prefs = shown();
     menu.querySelectorAll('input[type=checkbox]').forEach(function(cb) {
       cb.checked = prefs[cb.value] !== false;
     });
@@ -6243,16 +6242,6 @@ def _column_manager(schema: list[dict], p: dict, active_cat: str = "", visible_c
     return Array.from(menu.querySelectorAll('label[data-col]')).map(function(l) { return l.dataset.col; });
   }
 
-  // Save cols to server (background, no page reload)
-  function saveToServer(visibleKeys) {
-    var form = new FormData();
-    visibleKeys.forEach(function(k) { form.append('cols', k); });
-    Object.entries(CFG.hidden).forEach(function(kv) {
-      form.append(kv[0], kv[1]);
-    });
-    fetch('/inventory/columns', {method:'POST', body:form}).catch(function(){});
-  }
-
   // Toggle open/close
   btn.addEventListener('click', function(e) {
     e.stopPropagation();
@@ -6273,19 +6262,13 @@ def _column_manager(schema: list[dict], p: dict, active_cat: str = "", visible_c
   menu.addEventListener('change', function(e) {
     if (e.target.type !== 'checkbox') return;
     var key = e.target.value;
-    var prefs = Object.assign({}, loadVis());
-    // Init prefs from current state if empty
-    if (!Object.keys(prefs).length) {
-      ALL_COLS.forEach(function(c) { prefs[c.key] = SELECTED_KEYS.indexOf(c.key) !== -1; });
-    }
+    var prefs = shown();
     prefs[key] = e.target.checked;
-    saveVis(prefs);
     applyVisToTable(prefs);
     // Re-apply picker order so the newly-visible column lands in the right slot
     applyOrderToTable(pickerOrder());
-    // Save visible keys to server
-    var visibleKeys = ALL_COLS.filter(function(c) { return prefs[c.key] !== false; }).map(function(c){return c.key;});
-    saveToServer(visibleKeys);
+    // The user's layout: the server first, then the browser's cache
+    window.CelerpColumns.save(VIEW, {visible: prefs});
   });
 
   // Drag-and-drop reordering within column manager menu
@@ -6315,30 +6298,19 @@ def _column_manager(schema: list[dict], p: dict, active_cat: str = "", visible_c
       dragSrc.style.opacity = '';
       // Persist new order and apply to table
       var newOrder = pickerOrder();
-      saveOrder(newOrder);
       applyOrderToTable(newOrder);
+      window.CelerpColumns.save(VIEW, {order: newOrder});
     });
   });
 
-  // Listen for table-header drag reorder (fired by data_table.py drag handler)
-  document.addEventListener('celerp:col-reorder', function(e) {
-    if (!e.detail || !e.detail.order) return;
-    applyOrderToPicker(e.detail.order);
+  // Keep the picker in the table's order: on a table-header drag (data_table saves it) and
+  // once the table has applied the saved layout. Merged secondary keys are not picker entries.
+  ['celerp:col-reorder', 'celerp:col-layout'].forEach(function(name) {
+    document.addEventListener(name, function(e) {
+      if (!e.detail || !e.detail.order || (e.detail.view && e.detail.view !== VIEW)) return;
+      applyOrderToPicker(e.detail.order.filter(function(k) { return MERGED_SECONDARIES.indexOf(k) === -1; }));
+    });
   });
-
-  // Init: apply localStorage state on page load
-  // Strip merged secondary keys from any saved prefs (migration for users who had them as separate columns)
-  var storedVis = loadVis();
-  if (storedVis) {
-    MERGED_SECONDARIES.forEach(function(k) { delete storedVis[k]; });
-    applyVisToTable(storedVis);
-  }
-  var storedOrder = loadOrder();
-  if (storedOrder) {
-    storedOrder = storedOrder.filter(function(k) { return MERGED_SECONDARIES.indexOf(k) === -1; });
-    applyOrderToPicker(storedOrder);
-    applyOrderToTable(storedOrder);
-  }
 
   // Keep menu closed unless keep_open is set
   menu.style.display = CFG.menuDisplay;
@@ -6354,13 +6326,7 @@ def _column_manager(schema: list[dict], p: dict, active_cat: str = "", visible_c
                 id="col-mgr-reset",
                 cls="btn btn--sm btn--ghost col-mgr-reset-btn",
                 type="button",
-                onclick=(
-                    f"localStorage.removeItem('celerp_cols_inventory');"
-                    f"localStorage.removeItem('celerp_col_order_inventory');"
-                    f"localStorage.removeItem('celerp_col_widths_inventory');"
-                    f"fetch('/inventory/columns',{{method:'POST',body:new FormData()}});"
-                    f"location.reload();"
-                ),
+                onclick=call("celerpResetColumns", "inventory"),
                 title=t("btn.reset_columns_title"),
             ),
             A(
@@ -6382,7 +6348,7 @@ def _column_manager(schema: list[dict], p: dict, active_cat: str = "", visible_c
             id="col-mgr-menu",
             style="display:none" if not keep_open else "",
         ),
-        Script(col_mgr_js, data_cfg=js_value({'catPref': cat_pref, 'allCols': col_data, 'merged': paired_secondaries, 'followers': virtual_followers, 'hidden': hidden_state, 'selected': selected_keys, 'menuDisplay': '' if keep_open else 'none'})),
+        Script(col_mgr_js, data_cfg=js_value({'catPref': cat_pref, 'allCols': col_data, 'merged': paired_secondaries, 'followers': virtual_followers, 'selected': selected_keys, 'menuDisplay': '' if keep_open else 'none'})),
         cls="column-manager",
         id="col-mgr-details",
     )

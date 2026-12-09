@@ -686,11 +686,12 @@ def _contacts_content(
     sort: str,
     sort_dir: str,
     currency: str | None = None,
+    column_layout: dict | None = None,
 ) -> FT:
     """Inner content fragment for contacts list - used by full page and HTMX partial."""
     schema = _contact_schema(contact_type)
     # All columns are rendered in the DOM so the column manager can toggle them.
-    # show_in_table controls only the *initial* visible set (seeded into localStorage).
+    # show_in_table controls only the visible set a user without a saved layout starts with.
     base_url = f"/contacts/{contact_type}s"
     create_url = f"/contacts/create?type={contact_type}"
     extra_params = {"type": contact_type, "q": q, "dir": sort_dir} if q else {"type": contact_type, "dir": sort_dir}
@@ -723,6 +724,7 @@ def _contacts_content(
             link_fn=link_fn,
             auto_hide_empty=False,
             edit_url_tpl="/contacts/{id}/field/{field}/edit",
+            column_layout=column_layout,
         )
 
     own = next((c for c in contacts if c.get("is_self")), None)
@@ -776,7 +778,8 @@ async def _contacts_page_shell(contact_type: str, contacts: list[dict], request:
         ),
         Div(column_manager(schema, et), cls="column-manager-row"),
         _contacts_bulk_toolbar(),
-        _contacts_content(contact_type, contacts, q, page, total, per_page, sort, sort_dir, currency),
+        _contacts_content(contact_type, contacts, q, page, total, per_page, sort, sort_dir, currency,
+                          column_layout=await api.column_layout_state(_token(request), et)),
         Script("""
 (function(){
   var PAGE = JSON.parse(document.currentScript.dataset.cfg);
@@ -1174,7 +1177,8 @@ def setup_routes(app):
         contacts = sorted(contacts, key=lambda c: (0 if (c.get("name") or "").strip() == _placeholder else 1))
         page_query = urlencode([(k, v) for k, v in request.query_params.multi_items() if k != "type"])
         return search_results(
-            _contacts_content(contact_type, contacts, q, page, total, per_page, sort, sort_dir, currency),
+            _contacts_content(contact_type, contacts, q, page, total, per_page, sort, sort_dir, currency,
+                              column_layout=await api.column_layout_state(token, f"{contact_type}s")),
             f"/contacts/{contact_type}s?{page_query}",
         )
 

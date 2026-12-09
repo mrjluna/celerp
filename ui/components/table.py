@@ -1586,6 +1586,20 @@ def data_row(
 NUMERIC_CELL_TYPES = frozenset({"number", "money", "rate", "weight"})
 
 
+def _layout_cfg(state: dict | None, columns: set[str]) -> dict:
+    """The saved layout a list's script starts from, keeping only the columns this table draws:
+    a layout never brings back a column the schema left out for this role (cost, price)."""
+    layout = (state or {}).get("layout")
+    if layout:
+        layout = {
+            "visible": {k: v for k, v in (layout.get("visible") or {}).items() if k in columns},
+            "order": [k for k in layout.get("order") or [] if k in columns],
+            "widths": {k: v for k, v in (layout.get("widths") or {}).items() if k in columns},
+            "updated_at": layout.get("updated_at"),
+        }
+    return {"layout": layout or None, "layoutKnown": bool((state or {}).get("known"))}
+
+
 def data_table(
     schema: list[dict],
     rows: list[dict],
@@ -1609,6 +1623,7 @@ def data_table(
     hidden_fields: set | None = None,
     column_filters: dict | None = None,
     match_labels: dict[str, str] | None = None,
+    column_layout: dict | None = None,
 ) -> FT:
     """
     Dynamic spreadsheet table. Headers from schema (never hardcoded), rows from API.
@@ -1630,6 +1645,9 @@ def data_table(
     match_labels: display labels by field key for a searched list; when given, a leading
                   column after the checkbox holds each row's "?" match reason
                   (``match_reason_text``).
+    column_layout: the user's saved column layout for this list as ``column_layout_state``
+                   reads it (GEN-073). The server copy wins over the browser's cache; without
+                   it the table shows the cached copy and moves nothing to the server.
     """
     visible = table_columns(schema, show_cols, hidden_fields)
     if not rows:
@@ -1693,7 +1711,6 @@ def data_table(
 
     # JS: smart column defaults + localStorage persistence + drag-to-resize
     import json as _json
-    page_key = f"celerp_cols_{entity_type}"
     # Default visibility: show_cols if provided (user/saved selection), else schema show_in_table.
     # Columns not in show_cols start hidden but are fully rendered in DOM so JS can toggle them.
     if show_cols:
@@ -1711,8 +1728,9 @@ def data_table(
     _js = """
 (function(){
   var CFG = JSON.parse(document.currentScript.dataset.cfg);
-  var PAGE_KEY = CFG.pageKey;
-  var ORDER_KEY = 'celerp_col_order_' + CFG.entityType;
+  // The layout lives on the server; CelerpColumns (celerp-page.js) caches it in the browser.
+  var VIEW = CFG.view;
+  var LAYOUT = window.CelerpColumns.init(VIEW, CFG.layout, CFG.layoutKnown);
   var SCHEMA_DEFAULTS = CFG.schemaDefaults;
   // Virtual columns that must move with their primary (e.g. cost_price_total follows cost_price)
   var VIRTUAL_FOLLOWERS = CFG.virtualFollowers;
@@ -1741,9 +1759,8 @@ def data_table(
     });
   }
 
-  // Load persisted prefs or compute smart defaults
-  var prefs;
-  try { prefs = JSON.parse(localStorage.getItem(PAGE_KEY) || 'null'); } catch(e) { prefs = null; }
+  // The saved layout's visibility, or smart defaults
+  var prefs = Object.keys(LAYOUT.visible).length ? Object.assign({}, LAYOUT.visible) : null;
   if (!prefs) {
     prefs = {};
     ths.forEach(function(th) {
@@ -1773,10 +1790,10 @@ def data_table(
   // Apply visibility — accept optional live table so post-swap calls use the new DOM node
   function applyVis(liveTable) {
     liveTable = liveTable || table;
-    // Re-read prefs from localStorage so post-swap calls reflect changes made in
-    // the column-manager dropdown (which writes to the same PAGE_KEY but doesn't
-    // share the in-memory `prefs` variable from this IIFE closure).
-    try { prefs = JSON.parse(localStorage.getItem(PAGE_KEY) || 'null') || prefs; } catch(e) {}
+    // Re-read the layout so post-swap calls reflect changes made in the column-manager
+    // dropdown, which saves through the same CelerpColumns view.
+    var saved = window.CelerpColumns.get(VIEW).visible;
+    if (Object.keys(saved).length) prefs = Object.assign({}, prefs, saved);
     var liveRows = Array.from(liveTable.querySelectorAll('tbody tr.data-row'));
     var liveThs = Array.from(liveTable.querySelectorAll('thead th[data-key]'));
     liveThs.forEach(function(th) {
@@ -1789,7 +1806,6 @@ def data_table(
       });
     });
     window.celerpSyncExportCols(liveTable);
-    localStorage.setItem(PAGE_KEY, JSON.stringify(prefs));
   }
   applyVis();
   // Re-apply after HTMX settles so rows added during the swap phase are also covered.
@@ -1809,15 +1825,15 @@ def data_table(
     });
   }
 
-  // Drag-to-resize column headers — persist widths to localStorage
-  var WIDTH_KEY = 'celerp_col_widths_' + CFG.entityType;
+  // Drag-to-resize column headers — widths are part of the saved layout
   function loadWidths() {
-    try { return JSON.parse(localStorage.getItem(WIDTH_KEY) || 'null'); } catch(e) { return null; }
+    var w = window.CelerpColumns.get(VIEW).widths;
+    return Object.keys(w).length ? w : null;
   }
   function saveWidths() {
     var w = {};
-    ths.forEach(function(th) { if (th.style.width) w[th.dataset.key] = th.style.width; });
-    try { localStorage.setItem(WIDTH_KEY, JSON.stringify(w)); } catch(e) {}
+    ths.forEach(function(th) { if (th.style.width) w[th.dataset.key] = Math.round(parseFloat(th.style.width)) + 'px'; });
+    window.CelerpColumns.save(VIEW, {widths: w});
   }
   // Restore persisted widths synchronously. A saved width is an explicit px value that needs no
   // committed layout, and applying it before the sticky controller can pin the header is what keeps
@@ -1937,16 +1953,15 @@ def data_table(
       });
       // Persist new order and notify picker
       var newOrder = Array.from(thead_tr.querySelectorAll('th[data-key]')).map(function(h){return h.dataset.key;});
-      try { localStorage.setItem(ORDER_KEY, JSON.stringify(newOrder)); } catch(e) {}
+      window.CelerpColumns.save(VIEW, {order: newOrder});
       document.dispatchEvent(new CustomEvent('celerp:col-reorder', {detail: {order: newOrder}}));
       window.celerpSyncExportCols(table);
       dragKey = null;
     });
   });
 
-  // Apply persisted column order on page load
-  var storedOrder;
-  try { storedOrder = JSON.parse(localStorage.getItem(ORDER_KEY) || 'null'); } catch(e) { storedOrder = null; }
+  // Apply the saved column order on page load
+  var storedOrder = window.CelerpColumns.get(VIEW).order;
   if (storedOrder && storedOrder.length) {
     var thead_tr = table.querySelector('thead tr');
     var actionsTh = thead_tr.querySelector('.col-actions');
@@ -1977,6 +1992,8 @@ def data_table(
       ordered.forEach(function(td) { tr.appendChild(td); });
     });
   }
+  // Let a column manager put its picker in the saved order (it saves nothing on this).
+  document.dispatchEvent(new CustomEvent('celerp:col-layout', {detail: {view: VIEW, order: storedOrder}}));
 })();
 """
     _bulk_js = r"""var _CELERP_BULK_CFG=JSON.parse(document.currentScript.dataset.cfg);
@@ -2483,8 +2500,9 @@ function sendToTypeChanged(docType, docLabel){
 """)
     top_scroll = Div(Div(style="height:1px"), cls="table-top-scroll") if len(rows) > 10 else None
     scripts = [Script(_js, data_cfg=js_value({
-        "pageKey": str(page_key), "entityType": entity_type, "schemaDefaults": _schema_defaults,
-        "virtualFollowers": _virtual_followers, "autoHide": bool(auto_hide_empty)}))]
+        "entityType": entity_type, "schemaDefaults": _schema_defaults,
+        "virtualFollowers": _virtual_followers, "autoHide": bool(auto_hide_empty),
+        "view": entity_type, **_layout_cfg(column_layout, {f["key"] for f in schema})}))]
     if show_checkboxes:
         scripts.append(Script(_bulk_js, data_cfg=js_value({
             "confirmMerge": t("table.confirm_merge"),
@@ -2522,17 +2540,16 @@ function sendToTypeChanged(docType, docLabel){
 
 
 def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str] | None = None) -> FT:
-    """Generic column manager dropdown. Toggles column visibility and order via localStorage.
-
-    Uses the same localStorage key as ``data_table`` (``celerp_cols_{entity_type}``),
-    so visibility state is shared between the manager UI and the table's own JS.
+    """Generic column manager dropdown. Toggles column visibility and order, saved as the
+    user's column layout for ``entity_type`` through CelerpColumns (celerp-page.js), the same
+    view ``data_table`` reads, so the manager and the table share one layout (GEN-073).
 
     Features:
     - Checkbox toggle per column with immediate visibility apply
     - Drag-and-drop reordering within the picker (source of truth for column order)
     - Listens for ``celerp:col-reorder`` events fired by data_table header drag, keeping
       the picker in sync when the user drags a table column header directly
-    - Reset to default button (clears all localStorage keys and reloads)
+    - Reset to default button (saves the default layout for this user, then reloads)
     """
     selected = set(visible_cols) if visible_cols else {f["key"] for f in schema if f.get("show_in_table", True)}
     col_data = [{"key": f["key"], "label": field_label(f)} for f in schema]
@@ -2552,15 +2569,20 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
     _mgr_js = """
 (function(){
   var CFG = JSON.parse(document.currentScript.dataset.cfg);
-  var VIS_KEY=CFG.visKey,ORDER_KEY=CFG.orderKey,WIDTH_KEY=CFG.widthKey;
+  var VIEW=CFG.view;
   var ALL=CFG.all;
   var DEFAULTS=CFG.defaults;
   var btn=document.getElementById('col-mgr-btn'),menu=document.getElementById('col-mgr-menu');
   if(!btn||!menu) return;
-  function loadVis(){try{return JSON.parse(localStorage.getItem(VIS_KEY)||'null')}catch(e){return null}}
-  function saveVis(p){localStorage.setItem(VIS_KEY,JSON.stringify(p))}
-  function loadOrder(){try{return JSON.parse(localStorage.getItem(ORDER_KEY)||'null')}catch(e){return null}}
-  function saveOrder(o){localStorage.setItem(ORDER_KEY,JSON.stringify(o))}
+  // Which columns show now: the table as drawn (it applied the saved layout), else the defaults.
+  function shown(){
+    var t=document.getElementById('data-table'),p={};
+    ALL.forEach(function(c){
+      var th=t&&t.querySelector('thead th[data-key="'+c.key+'"]');
+      p[c.key]=th?th.style.display!=='none':DEFAULTS.indexOf(c.key)!==-1;
+    });
+    return p;
+  }
   function applyVis(prefs){
     var t=document.getElementById('data-table');if(!t)return;
     var ths=Array.from(t.querySelectorAll('thead th[data-key]'));
@@ -2594,15 +2616,15 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
   function pickerOrder(){
     return Array.from(menu.querySelectorAll('label[data-col]')).map(function(l){return l.dataset.col;});
   }
-  function syncCB(){var p=loadVis()||{};menu.querySelectorAll('input[type=checkbox]').forEach(function(c){c.checked=p[c.value]!==false;});}
+  function syncCB(){var p=shown();menu.querySelectorAll('input[type=checkbox]').forEach(function(c){c.checked=p[c.value]!==false;});}
   btn.addEventListener('click',function(e){e.stopPropagation();var o=menu.style.display!=='none';menu.style.display=o?'none':'';if(!o)syncCB();});
   document.addEventListener('click',function(e){if(!btn.contains(e.target)&&!menu.contains(e.target))menu.style.display='none';});
   menu.addEventListener('change',function(e){
     if(e.target.type!=='checkbox')return;
-    var k=e.target.value,p=Object.assign({},loadVis());
-    if(!Object.keys(p).length)ALL.forEach(function(c){p[c.key]=DEFAULTS.indexOf(c.key)!==-1;});
-    p[k]=e.target.checked;saveVis(p);applyVis(p);
+    var k=e.target.value,p=shown();
+    p[k]=e.target.checked;applyVis(p);
     applyOrderToTable(pickerOrder());
+    window.CelerpColumns.save(VIEW,{visible:p});
   });
   var ds=null;
   menu.querySelectorAll('label[draggable]').forEach(function(l){
@@ -2613,23 +2635,21 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
       e.preventDefault();if(!ds||ds===l)return;
       var par=l.parentNode,sn=ds.nextSibling;par.insertBefore(ds,l);if(sn)par.insertBefore(l,sn);else par.appendChild(l);
       ds.style.opacity='';
-      var no=pickerOrder();saveOrder(no);applyOrderToTable(no);
+      var no=pickerOrder();applyOrderToTable(no);window.CelerpColumns.save(VIEW,{order:no});
     });
   });
-  // Sync picker when table header is dragged (data_table fires this event)
-  document.addEventListener('celerp:col-reorder',function(e){
-    if(!e.detail||!e.detail.order)return;
-    applyOrderToPicker(e.detail.order);
-    saveOrder(e.detail.order);
+  // Keep the picker in the table's order: on a header drag (data_table saves it) and once the
+  // table has applied the saved layout.
+  ['celerp:col-reorder','celerp:col-layout'].forEach(function(name){
+    document.addEventListener(name,function(e){
+      if(!e.detail||!e.detail.order||(e.detail.view&&e.detail.view!==VIEW))return;
+      applyOrderToPicker(e.detail.order);
+    });
   });
-  var sv=loadVis();if(sv)applyVis(sv);
-  var so=loadOrder();
-  if(so){applyOrderToPicker(so);applyOrderToTable(so);}
   menu.style.display='none';
 })();
 """
-    reset_onclick = call("celerpResetColumns", [
-        f"celerp_cols_{entity_type}", f"celerp_col_order_{entity_type}", f"celerp_col_widths_{entity_type}"])
+    reset_onclick = call("celerpResetColumns", entity_type)
     return Div(
         Button(t("btn.manage_columns"), id="col-mgr-btn", cls="btn btn--secondary", type="button"),
         Div(
@@ -2646,7 +2666,7 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
             id="col-mgr-menu",
             style="display:none",
         ),
-        Script(_mgr_js, data_cfg=js_value({'visKey': f"celerp_cols_{entity_type}", 'all': col_data, 'defaults': default_keys, 'orderKey': f"celerp_col_order_{entity_type}", 'widthKey': f"celerp_col_widths_{entity_type}"})),
+        Script(_mgr_js, data_cfg=js_value({'view': entity_type, 'all': col_data, 'defaults': default_keys})),
         cls="column-manager",
     )
 

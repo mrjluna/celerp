@@ -4528,18 +4528,21 @@ class TestColumnDefaults:
         assert b"col-resize-handle" in r.content or b"colEmpty" in r.content
 
     @pytest.mark.asyncio
-    async def test_data_table_has_localstorage_script(self, ui_client):
+    async def test_data_table_reads_the_saved_column_layout(self, ui_client):
+        """GEN-073: the table starts from the user's saved layout (server copy), cached by
+        CelerpColumns, rather than reading localStorage itself."""
         schema = [{"key": "sku", "label": "SKU", "type": "text", "editable": True}]
         items = [{"entity_id": "item:1", "sku": "SKU-1", "name": "Widget"}]
         ui_client.cookies.update(_authed())
         with (
+            patch("ui.api_client.column_layout_state", new=AsyncMock(return_value={"layout": None, "known": True})),
             patch("ui.api_client.get_item_schema", new=AsyncMock(return_value=schema)),
             patch("ui.api_client.list_items", new=AsyncMock(return_value={"items": items, "total": len(items)})),
             patch("ui.api_client.get_valuation", new=AsyncMock(return_value={"item_count": 1, "cost_total": 0, "retail_total": 0, "wholesale_total": 0, "active_item_count": 1, "category_counts": {}})),
         ):
             r = await ui_client.get("/inventory")
-        assert b"localStorage" in r.content
-        assert b"celerp_cols_" in r.content
+        assert b"CelerpColumns.init(VIEW, CFG.layout, CFG.layoutKnown)" in r.content
+        assert b"&quot;view&quot;: &quot;inventory&quot;" in r.content or b'"view": "inventory"' in r.content
 
     @pytest.mark.asyncio
     async def test_col_resize_handle_css_exists(self):
@@ -16133,14 +16136,14 @@ class TestInventoryUXFixes:
         # No <details> element
         assert "<details" not in html
 
-    def test_column_manager_has_localstorage_js(self):
-        """Column manager JS must save to localStorage."""
+    def test_column_manager_saves_the_layout(self):
+        """Column manager JS must save each toggle as the user's layout (GEN-073): through the
+        shared CelerpColumns helper, which writes the server copy and then the browser's cache."""
         from fasthtml.common import to_xml
         from ui.routes.inventory import _column_manager
         schema = [{"key": "name", "label": "Name", "show_in_table": True}]
         html = to_xml(_column_manager(schema, {}))
-        assert "localStorage" in html
-        assert "saveVis" in html
+        assert "window.CelerpColumns.save(VIEW, {visible: prefs})" in html
 
     def test_column_manager_closes_on_outside_click(self):
         """Column manager JS must have click-outside-to-close handler."""
@@ -16172,7 +16175,7 @@ class TestInventoryUXFixes:
         assert "dragstart" in html
         assert "dragover" in html
         assert "drop" in html
-        assert "ORDER_KEY" in html
+        assert "window.CelerpColumns.save(VIEW, {order: newOrder})" in html
 
     def test_column_manager_has_drag_reorder_on_labels(self):
         """Column manager checkboxes must have draggable=true for menu reorder."""

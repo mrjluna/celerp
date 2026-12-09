@@ -1258,6 +1258,28 @@ async def patch_column_prefs(token: str, prefs: dict[str, list[str]]) -> dict:
     return result
 
 
+async def get_column_layout(token: str, view: str) -> dict | None:
+    """The user's own column layout for one list (GEN-073), or None when they have none."""
+    async with _api_client(token) as c:
+        return _raise(await c.get(f"/companies/me/column-layouts/{view}")).json().get("layout")
+
+
+async def column_layout_state(token: str, view: str) -> dict:
+    """What a list page hands its table about the user's saved layout: ``layout`` (or None when
+    they have none) and ``known``, False when the server could not be read, so the browser then
+    keeps its cached copy and moves nothing to the server."""
+    try:
+        return {"layout": await get_column_layout(token, view), "known": True}
+    except (APIError, httpx.HTTPError):
+        return {"layout": None, "known": False}
+
+
+async def put_column_layout(token: str, view: str, layout: dict) -> dict:
+    """Save the user's own column layout for one list; answers the layout the server keeps."""
+    async with _api_client(token) as c:
+        return _raise(await c.put(f"/companies/me/column-layouts/{view}", json=layout)).json()["layout"]
+
+
 async def get_locations(token: str) -> dict:
     async with _api_client(token) as c:
         return _raise(await c.get("/companies/me/locations")).json()

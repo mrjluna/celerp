@@ -1,0 +1,134 @@
+# Copyright (c) 2026 Noah Severs. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
+"""Browser test (GEN-073): a list's column layout follows the user from device to device. The
+server copy wins over a browser's older cached copy; a browser's copy moves to the server once
+when the server has none; a change is cached in the browser only after the server takes it; and
+two devices end on the same layout. Each "device" is its own browser context (its own
+localStorage) signed in as the same user."""
+from __future__ import annotations
+
+import json
+
+import pytest
+from playwright.sync_api import expect
+
+pytestmark = pytest.mark.browser
+
+_LAYOUT_SAVE = "**/list-columns/**"
+
+
+def _device(page, ui_server):
+    """A second browser on the same account: same sign-in cookies, its own localStorage."""
+    ctx = page.context.browser.new_context(base_url=ui_server)
+    ctx.add_cookies(page.context.cookies())
+    ctx.route("**/health/system", lambda route: route.fulfill(json={"overall": "ok"}))
+    return ctx.new_page()
+
+
+def _seed_local(page, ui_server, items: dict) -> None:
+    """Leave a browser's own (older) copy in its localStorage before it opens the list."""
+    page.goto(f"{ui_server}/static/app.css")
+    page.evaluate("(kv) => { for (const k in kv) localStorage.setItem(k, kv[k]); }",
+                  {k: json.dumps(v) for k, v in items.items()})
+
+
+def _open(page, url, key):
+    page.goto(url, wait_until="domcontentloaded")
+    page.wait_for_selector(f"#data-table thead th[data-key='{key}']", state="attached", timeout=15000)
+
+
+def _toggle(page, key):
+    page.locator("#col-mgr-btn").click()
+    # Wait until the save has reached the server (today's inventory save posts /inventory/columns).
+    with page.expect_response(lambda r: r.request.method == "POST" and (
+            "/list-columns/" in r.url or "/inventory/columns" in r.url)):
+        page.locator(f"#col-mgr-menu input[value='{key}']").click()
+    page.locator("#col-mgr-btn").click()
+
+
+@pytest.fixture()
+def stock(fresh_company, real_column_layouts):
+    r = fresh_company.post("/items", json={"sku": "SYNC-1", "name": "Sync ring", "quantity": 1, "sell_by": "piece",
+                                           "barcode": "123"})
+    assert r.status_code in (200, 201), r.text
+    return fresh_company
+
+
+@pytest.fixture()
+def customer(fresh_company, real_column_layouts):
+    r = fresh_company.post("/crm/contacts", json={"name": "Sync Customer", "contact_type": "customer",
+                                                  "phone": "+1 555 0100", "email": "sync@example.com"})
+    assert r.status_code in (200, 201), r.text
+    return fresh_company
+
+
+def test_the_server_copy_wins_over_an_older_browser_copy(page, ui_server, stock):
+    # Device B kept an older copy that shows Barcode.
+    b = _device(page, ui_server)
+    _seed_local(b, ui_server, {"celerp_cols_inventory": {"barcode": True}})
+    # Device A hides Barcode: the server copy.
+    _open(page, f"{ui_server}/inventory", "barcode")
+    _toggle(page, "barcode")
+    expect(page.locator("#data-table thead th[data-key='barcode']")).to_be_hidden()
+
+    _open(b, f"{ui_server}/inventory", "barcode")
+    expect(b.locator("#data-table thead th[data-key='barcode']")).to_be_hidden()
+    # The browser's cache now holds the server copy.
+    assert json.loads(b.evaluate("localStorage.getItem('celerp_cols_inventory')"))["barcode"] is False
+    b.context.close()
+
+
+def test_a_browser_copy_moves_to_the_server_once_when_it_has_none(page, ui_server, customer):
+    _seed_local(page, ui_server, {"celerp_cols_customers": {"phone": False}})
+    with page.expect_response(lambda r: "/list-columns/customers" in r.url):
+        _open(page, f"{ui_server}/contacts/customers", "phone")
+    expect(page.locator("#data-table thead th[data-key='phone']")).to_be_hidden()
+    saved = customer.get("/companies/me/column-layouts/customers").json()["layout"]
+    assert saved["visible"]["phone"] is False and saved["updated_at"]
+
+    # Another browser with nothing cached shows the migrated layout, and sends no copy of its own.
+    b = _device(page, ui_server)
+    sent = []
+    b.on("request", lambda r: sent.append(r.url) if "/list-columns/" in r.url else None)
+    _open(b, f"{ui_server}/contacts/customers", "phone")
+    expect(b.locator("#data-table thead th[data-key='phone']")).to_be_hidden()
+    assert sent == []
+    b.context.close()
+
+
+def test_a_change_is_cached_only_after_the_server_takes_it(page, ui_server, customer):
+    _open(page, f"{ui_server}/contacts/customers", "phone")
+    page.route(_LAYOUT_SAVE, lambda route: route.abort())
+    page.locator("#col-mgr-btn").click()
+    page.locator("#col-mgr-menu input[value='phone']").click()
+    page.wait_for_timeout(300)
+    # The server refused it: the browser keeps no copy the server does not have.
+    assert page.evaluate("localStorage.getItem('celerp_cols_customers')") is None
+    assert customer.get("/companies/me/column-layouts/customers").json()["layout"] is None
+
+    page.unroute(_LAYOUT_SAVE)
+    with page.expect_response(lambda r: "/list-columns/" in r.url and r.request.method == "POST"):
+        page.locator("#col-mgr-menu input[value='email']").click()
+    saved = customer.get("/companies/me/column-layouts/customers").json()["layout"]
+    page.wait_for_function("localStorage.getItem('celerp_col_stamp_customers') !== null")
+    assert page.evaluate("localStorage.getItem('celerp_col_stamp_customers')") == saved["updated_at"]
+    assert saved["visible"]["email"] is False
+
+
+def test_two_devices_end_on_the_same_layout(page, ui_server, customer):
+    url = f"{ui_server}/contacts/customers"
+    _open(page, url, "phone")
+    _toggle(page, "phone")  # A hides Phone
+
+    b = _device(page, ui_server)
+    _open(b, url, "phone")
+    expect(b.locator("#data-table thead th[data-key='phone']")).to_be_hidden()
+    _toggle(b, "email")  # B, later, hides Email too
+
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("#data-table thead th[data-key='email']", state="attached")
+    for dev in (page, b):
+        expect(dev.locator("#data-table thead th[data-key='phone']")).to_be_hidden()
+        expect(dev.locator("#data-table thead th[data-key='email']")).to_be_hidden()
+        expect(dev.locator("#data-table thead th[data-key='name']")).to_be_visible()
+    b.context.close()

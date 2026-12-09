@@ -7,7 +7,8 @@ column the user's role may not see."""
 from __future__ import annotations
 
 import pytest
-from test_helpers import invite_user, register_admin
+
+from test_helpers import invite_user, register_admin, ui_signed_in
 
 pytestmark = pytest.mark.asyncio
 
@@ -70,3 +71,20 @@ async def test_layouts_are_personal_and_stay_out_of_a_company_backup():
     from celerp.services.company_backup import DROPPED_SETTINGS
     assert "column_layouts" in DROPPED_SETTINGS
 
+
+async def test_a_saved_layout_never_shows_a_column_the_role_may_not_see(client, session):
+    h = await _admin(client)
+    r = await client.post("/items", headers=h, json={"sku": "GATE-1", "name": "Gate", "quantity": 1,
+                                                    "sell_by": "piece", "cost_price": 5.0})
+    assert r.status_code == 200, r.text
+    tok = await invite_user(client, session, h, "gate@example.com", "operator")
+    async with ui_signed_in(tok) as ui:
+        # The member's saved layout asks for the cost columns; the role may not see costs.
+        put = await ui.api.put("/companies/me/column-layouts/inventory", json={
+            "visible": {"cost_price": True, "cost_price_total": True}, "order": ["cost_price", "name"]})
+        assert put.status_code == 200, put.text
+        page = await ui.get("/inventory?q=GATE-1")
+        assert page.status_code == 200, page.text[:300]
+        html = page.text
+    assert 'data-key="cost_price"' not in html and 'data-key="cost_price_total"' not in html
+    assert "GATE-1" in html

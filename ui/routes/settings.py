@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import zoneinfo as _zi
 from typing import Any
@@ -761,6 +762,28 @@ def _company_reset_card(company_name: str) -> FT:
 
 
 def setup_routes(app):
+
+    @app.post("/list-columns/{view}")
+    async def list_columns_save(request: Request, view: str):
+        """Save the signed-in user's column layout for one list (GEN-073), for CelerpColumns
+        (celerp-page.js). Answers the copy the server keeps, which the browser then caches; a
+        refusal answers its status, so the browser caches nothing the server does not hold."""
+        from starlette.responses import JSONResponse
+        token = _token(request)
+        if not token:
+            return JSONResponse({"error": "signed_out"}, status_code=401)
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "invalid"}, status_code=422)
+        # The view names an API path segment: only a plain list name goes through.
+        if not isinstance(body, dict) or not re.fullmatch(r"[a-z0-9_]{1,40}", view):
+            return JSONResponse({"error": "invalid"}, status_code=422)
+        try:
+            layout = await api.put_column_layout(token, view, body)
+        except APIError as e:
+            return JSONResponse({"error": "not_saved"}, status_code=e.status if 400 <= e.status < 600 else 502)
+        return JSONResponse({"layout": layout})
 
     @app.get("/settings")
     async def settings_redirect(request: Request):
