@@ -512,11 +512,18 @@ def _enrich_doc_files(doc: dict) -> list[dict]:
     return [{**f, "linked_ref": ref, "linked_url": url} for f in doc.get("files", [])]
 
 
-def _doc_files_section(entity_type: str, entity_id: str, files: list[dict], **kwargs):
+def _doc_files_section(entity_type: str, entity_id: str, files: list[dict], *, doc: dict | None = None, **kwargs):
+    """The document's Files section; an empty one says which kind of document it is
+    ("No files attached to this invoice.")."""
+    kind = ((doc or {}).get("list_type") if (doc or {}).get("doc_type") == "list" else (doc or {}).get("doc_type"))
+    if kind:
+        # A noun in running text: lower case, except in German, which capitalises its nouns.
+        noun = doc_type_label(kind)
+        kwargs.setdefault("empty_text", t("doc.no_files_attached", type=noun if current_lang() == "de" else noun.lower()))
     return _shared_doc_files_section(entity_type, entity_id, files, **kwargs)
 from ui.components.notes import _safe_id
 from ui.config import get_token as _token, get_role as _get_role
-from ui.i18n import category_label, doc_type_label, get_lang, refusal_text, sentence, t
+from ui.i18n import category_label, current_lang, doc_type_label, get_lang, refusal_text, sentence, t
 from ui.routes.reports import _company_today, _date_presets, _get_company, _parse_dates, _resolve_preset
 
 logger = logging.getLogger(__name__)
@@ -4856,7 +4863,7 @@ def setup_routes(app):
             doc = await (api.get_list(token, entity_id) if resource == "lists" else api.get_doc(token, entity_id))
         except APIError as e:
             return files_error(error_message(e), e.status)
-        return _doc_files_section("list" if resource == "lists" else "doc", entity_id, _enrich_doc_files(doc))
+        return _doc_files_section("list" if resource == "lists" else "doc", entity_id, _enrich_doc_files(doc), doc=doc)
 
     async def doc_delete_file(request: Request, entity_id: str, file_id: str):
         resource = "lists" if request.url.path.startswith("/lists/") else "docs"
@@ -4869,7 +4876,7 @@ def setup_routes(app):
             doc = await (api.get_list(token, entity_id) if resource == "lists" else api.get_doc(token, entity_id))
         except APIError as e:
             return files_error(error_message(e), e.status)
-        return _doc_files_section("list" if resource == "lists" else "doc", entity_id, _enrich_doc_files(doc))
+        return _doc_files_section("list" if resource == "lists" else "doc", entity_id, _enrich_doc_files(doc), doc=doc)
 
     async def doc_tag_file(request: Request, entity_id: str, file_id: str):
         resource = "lists" if request.url.path.startswith("/lists/") else "docs"
@@ -4884,7 +4891,7 @@ def setup_routes(app):
             doc = await (api.get_list(token, entity_id) if resource == "lists" else api.get_doc(token, entity_id))
         except APIError as e:
             return files_error(error_message(e), e.status)
-        return _doc_files_section("list" if resource == "lists" else "doc", entity_id, _enrich_doc_files(doc))
+        return _doc_files_section("list" if resource == "lists" else "doc", entity_id, _enrich_doc_files(doc), doc=doc)
 
     async def doc_patch_file_description(request: Request, entity_id: str, file_id: str):
         resource = "lists" if request.url.path.startswith("/lists/") else "docs"
@@ -4899,7 +4906,7 @@ def setup_routes(app):
             doc = await (api.get_list(token, entity_id) if resource == "lists" else api.get_doc(token, entity_id))
         except APIError as e:
             return files_error(error_message(e), e.status)
-        return _doc_files_section("list" if resource == "lists" else "doc", entity_id, _enrich_doc_files(doc))
+        return _doc_files_section("list" if resource == "lists" else "doc", entity_id, _enrich_doc_files(doc), doc=doc)
 
     async def doc_gl_impact(request: Request, entity_id: str):
         from starlette.responses import Response as _R
@@ -5015,7 +5022,7 @@ def setup_routes(app):
             doc = await (api.get_list(token, entity_id) if resource == "lists" else api.get_doc(token, entity_id))
         except APIError as e:
             return files_error(error_message(e), e.status)
-        return _doc_files_section("list" if resource == "lists" else "doc", entity_id, _enrich_doc_files(doc),
+        return _doc_files_section("list" if resource == "lists" else "doc", entity_id, _enrich_doc_files(doc), doc=doc,
             page=_page_number(request),
             sort_dir=qp.get("sort_dir", "desc"),
             tag_filter=qp.get("tag_filter", ""),
@@ -12101,9 +12108,8 @@ async function celerpCsvImport(input, entityId) {
                     ),
                     cls="doc-section doc-section--lines",
                 ),
-                # Totals + optional quotation valid-until
+                # Totals (a quotation's valid-until is in the summary strip, where it is edited)
                 Div(
-                    Div(Div(t("doc.valid_until"), cls="form-label"), _cell("valid_until", doc.get("valid_until")), cls="form-group") if doc_type == "quotation" else "",
                     total_panel,
                     cls="doc-section doc-section--totals",
                 ),
@@ -12149,14 +12155,10 @@ async function celerpCsvImport(input, entityId) {
                 )),
             )),
             ("internal", t("doc.tab_internal"), None, (
-                # Internal information
-                Details(
-                    Summary(
-                        H2(t("page.additional_internal_information"), cls="internal-section-title"),
-                        P(t("doc.not_visible_to_vendor") if _is_vendor_doc else t("doc.not_visible_to_customer"),
-                          cls="internal-section-sub"),
-                    ),
-                    Div(
+                # Internal information: shown in its tab or card, under what it is not shown to
+                P(t("doc.not_visible_to_vendor") if _is_vendor_doc else t("doc.not_visible_to_customer"),
+                  cls="section-hint"),
+                Div(
                         Div(
                             Div(Span(icon("notebook-pen"), cls="section-icon"), H3(t("page.internal_notes"), cls="section-title"), cls="section-header"),
                             _shared_notes_tab(
@@ -12176,13 +12178,12 @@ async function celerpCsvImport(input, entityId) {
                         (Div(
                             Div(Span(icon("handshake"), cls="section-icon"), H3(t("page.sales_commissions"), cls="section-title"), cls="section-header"),
                             P(t("doc.commission_agent_and_fee_for_this_document_agent_m"), cls="section-hint"),
-                            Div(Div(t("doc.commission_agent"), cls="form-label"), _cell("commission_contact_id", _resolve_contact_display(doc, "commission_contact_id")), cls="form-group"),
-                            Div(Div(t("doc.commission"), cls="form-label"), _cell("commission_rate_pct", doc.get("commission_rate_pct")), cls="form-group"),
+                            Div(Div(Div(t("doc.commission_agent"), cls="form-label"), _cell("commission_contact_id", _resolve_contact_display(doc, "commission_contact_id")), cls="form-group"),
+                                Div(Div(t("doc.commission"), cls="form-label"), _cell("commission_rate_pct", doc.get("commission_rate_pct")), cls="form-group"),
+                                cls="detail-grid", style=_not_set_var),
                             cls="doc-section doc-section--half",
                         ) if not _is_vendor_doc else ""),
                         cls="doc-row",
-                    ),
-                    cls="doc-internal",
                 ),
             )),
             ("related", t("documents.related_records"), None, (
@@ -12194,13 +12195,7 @@ async function celerpCsvImport(input, entityId) {
             )),
             ("files", t("label.files"), len(_doc_files), (
                 # --- Attachments section ---
-                Details(
-                    Summary(
-                        H2(t("label.files"), cls="internal-section-title"),
-                    ),
-                    _doc_files_section("list" if is_list else "doc", entity_id, _doc_files),
-                    cls="doc-internal",
-                ),
+                _doc_files_section("list" if is_list else "doc", entity_id, _doc_files, doc=doc),
             )),
             ("gl", t("doc.tab_gl_impact"), None, (
                 # --- GL Impact section (accounting permission only) ---

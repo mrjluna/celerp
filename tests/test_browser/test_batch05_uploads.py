@@ -19,8 +19,7 @@ def test_pdf_upload_reaches_document_attachment_list(page, ui_server, api, poste
         assert response.status_code == 200, response.text
     page.goto(f'{ui_server}/{resource}/{doc_id}')
     open_tab(page, 'files')
-    section = page.locator('.doc-internal').filter(has=page.locator('[id^="files-section-"]'))
-    section.locator('summary').click()
+    section = page.locator('#dv-pane-files')
     page.locator('[id^="file-drop-input-"]').set_input_files({'name': filename, 'mimeType': 'application/pdf', 'buffer': PDF})
     expect(page.locator('a.file-link', has_text=filename)).to_be_visible()
     expect(page.locator('.files-notice')).to_be_empty()
@@ -37,8 +36,7 @@ def test_file_picker_and_camera_input_accept_jpeg(page, ui_server, api, camera):
     eid=api.post('/docs',json={'doc_type':'invoice'}).json()['id']
     page.goto(f'{ui_server}/docs/{eid}')
     open_tab(page, 'files')
-    section=page.locator('.doc-internal').filter(has=page.locator('[id^="files-section-"]'))
-    section.locator('summary').click()
+    section=page.locator('#dv-pane-files')
     expect(section.locator('[id^="file-drop-input-"]')).to_have_count(1)
     camera_input=section.locator('[id^="file-camera-input-"]')
     expect(camera_input).to_have_attribute('capture','environment')
