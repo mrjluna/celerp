@@ -132,7 +132,7 @@ EXCLUDED_TABLES = {
 
 # Settings that describe this installation or its people, not the business.
 DROPPED_SETTINGS = frozenset({
-    "ai_memory", "reorder_alert_email", "column_prefs",
+    "ai_memory", "reorder_alert_email", "column_prefs", "column_layouts",
     "pay_tip_shown", "reorder_last_scan_at", "restored_backup", "lineage_id", "firm_locks",
     "subscription_summary_ack",
 }) | SET_BY_KEYS

@@ -72,6 +72,8 @@ OWNERS: dict[str, str] = {
     "gift_categories": "PUT /companies/me/categories/{category_key}/gift",
     "donor_statement_wording": "PUT /donors/statements/wording",
     "column_prefs": "PATCH /companies/me/column-prefs",
+    # Each user's own list layouts (columns shown, order, widths), keyed by user id.
+    "column_layouts": "PUT /companies/me/column-layouts/{view}",
     "taxes": "PATCH /companies/me/taxes",
     "purchasing_taxes": "PATCH /companies/me/purchasing-taxes",
     "payment_terms": "PATCH /companies/me/payment-terms",

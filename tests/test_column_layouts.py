@@ -1,0 +1,72 @@
+# Copyright (c) 2026 Noah Severs
+# SPDX-License-Identifier: LicenseRef-Proprietary
+"""GEN-073: a list's column layout (which columns show, their order and widths) is kept on the
+server for each user. The server copy carries an ``updated_at`` stamp; a copy a browser migrates
+(``if_absent``) never replaces one the server already holds; and a saved layout can never show a
+column the user's role may not see."""
+from __future__ import annotations
+
+import pytest
+from test_helpers import invite_user, register_admin
+
+pytestmark = pytest.mark.asyncio
+
+
+async def _admin(client):
+    return {"Authorization": f"Bearer {await register_admin(client)}"}
+
+
+async def test_a_saved_layout_reads_back_with_a_stamp_that_moves_forward(client):
+    h = await _admin(client)
+    r = await client.get("/companies/me/column-layouts/inventory", headers=h)
+    assert r.status_code == 200 and r.json() == {"layout": None}
+
+    first = await client.put("/companies/me/column-layouts/inventory", headers=h, json={
+        "visible": {"barcode": False}, "order": ["name", "sku"], "widths": {"name": "180px"}})
+    assert first.status_code == 200, first.text
+    saved = first.json()["layout"]
+    assert saved["visible"] == {"barcode": False} and saved["order"] == ["name", "sku"]
+    assert saved["widths"] == {"name": "180px"} and saved["updated_at"]
+
+    second = (await client.put("/companies/me/column-layouts/inventory", headers=h, json={
+        "visible": {"barcode": True}})).json()["layout"]
+    assert second["updated_at"] > saved["updated_at"]
+    assert (await client.get("/companies/me/column-layouts/inventory", headers=h)).json()["layout"] == second
+
+
+async def test_a_migrated_copy_never_replaces_the_server_copy(client):
+    h = await _admin(client)
+    kept = (await client.put("/companies/me/column-layouts/customers", headers=h,
+                             json={"visible": {"phone": False}})).json()["layout"]
+    r = await client.put("/companies/me/column-layouts/customers", headers=h,
+                         json={"visible": {"phone": True}, "if_absent": True})
+    assert r.status_code == 200 and r.json()["layout"] == kept
+
+    fresh = (await client.put("/companies/me/column-layouts/vendors", headers=h,
+                              json={"visible": {"email": False}, "if_absent": True})).json()["layout"]
+    assert fresh["visible"] == {"email": False} and fresh["updated_at"]
+
+
+async def test_each_user_keeps_a_layout_of_their_own(client, session):
+    h = await _admin(client)
+    other = {"Authorization": f"Bearer {await invite_user(client, session, h, 'cols@example.com', 'operator')}"}
+    await client.put("/companies/me/column-layouts/inventory", headers=h, json={"visible": {"sku": True}})
+    await client.put("/companies/me/column-layouts/inventory", headers=other, json={"visible": {"sku": False}})
+    mine = (await client.get("/companies/me/column-layouts/inventory", headers=h)).json()["layout"]
+    theirs = (await client.get("/companies/me/column-layouts/inventory", headers=other)).json()["layout"]
+    assert mine["visible"] == {"sku": True} and theirs["visible"] == {"sku": False}
+
+
+async def test_a_layout_refuses_what_is_not_a_layout(client):
+    h = await _admin(client)
+    bad_width = await client.put("/companies/me/column-layouts/inventory", headers=h,
+                                 json={"widths": {"name": "1px;color:red"}})
+    assert bad_width.status_code == 422
+    bad_view = await client.put("/companies/me/column-layouts/Inv%20entory", headers=h, json={})
+    assert bad_view.status_code in (404, 422)
+
+
+async def test_layouts_are_personal_and_stay_out_of_a_company_backup():
+    from celerp.services.company_backup import DROPPED_SETTINGS
+    assert "column_layouts" in DROPPED_SETTINGS
+

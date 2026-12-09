@@ -1787,5 +1787,11 @@
   },
   "POST /accounting/reconciliation/bank/{bank_id}/withdraw-question": {
     "path:bank_id": "Identifier of the bank or card account."
+  },
+  "GET /companies/me/column-layouts/{view}": {
+    "path:view": "List the layout belongs to, for example inventory or customers."
+  },
+  "PUT /companies/me/column-layouts/{view}": {
+    "path:view": "List the layout belongs to, for example inventory or customers."
   }
 }

@@ -8,11 +8,12 @@ import copy
 import logging
 import re
 import uuid
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi import Path as PathParam
 from fastapi.responses import PlainTextResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import or_, select
@@ -220,6 +221,24 @@ class CategorySchemaPatch(BaseModel):
 class ColumnPrefsPatch(BaseModel):
     # key = category name or "__all__"; value = list of visible column keys
     prefs: dict[str, list[str]]
+
+
+# A list's column layout, kept for each user (GEN-073): which columns show, their order and
+# their widths. Column keys are the list's own field keys; a key the role may not see never
+# renders, whatever a layout says, because the list draws only the columns its schema offers.
+COLUMN_LAYOUTS = "column_layouts"
+_COLUMN_KEY = r"^[A-Za-z0-9_.:-]{1,80}$"
+_COLUMN_WIDTH = r"^\d{2,4}px$"
+
+
+class ColumnLayoutPut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    visible: dict[Annotated[str, Field(pattern=_COLUMN_KEY)], bool] = Field(default_factory=dict, max_length=300)
+    order: list[Annotated[str, Field(pattern=_COLUMN_KEY)]] = Field(default_factory=list, max_length=300)
+    widths: dict[Annotated[str, Field(pattern=_COLUMN_KEY)], Annotated[str, Field(pattern=_COLUMN_WIDTH)]] = Field(
+        default_factory=dict, max_length=300)
+    # A browser moving its own older copy to the server: kept only when the server has none.
+    if_absent: bool = False
 
 
 class TaxRate(BaseModel):
@@ -1696,6 +1715,61 @@ async def patch_column_prefs(
     company.settings = settings
     await session.commit()
     return {"ok": True}
+
+
+def _layout_stamp(previous: str | None) -> str:
+    """Now, as a sortable UTC stamp, always after ``previous`` so a newer layout reads newer."""
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    if previous and stamp <= previous:
+        prev = datetime.strptime(previous, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+        stamp = (prev + timedelta(microseconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return stamp
+
+
+@router.get("/me/column-layouts/{view}", openapi_extra=agent_excluded("internal"),
+            summary="Read the signed-in user's own column layout for one list.")
+async def get_column_layout(
+    view: Annotated[str, PathParam(pattern=r"^[a-z0-9_]{1,40}$")],
+    company_id=Depends(get_current_company_id),
+    user=Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """The user's layout for ``view`` with its ``updated_at`` stamp, or ``{"layout": null}``."""
+    company = await session.get(Company, company_id)
+    if company is None:
+        raise HTTPException(status_code=404, detail=t("error.company_unavailable"))
+    mine = ((company.settings or {}).get(COLUMN_LAYOUTS) or {}).get(str(user.id)) or {}
+    return {"layout": mine.get(view)}
+
+
+@router.put("/me/column-layouts/{view}", openapi_extra=agent_excluded("internal"),
+            summary="Save the signed-in user's own column layout for one list.")
+async def put_column_layout(
+    view: Annotated[str, PathParam(pattern=r"^[a-z0-9_]{1,40}$")],
+    payload: ColumnLayoutPut,
+    company_id=Depends(get_current_company_id),
+    user=Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Replace the user's layout for ``view`` and stamp it. With ``if_absent`` (a browser moving
+    its cached copy to the server) the server copy, when there is one, is kept and returned."""
+    company = await locked_company(session, company_id)
+    if company is None:
+        raise HTTPException(status_code=404, detail=t("error.company_unavailable"))
+    settings = dict(company.settings or {})
+    layouts = dict(settings.get(COLUMN_LAYOUTS) or {})
+    mine = dict(layouts.get(str(user.id)) or {})
+    current = mine.get(view)
+    if payload.if_absent and current:
+        return {"layout": current}
+    layout = {"visible": payload.visible, "order": payload.order, "widths": payload.widths,
+              "updated_at": _layout_stamp((current or {}).get("updated_at"))}
+    mine[view] = layout
+    layouts[str(user.id)] = mine
+    settings[COLUMN_LAYOUTS] = layouts
+    company.settings = settings
+    await session.commit()
+    return {"layout": layout}
 
 
 # ---------------------------------------------------------------------------
