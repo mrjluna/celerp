@@ -104,3 +104,56 @@ def test_document_list_rows_scroll_too(page, ui_server, api):
     page.wait_for_timeout(150)
     th = page.locator("#doc-table thead th").nth(1).bounding_box()
     assert abs(th["y"] - top) <= 2, (th, top)
+
+
+@pytest.fixture(scope="module")
+def many_contacts(api):
+    tag = uuid.uuid4().hex[:5]
+    for i in range(30):
+        r = api.post("/crm/contacts", json={"name": f"FillContact {tag} {i:02d}", "contact_type": "customer"})
+        assert r.status_code in (200, 201), r.text
+    return tag
+
+
+def test_contacts_list_fills_the_window_and_only_rows_scroll(page, ui_server, many_contacts):
+    _open(page, ui_server, f"/contacts/customers?per_page=50&q=FillContact+{many_contacts}")
+    wrap = page.locator("#contacts-content .table-scroll-wrap")
+    expect(wrap).to_have_class(re.compile(r"\brows-scroll\b"), timeout=5000)
+    assert page.evaluate("document.documentElement.scrollHeight <= innerHeight + 1")
+    footer = page.locator("#contacts-content .list-footer").bounding_box()
+    assert footer and footer["y"] + footer["height"] <= 900
+    top = wrap.bounding_box()["y"]
+    wrap.evaluate("w => { w.scrollTop = 400; }")
+    page.wait_for_timeout(150)
+    th = page.locator("#data-table thead th[data-key]").first.bounding_box()
+    assert abs(th["y"] - top) <= 2, (th, top)
+    assert not page.evaluate("document.querySelector('#data-table').classList.contains('hdr-pinned')")
+
+
+def test_contacts_footer_counts_matches_then_the_selection(page, ui_server, many_contacts):
+    _open(page, ui_server, f"/contacts/customers?q=FillContact+{many_contacts}")
+    totals = page.locator("#contacts-content .list-footer-totals")
+    selected = page.locator("#contacts-content .list-footer-selected")
+    expect(totals).to_contain_text("Customers: 30")
+    expect(selected).to_be_hidden()
+    # Rows per page, the range and the pager sit in the footer too.
+    footer = page.locator("#contacts-content .list-footer")
+    expect(footer.locator("select")).to_be_visible()
+    expect(footer).to_contain_text("1-30 of 30")
+    boxes = page.locator("#data-table tbody .row-select")
+    boxes.nth(0).check()
+    boxes.nth(1).check()
+    expect(selected).to_have_text("2 selected")
+    expect(totals).to_be_hidden()
+    boxes.nth(0).uncheck()
+    boxes.nth(1).uncheck()
+    expect(selected).to_be_hidden()
+    expect(totals).to_be_visible()
+
+
+@pytest.mark.parametrize("width, height", [(390, 900), (1440, 700)])
+def test_contacts_small_window_keeps_the_page_scroll(page, ui_server, many_contacts, width, height):
+    _open(page, ui_server, f"/contacts/customers?per_page=50&q=FillContact+{many_contacts}", width, height)
+    expect(page.locator("#contacts-content .table-scroll-wrap")).not_to_have_class(re.compile(r"\brows-scroll\b"))
+    assert page.evaluate("document.documentElement.scrollHeight > innerHeight")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

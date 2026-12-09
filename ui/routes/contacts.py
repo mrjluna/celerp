@@ -16,6 +16,7 @@ from starlette.responses import RedirectResponse
 
 import ui.api_client as api
 from ui.components.icons import icon, import_icon
+from ui.components.list_page import list_selection_line
 from ui.components.module_off import can_open
 from ui.components.report_kit import date_params
 from ui.api_client import APIError
@@ -728,12 +729,19 @@ def _contacts_content(
     own_note = P(t("contacts.own_record_note", name=own.get("name") or EMPTY), " ",
                  A(t("settings.company_details"), href=f"/contacts/{own.get('id') or own.get('entity_id')}"), ".",
                  cls="form-hint") if own else ""
+    # The list fills a tall window and only its rows scroll (celerp-page.js, GEN-069); its footer's
+    # first row counts every match, or says "N selected" while rows are ticked, and the second
+    # holds the rows per page, the range and the pager.
     return Div(
         own_note,
         table_content,
-        pagination(page, total, per_page, base_url,
-                   f"type={contact_type}&q={_quote_plus(q)}&sort={sort}&dir={sort_dir}".strip("&")),
-        id="contacts-content",
+        Div(Div(Span(t("documents.doc_type_count", type=display_enum(contact_type, "contact_type"), count=total),
+                     cls="doc-summary-item"), cls="doc-summary list-footer-totals"),
+            list_selection_line([]),
+            pagination(page, total, per_page, base_url,
+                       f"type={contact_type}&q={_quote_plus(q)}&sort={sort}&dir={sort_dir}".strip("&")),
+            cls="list-footer"),
+        id="contacts-content", data_list_fill="1",
     )
 
 
