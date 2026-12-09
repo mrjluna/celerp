@@ -739,7 +739,8 @@ async def test_u38_a_sale_credit_note_names_and_links_the_invoice_it_credits(own
     href = await _review_and_confirm(owner_ui, "sale-credit", {"asset_id": car, "kind": "adjust", "amount": "1000",
                                                               "date": "2026-10-20"})
     page = (await owner_ui.get(href)).text
-    bar = page[page.index('class="doc-meta-bar"'):page.index('class="doc-row"')]
+    # The summary strip names the credited invoice and links it (the meta bar no longer repeats it).
+    bar = page[page.index('class="doc-summary-strip"'):page.index('class="doc-row"')]
     assert doc_type_label("invoice") in bar
     assert re.search(rf'<a href="/docs/{re.escape(invoice_id)}"[^>]*>\s*{re.escape(number)}\s*</a>', bar), bar
 

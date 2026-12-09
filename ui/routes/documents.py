@@ -8010,7 +8010,8 @@ def _doc_summary_strip(doc: dict, currency: str, cell, outstanding, original: di
     elif doc_type in ("credit_note", "debit_note"):
         orig = (A(original.get("ref_id") or original.get("doc_number") or doc.get("original_doc_id"),
                   href=safe_url(doc_href(doc["original_doc_id"])), cls="table-link") if original else None)
-        facts = [fact(t("doc.original_document"), orig), fact(t("doc.issue_date"), issue),
+        facts = [fact(t("doc.original_label", doc_type=doc_type_label((original or {}).get("doc_type", ""))) if original
+                      else t("doc.original_document"), orig), fact(t("doc.issue_date"), issue),
                  fact(t("th.total"), total), fact(t("doc.unapplied"), money(outstanding), key=True)]
     elif doc_type == "purchase_order":
         facts = [fact(t("label.reference"), ref), fact(t("doc.order_date"), issue),
@@ -11978,6 +11979,8 @@ async function celerpCsvImport(input, entityId) {
         _primary_fallback = A(t(_note["apply_title"]) if _note else t("btn.record_payment"),
                               href="#doc-payments", cls="btn btn--primary")
 
+    _strip = _doc_summary_strip(doc, currency, _cell, outstanding_value, original,
+                                doc.get("price_list") or (DEFAULT_PRICE_LIST_NAME if is_list and list_type == "quotation" else None))
     return Div(
         list_type_selector,
         Div(
@@ -11988,8 +11991,7 @@ async function celerpCsvImport(input, entityId) {
             cls="doc-actions",
         ) if (action_btns_left or action_btns_right or action_btns_print or extra_left_actions
               or extra_right_actions or _primary_fallback) else "",
-        _doc_summary_strip(doc, currency, _cell, outstanding_value, original,
-                           doc.get("price_list") or (DEFAULT_PRICE_LIST_NAME if is_list and list_type == "quotation" else None)),
+        _strip,
         _void_callout(void_event, tz) if status == "void" and not is_list else "",
         # Online-payment discovery: one muted line under the action row on an
         # unpaid, sendable invoice when payments are not connected. Dismissable
@@ -12006,7 +12008,9 @@ async function celerpCsvImport(input, entityId) {
         ) if (share_enabled and not payments_on and not suppress_doc_actions
               and doc_type in ("invoice", "proforma") and not is_draft and _pay_due > 0) else "",
         # Metadata bar: Doc ID | Reference | Original (credit and debit notes) | Issue date | Due date
-        # For subscription templates: show Frequency + Next Issue Date instead of Issue/Due date
+        # For subscription templates: show Frequency + Next Issue Date instead of Issue/Due date.
+        # Where the summary strip above carries a fact (reference, original, dates) the bar leaves it
+        # out, so no fact shows twice; the document number stays, its only place to be edited.
         Div(
             Div(Div(t("doc.doc"), cls="meta-label"),
                 # Draft numbers are provisional — a new contiguous number is
@@ -12020,16 +12024,17 @@ async function celerpCsvImport(input, entityId) {
             # Sales documents carry the customer's reference; purchasing ones the vendor's own.
             Div(Div(t("label.reference") + ":" if doc_type in ("purchase_order", "bill", "consignment_in", "debit_note")
                     else t("doc.reference"), cls="meta-label"),
-                _cell("reference", doc.get("reference")), cls="meta-cell"),
+                _cell("reference", doc.get("reference")), cls="meta-cell") if not _strip else "",
             (fund_document_meta(_fv) if _fv and doc.get("origin") else ""),
             (Div(Div(t("doc.original_label", doc_type=doc_type_label(original.get("doc_type", ""))), cls="meta-label"),
                  A(original.get("ref_id") or original.get("doc_number") or doc["original_doc_id"],
                    href=safe_url(doc_href(doc["original_doc_id"]))),
-                 cls="meta-cell") if original else ""),
+                 cls="meta-cell") if original and not _strip else ""),
             *(subscription_meta_cells(doc) if _is_sub_template else (
-                Div(Div(t("doc.issue_date"), cls="meta-label"), _cell("issue_date", issue_date_value), cls="meta-cell"),
-                Div(Div(t("doc.due_date"), cls="meta-label"), _cell("due_date", due_date_value), cls="meta-cell")
-                if not is_list else "")),
+                () if _strip else (
+                    Div(Div(t("doc.issue_date"), cls="meta-label"), _cell("issue_date", issue_date_value), cls="meta-cell"),
+                    Div(Div(t("doc.due_date"), cls="meta-label"), _cell("due_date", due_date_value), cls="meta-cell")
+                    if not is_list else ""))),
             cls="doc-meta-bar",
         ),
         # From (closed: it rarely changes), then the party with its shipping (open). Each says
