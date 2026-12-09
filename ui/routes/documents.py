@@ -512,14 +512,17 @@ def _enrich_doc_files(doc: dict) -> list[dict]:
     return [{**f, "linked_ref": ref, "linked_url": url} for f in doc.get("files", [])]
 
 
+def _noun(label: str) -> str:
+    """A type's name inside a sentence: lower case, except in German, which capitalises its nouns."""
+    return label if current_lang() == "de" else label.lower()
+
+
 def _doc_files_section(entity_type: str, entity_id: str, files: list[dict], *, doc: dict | None = None, **kwargs):
     """The document's Files section; an empty one says which kind of document it is
     ("No files attached to this invoice.")."""
     kind = ((doc or {}).get("list_type") if (doc or {}).get("doc_type") == "list" else (doc or {}).get("doc_type"))
     if kind:
-        # A noun in running text: lower case, except in German, which capitalises its nouns.
-        noun = doc_type_label(kind)
-        kwargs.setdefault("empty_text", t("doc.no_files_attached", type=noun if current_lang() == "de" else noun.lower()))
+        kwargs.setdefault("empty_text", t("doc.no_files_attached", type=_noun(doc_type_label(kind))))
     return _shared_doc_files_section(entity_type, entity_id, files, **kwargs)
 from ui.components.notes import _safe_id
 from ui.config import get_token as _token, get_role as _get_role
@@ -12221,47 +12224,38 @@ def _related_dom_id(entity_id: str) -> str:
     return "doc-related-" + entity_id.replace(":", "-").replace("/", "-")
 
 
-def _related_row(r: dict) -> FT:
-    """One related record: its type and number (a link when the reader may open it), date,
-    status and total. A reference with no record behind it (a proforma or PO number) is text."""
+def _related_row(r: dict, relation: str) -> FT:
+    """One related record: its number (a link when the reader may open it), how it relates to
+    this one ("Source quotation", "Created invoice"), date, status as a chip and amount. A reference
+    with no record behind it (a proforma or PO number) is text. ``relation``: source or created."""
     number = str(r.get("number") or EMPTY)
     linked = r.get("linked") and r.get("id")
+    kind = str(r.get("type") or "")
     status = r.get("status")
-    if status and r.get("entity_type") == "doc":
-        status_text = _doc_status_label(str(r.get("type") or ""), str(status))
-    else:
-        status_text = display_enum(str(status), "doc_status") if status else EMPTY
+    chip = status_chip(kind if r.get("entity_type") == "doc" else None, str(status)) if status else ""
     total = r.get("total")
     return Tr(
-        Td(doc_type_label(str(r.get("type") or "")) if r.get("type") else EMPTY),
         Td(A(number, href=doc_href(r["id"]), cls="table-link") if linked else number),
+        Td(t(f"documents.related_{relation}", type=_noun(doc_type_label(kind))) if kind else EMPTY),
         Td(str(r.get("date") or "")[:10] or EMPTY),
-        Td(status_text),
+        Td(chip or EMPTY),
         Td(fmt_money(total, r.get("currency")) if total not in (None, "") else EMPTY, cls="cell--number"),
     )
 
 
 def _doc_related_section(data: dict, entity_id: str) -> FT:
-    """The Related records card: what this record was created from and what was created from it."""
+    """The Related records card: what this record was created from and what was created from it,
+    in one table, the source records first."""
     heading = Div(Span(icon("link"), cls="section-icon"), H3(t("documents.related_records"), cls="section-title"),
                   cls="section-header")
-    groups = []
-    for key, label_key in (("created_from", "documents.related_created_from"),
-                           ("created_to", "documents.related_created_to")):
-        rows = data.get(key) or []
-        if not rows:
-            continue
-        groups.append(Div(
-            H4(t(label_key), cls="doc-card-subtitle"),
-            Table(
-                Thead(Tr(Th(t("th.type")), Th(t("th.number")), Th(t("th.date")), Th(t("th.status")),
-                         Th(t("th.total"), cls="cell--number"))),
-                Tbody(*[_related_row(r) for r in rows]),
-                cls="data-table doc-card-table"),
-            cls="doc-card-group"))
-    body = groups or [P(t("documents.related_none"), cls="empty-state-msg")]
-    count = sum(len(data.get(k) or []) for k in ("created_from", "created_to"))
-    return Div(heading, *body, id=_related_dom_id(entity_id), cls="doc-section", data_pane_count=count)
+    rows = [_related_row(r, "source") for r in data.get("created_from") or []] \
+        + [_related_row(r, "created") for r in data.get("created_to") or []]
+    body = Table(
+        Thead(Tr(Th(t("th.document")), Th(t("th.type")), Th(t("th.date")), Th(t("th.status")),
+                 Th(t("label.amount"), cls="cell--number"))),
+        Tbody(*rows),
+        cls="data-table doc-card-table") if rows else P(t("documents.related_none"), cls="empty-state-msg")
+    return Div(heading, body, id=_related_dom_id(entity_id), cls="doc-section", data_pane_count=len(rows))
 
 
 def _gl_impact_dom_id(entity_id: str) -> str:

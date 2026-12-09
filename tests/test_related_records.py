@@ -164,7 +164,12 @@ def test_the_card_links_records_and_shows_references_as_text():
     html = to_xml(_doc_related_section(data, "doc:I1"))
     assert 'href="/lists/list:Q1"' in html and 'href="/docs/doc:C1"' in html
     assert ">PF-9<" in html and 'href="/docs/None"' not in html
-    assert "Created from" in html and "Created from this" in html
+    # One table, the source first: how each record relates reads in its Type cell (GEN-010).
+    assert "Source sales quotation" in html and "Source proforma" in html and "Created credit memo" in html
+    assert html.index("Source sales quotation") < html.index("Created credit memo")
+    assert 'class="status-chip' in html and html.count("<table") == 1
+    for head in ("Document", "Type", "Date", "Status", "Amount"):
+        assert f">{head}</th>" in html or f">{head}<" in html
 
 
 def test_the_card_says_when_nothing_is_related():
