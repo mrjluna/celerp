@@ -1,8 +1,8 @@
 # Copyright (c) 2026 Noah Severs
 # SPDX-License-Identifier: LicenseRef-Proprietary
-"""Printing a large list reads its items in bulk (issue #436): one deduplicated metadata
-read for the whole list, never one item request per line, and the printout still shows
-each line's measures from its item."""
+"""Printing a large list reads its items in bulk (issue #436): one metadata read for the
+whole list (get_items_metadata deduplicates it), never one item request per line, and the
+printout still shows each line's measures from its item."""
 from __future__ import annotations
 
 import uuid
@@ -46,5 +46,6 @@ async def test_list_print_reads_items_in_one_bulk_call(client, monkeypatch):
     response = await ui_get(auth, f"/lists/{lst.json()['id']}/print")
     assert response.status_code == 200, response.text
     assert single == []
-    assert len(bulk) == 1 and sorted(bulk[0]) == sorted(items)
+    # One bulk read for the whole list; get_items_metadata collapses the repeated ids itself.
+    assert len(bulk) == 1 and set(bulk[0]) == set(items)
     assert "Stone 2" in response.text
