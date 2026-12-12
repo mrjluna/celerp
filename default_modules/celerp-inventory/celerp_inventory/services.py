@@ -72,6 +72,7 @@ from celerp.services.pricing import (
 )
 from celerp.services.units import (
     SERVICE_SELL_BY,
+    WEIGHT_FIELDS,
     build_unit_map,
     exceeds_precision,
     get_company_units,
@@ -3529,8 +3530,6 @@ async def build_import_records(
             errors.append({"row": i + 1, "field": "weight", "code": "weight_unit_unknown",
                            "message": f"Weight has no unit; add a quantity in {sell_by}"})
             continue
-        if target is None and qty is None and not by_weight:
-            qty = 0.0   # sold by weight, a new item's quantity is its weight (resolve_item_amounts)
         amount_source = qty is not None
         # A price quoted per some unit is the item's unit price only when the item
         # sells by that unit; anything else would need a conversion Celerp does not make.
@@ -4447,7 +4446,7 @@ def resolve_item_amounts(stored: dict, changes: dict, unit_map: dict[str, dict],
         raise HTTPException(status_code=422, detail=catalog_refusal("inventory.err_switch_needs_quantity", unit=unit))
     else:
         qty = stored.get("quantity") if stored else 0
-    after = {**stored, **{k: changes[k] for k in ("weight", "weight_unit") if k in changes}, "sell_by": unit, "quantity": qty}
+    after = {**stored, **{k: changes[k] for k in WEIGHT_FIELDS if k in changes}, "sell_by": unit, "quantity": qty}
     if by_weight:
         if "weight" in changes and qty is None:   # a cleared weight: the item keeps its quantity as its weight
             if switched:

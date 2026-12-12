@@ -160,3 +160,45 @@ async def test_result_panel_entity_label_translates(monkeypatch, tmp_path):
     html = to_xml(await handler(req))
 
     assert "Zzlists" in html
+
+
+@pytest.mark.asyncio
+async def test_a_mapping_with_an_error_shows_the_mapping_again_with_the_rows(monkeypatch, tmp_path):
+    monkeypatch.setattr("ui.components.shell.base_shell", _fake_base_shell)
+    monkeypatch.setattr("ui.config.get_token", lambda request: "tok")
+    monkeypatch.setattr("ui.api_client.get_company", _company)
+    monkeypatch.setattr("celerp.config.settings.data_dir", tmp_path)
+
+    # Two columns mapped to one field: the mapping step comes back with the error, the file's
+    # rows and a fresh staged copy of it, never the review.
+    csv_ref = await stash_import_csv("tok", "ref_id,other\nL-ONE,L-TWO\n")
+    handler = _routes()[("POST", "/lists/import/mapped")]
+    html = to_xml(await handler(_FormReq({"csv_ref": csv_ref, "map__ref_id": "ref_id", "map__other": "ref_id"})))
+
+    assert 'name="map__other"' in html and "L-TWO" in html
+    assert 'name="csv_ref"' in html
+    assert "fixes_json" not in html
+
+
+@pytest.mark.asyncio
+async def test_a_review_of_an_expired_file_offers_the_upload_again(monkeypatch):
+    monkeypatch.setattr("ui.components.shell.base_shell", _fake_base_shell)
+    monkeypatch.setattr("ui.config.get_token", lambda request: "tok")
+
+    handler = _routes()[("POST", "/lists/import/revalidate")]
+    html = to_xml(await handler(_FormReq({})))
+
+    assert "XX_CSV_EXPIRED" in html
+
+
+@pytest.mark.asyncio
+async def test_a_review_applies_the_fixes_made_on_screen(monkeypatch, tmp_path):
+    monkeypatch.setattr("ui.config.get_token", lambda request: "tok")
+    monkeypatch.setattr("ui.api_client.get_company", _company)
+    monkeypatch.setattr("celerp.config.settings.data_dir", tmp_path)
+
+    csv_ref = await stash_import_csv("tok", "ref_id,status\nL-1,draft\n")
+    handler = _routes()[("POST", "/lists/import/revalidate")]
+    html = to_xml(await handler(_FormReq({"csv_ref": csv_ref, "fixes_json": '{"0__ref_id": "L-FIXED"}'})))
+
+    assert "L-FIXED" in html and "L-1<" not in html
