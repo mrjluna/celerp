@@ -109,7 +109,7 @@ from celerp.services.pricing import (
 )
 from ui.components.table import display_unit
 from ui.i18n import category_label, field_label, item_status_label, price_list_label, t
-from celerp.services.units import validate_quantity, build_unit_map, get_company_units, read_company_units, is_weight_unit, is_pieces_unit, LANDED_COST_KINDS
+from celerp.services.units import validate_quantity, build_unit_map, get_company_units, read_company_units, is_weight_unit, is_pieces_unit, item_net_weight, net_weight_refusal, shown_net_weight, settings_units, LANDED_COST_KINDS
 from celerp.services.vertical_presets import category_item_defaults
 from celerp.services.line_measures import check_sell_qty_fits_unit, sell_qty_misfit, splitting_allowed, validate_default_sell_qty
 from celerp.services.money import money_text, money_total, round_basis, round_money, round_rate, to_decimal, to_float, to_stored_float
@@ -204,6 +204,12 @@ def _read_float(state: dict, key: str) -> float | None:
     return to_float(raw) if raw not in (None, "") else None
 
 
+def _parent_net_weight(state: dict, unit_map: dict[str, dict]) -> float | None:
+    """The net weight a split or transform of ``state`` starts from (the split preview
+    too): item_net_weight's, so a lot sold by a weight unit starts from its quantity."""
+    return _read_float({"weight": item_net_weight(state, unit_map)[0]}, "weight")
+
+
 def _parse_uuid(value: str | None) -> uuid.UUID | None:
     """Safely parse a UUID string; returns None on empty or malformed input."""
     if not value:
@@ -291,7 +297,7 @@ def flatten_item(state: dict, entity_id: str, location_id: str | None = None, lo
     # value is 0 for an empty lot (guarded, no divide-by-zero). For a weight/carat lot
     # the per-piece measure is quantity spread over the stones (a 6 ct box of 4 is 1.5
     # ct each); a 1-piece or pieces-missing lot falls back to the full quantity. unit_map
-    # is only supplied by the callers that surface qty_each to the client.
+    # is only supplied by the callers that surface qty_each and the net weight to the client.
     if unit_map is not None and is_pieces_unit(flat.get("sell_by"), unit_map):
         flat["qty_each"] = 1 if qty else 0
     else:
@@ -304,6 +310,11 @@ def flatten_item(state: dict, entity_id: str, location_id: str | None = None, lo
         flat.pop("cost_price", None)
     else:
         flat["cost_price"] = unit
+    # The net weight every reader shows (units.shown_net_weight): sold by a weight unit, it is the
+    # quantity in that unit, whatever an older release left in the stored weight fields, unless
+    # the item keeps a weight in another weight unit.
+    if unit_map is not None and is_weight_unit(flat.get("sell_by"), unit_map):
+        flat["weight"], flat["weight_unit"] = shown_net_weight(flat, unit_map)
     if price_config is not None:
         inject_derived_prices(flat, *price_config)
     return flat
@@ -1189,9 +1200,11 @@ def result_aggregates(
         if qty is not None:
             unit = str(r.get("sell_by") or "")
             quantity_by_unit[unit] = quantity_by_unit.get(unit, Decimal(0)) + to_decimal(qty)
-        weight = to_float(r.get("weight"), tolerant=True)
+        # The net weight each row shows (units.shown_net_weight, as flatten_item reads it).
+        raw_weight, weight_unit = shown_net_weight(r, unit_map)
+        weight = to_float(raw_weight, tolerant=True)
         if weight is not None:
-            unit = str(r.get("weight_unit") or "")
+            unit = str(weight_unit or "")
             weight_by_unit[unit] = weight_by_unit.get(unit, Decimal(0)) + to_decimal(weight)
         pieces = to_float(r.get("pieces"), tolerant=True)
         if pieces is not None:
@@ -2306,6 +2319,18 @@ def _field_name(key: str, price_lists: list[dict] = ()) -> str:
     return key
 
 
+def _check_amount(key: str, value, *, required: bool = False) -> None:
+    """An amount field (quantity, weight, pieces, gross weight) is a finite number of zero or
+    more; refused naming the field otherwise. ``required``: it cannot be cleared either."""
+    if value is None and not required:
+        return
+    number = to_float(value, tolerant=True)
+    if number is None:
+        raise HTTPException(status_code=422, detail=catalog_refusal("inventory.err_price_not_number", field=_field_name(key)))
+    if number < 0:
+        raise HTTPException(status_code=422, detail=catalog_refusal("inventory.err_amount_negative", field=_field_name(key)))
+
+
 def _validate_sku(sku: str | None) -> None:
     """Friendly-422 wrapper over the canonical event-boundary rule (celerp.events.schemas), so an
     interactive route surfaces a clear message instead of the raw write-time rejection."""
@@ -2489,17 +2514,21 @@ async def post_item(payload: ItemCreate, company_id=Depends(get_current_company_
     # weight/pieces/gross_weight are otherwise unvalidated. Creation is not gated by
     # edit_inventory_amounts (a create defines the item, not a hand-edit); value only.
     for _amt in AMOUNT_ITEM_KEYS & set(data):
-        _amt_val = data.get(_amt)
-        if _amt_val is not None and to_float(_amt_val) < 0:
-            raise HTTPException(status_code=422, detail=catalog_refusal("inventory.err_amount_negative", field=_field_name(_amt)))
+        _check_amount(_amt, data.get(_amt))
+    weight_refusal = net_weight_refusal(data, data, unit_map, _field_name)
+    if weight_refusal:
+        raise HTTPException(status_code=422, detail=weight_refusal)
     cost_refusal = negative_cost_error(lot_label(data, entity_id), *(data.get(k) for k in GOODS_COST_KEYS))
     if cost_refusal:
         raise HTTPException(status_code=422, detail=cost_refusal)
     if (sell_qty := validate_default_sell_qty(data.pop("default_sell_qty", None), payload.sell_by, unit_map)) is not None:
         data["default_sell_qty"] = sell_qty
 
+    # A category's default weight unit is for items it does not sell by weight: a weight-sold
+    # item's weight unit is its sell unit (given by the event writer).
     for field in ("purchase_unit", "weight_unit"):
-        if data.get(field) is None and field in category_defaults:
+        if data.get(field) is None and field in category_defaults \
+                and not (field == "weight_unit" and is_weight_unit(data.get("sell_by"), unit_map)):
             data[field] = category_defaults[field]
 
     # Created as a draft: authorable (amounts and costs editable by anyone with
@@ -2737,6 +2766,10 @@ async def patch_item(entity_id: str, payload: ItemPatch, company_id=Depends(get_
         else:
             check_sell_qty_fits_unit(current.get("default_sell_qty"), sell_by, unit_map)
 
+    # Amount fields are numbers of zero or more; a quantity is never cleared.
+    for _amt in sorted(AMOUNT_ITEM_KEYS & changed_keys):
+        _check_amount(_amt, (payload.fields_changed[_amt] or {}).get("new"), required=_amt == "quantity")
+
     # SKU uniqueness is intentionally NOT enforced on patch: `sku` is a product-type
     # that may repeat across physical lots (barcode/entity_id carry lot identity).
 
@@ -2772,12 +2805,6 @@ async def patch_item(entity_id: str, payload: ItemPatch, company_id=Depends(get_
         new_kind = (payload.fields_changed["landed_cost_kind"] or {}).get("new")
         if new_kind is not None and new_kind not in LANDED_COST_KINDS:
             raise HTTPException(status_code=422, detail=_landed_cost_kind_refused())
-
-    # Amount fields are non-negative.
-    for _amt in sorted(AMOUNT_ITEM_KEYS & changed_keys):
-        _amt_new = (payload.fields_changed[_amt] or {}).get("new")
-        if _amt_new is not None and to_float(_amt_new) < 0:
-            raise HTTPException(status_code=422, detail=catalog_refusal("inventory.err_amount_negative", field=_field_name(_amt)))
 
     # The sell unit and quantity this edit leaves the item with, resolved once from the stored
     # item and the fields sent; weight, weight_unit and pieces follow from them.
@@ -3192,7 +3219,6 @@ async def split_preview(
 
     parent_sku = parent.state.get("sku", "")
     parent_sell_by = parent.state.get("sell_by") or "piece"
-    parent_weight = _read_float(parent.state, "weight")
     parent_pieces = _read_pieces(parent.state)
 
     units = await read_company_units(session, company_id)
@@ -3200,14 +3226,10 @@ async def split_preview(
     unit_cfg = unit_map.get(parent_sell_by) or {}
     decimals = unit_cfg.get("decimals", 0)
     sell_by_label = unit_cfg.get("label", parent_sell_by)
+    parent_weight = _parent_net_weight(parent.state, unit_map)
 
-    # For weight-unit items, qty IS the weight — mirror like pieces for piece-unit items.
-    if is_weight_unit(parent_sell_by, unit_map):
-        parent_weight = parent_qty
-
-    # When sell_by is itself a weight unit, weight_unit may be unset on the item.
-    # Default to the sell_by unit so the UI labels weights correctly.
-    parent_weight_unit = parent_sell_by if is_weight_unit(parent_sell_by, unit_map) else (parent.state.get("weight_unit") or "gram")
+    # Sold by a weight unit, the weight unit IS the sell_by (a stored one can be stale).
+    parent_weight_unit = item_net_weight(parent.state, unit_map)[1] or "gram"
     weight_unit_cfg = unit_map.get(parent_weight_unit) or {}
     weight_decimals = weight_unit_cfg.get("decimals", 2)
 
@@ -3310,12 +3332,20 @@ async def split_item(entity_id: str, payload: SplitBody, company_id=Depends(get_
     parent_is_pieces_unit = is_pieces_unit(parent_sell_by, unit_map)
     parent_attrs_wo_pieces = {k: v for k, v in parent_attrs.items() if k != "pieces"}
 
-    parent_weight: float | None = _read_float(parent.state, "weight")
+    parent_weight = _parent_net_weight(parent.state, unit_map)
     parent_is_weight_unit = is_weight_unit(parent_sell_by, unit_map)
-    # Sold by weight, the lot's weight is its quantity in its sell unit, as split_preview shows it.
-    if parent_is_weight_unit:
-        parent_weight = parent_qty
-    parent_weight_unit = parent_sell_by if parent_is_weight_unit else (parent.state.get("weight_unit") or "gram")
+    # Sold by a weight unit, the mother's weight IS her quantity: a measured mother weight
+    # is the mother quantity (a count when it differs from what the split leaves), and a
+    # different mother quantity sent with it is refused naming the weight.
+    mother_qty = payload.mother_qty
+    if parent_is_weight_unit and payload.mother_weight is not None:
+        if mother_qty is not None:
+            weight_refusal = net_weight_refusal({"weight": payload.mother_weight},
+                                                {**parent.state, "quantity": mother_qty}, unit_map, _field_name)
+            if weight_refusal:
+                raise HTTPException(status_code=422, detail=weight_refusal)
+        mother_qty = payload.mother_weight
+    parent_weight_unit = item_net_weight(parent.state, unit_map)[1] or "gram"
     weight_unit_cfg = unit_map.get(parent_weight_unit) or {}
     weight_decimals = weight_unit_cfg.get("decimals", 2)
 
@@ -3328,14 +3358,12 @@ async def split_item(entity_id: str, payload: SplitBody, company_id=Depends(get_
         validate_quantity(child.quantity, decimals)
         if child.weight is not None and child.weight < 0:
             raise HTTPException(status_code=422, detail=t("inventory.err_split_weight_negative"))
-    # Sold by weight, each part's weight is its quantity (resolve_item_amounts refuses a part
-    # weight that disagrees); the remaining lot keeps the rest of both.
-    child_amounts = [
-        resolve_item_amounts({}, {"sell_by": parent_sell_by, "quantity": c.quantity,
-                                  **({"weight": c.weight} if c.weight is not None else {})}, unit_map)
-        if parent_is_weight_unit else {}
-        for c in children
-    ]
+        # A weight-sold child stores its quantity as its weight: a different typed weight
+        # is refused naming it (units.net_weight_refusal), never dropped.
+        weight_refusal = net_weight_refusal({"weight": child.weight}, {**parent.state, "quantity": child.quantity},
+                                            unit_map, _field_name)
+        if weight_refusal:
+            raise HTTPException(status_code=422, detail=weight_refusal)
 
     # Validate total <= parent qty (100% consumption allowed - parent will be archived)
     total_child_qty = sum(c.quantity for c in children)
@@ -3451,7 +3479,6 @@ async def split_item(entity_id: str, payload: SplitBody, company_id=Depends(get_
             child_data.pop("catalog_item_id", None)
         if child.weight is not None:
             child_data["weight"] = child.weight
-        child_data.update(child_amounts[i])
         await emit_event(
             session,
             company_id=company_id,
@@ -3553,12 +3580,12 @@ async def split_item(entity_id: str, payload: SplitBody, company_id=Depends(get_
     # remainder is a gated amount edit (edit_inventory_amounts). The derived pass-through
     # (the bulk preview posts the derived value) and the split itself stay on
     # edit_inventory, so an operator can always split without the amount permission.
-    if payload.mother_qty is not None:
-        if payload.mother_qty < 0:
+    if mother_qty is not None:
+        if mother_qty < 0:
             raise HTTPException(status_code=422, detail=t("inventory.err_remaining_qty_negative"))
-        if round(payload.mother_qty, 10) != derived_parent_qty and not role_has_permission(settings, role, "edit_inventory_amounts"):
+        if round(mother_qty, 10) != derived_parent_qty and not role_has_permission(settings, role, "edit_inventory_amounts"):
             raise missing_permission("edit_inventory_amounts")
-    if payload.mother_weight is not None:
+    if payload.mother_weight is not None and not parent_is_weight_unit:
         if payload.mother_weight < 0:
             raise HTTPException(status_code=422, detail=t("inventory.err_remaining_weight_negative"))
         if (derived_mother_weight is None or round(payload.mother_weight, weight_decimals) != derived_mother_weight) and not role_has_permission(settings, role, "edit_inventory_amounts"):
@@ -3566,11 +3593,7 @@ async def split_item(entity_id: str, payload: SplitBody, company_id=Depends(get_
     # Clamp sub-epsilon residuals from float subtraction to an exact zero (a submitted
     # negative override was rejected above, never silently zeroed).
     derived_parent_qty = max(derived_parent_qty, 0.0)
-    new_parent_qty = payload.mother_qty if payload.mother_qty is not None else derived_parent_qty
-    mother_amounts = resolve_item_amounts(parent.state, {
-        "quantity": new_parent_qty,
-        **({"weight": round(payload.mother_weight, weight_decimals)} if payload.mother_weight is not None else {}),
-    }, unit_map) if parent_is_weight_unit else {}
+    new_parent_qty = mother_qty if mother_qty is not None else derived_parent_qty
     # The mother keeps what the last carve left her at the derived remainder.
     mother: dict = {"new_qty": derived_parent_qty, "landed_costs": remaining["landed_costs"]}
     if remaining["cost_base"] is not None:
@@ -3612,7 +3635,7 @@ async def split_item(entity_id: str, payload: SplitBody, company_id=Depends(get_
 
     computed_mother_weight: float | None = None
     if parent_is_weight_unit:
-        computed_mother_weight = mother_amounts["weight"]
+        pass   # the quantity events above carry her weight (engine._seal_net_weight)
     elif payload.mother_weight is not None:
         # User explicitly re-weighed the mother parcel — use that value directly.
         computed_mother_weight = round(payload.mother_weight, weight_decimals)
@@ -3623,8 +3646,6 @@ async def split_item(entity_id: str, payload: SplitBody, company_id=Depends(get_
         fields_changed: dict[str, dict] = {}
         if computed_mother_weight is not None:
             fields_changed["weight"] = {"old": parent.state.get("weight"), "new": computed_mother_weight}
-        if mother_amounts.get("weight_unit", parent.state.get("weight_unit")) != parent.state.get("weight_unit"):
-            fields_changed["weight_unit"] = {"old": parent.state.get("weight_unit"), "new": mother_amounts["weight_unit"]}
         if computed_mother_pieces is not None or clear_mother_pieces:
             new_attrs = dict(parent_attrs)
             if clear_mother_pieces:
@@ -3809,14 +3830,8 @@ async def split_off_child(session: AsyncSession, *, company_id, user_id, parent_
             if weight_after < 0:
                 raise Refused("inventory.split_weight_exceeds_lot",
                                     weight=f"{child_weight:g}", lot_weight=f"{parent_weight:g}")
-        fields_changed["weight"] = {"old": parent.state.get("weight"), "new": weight_after}
-    # Sold by weight, the mother and the part each weigh their quantity in the sell unit.
-    child_amounts: dict = {}
-    if weight_type:
-        child_amounts = resolve_item_amounts({}, {"sell_by": sell_by, "quantity": child_qty}, unit_map)
-        mother_unit = resolve_item_amounts(parent.state, {"quantity": weight_after}, unit_map)["weight_unit"]
-        if mother_unit != parent.state.get("weight_unit"):
-            fields_changed["weight_unit"] = {"old": parent.state.get("weight_unit"), "new": mother_unit}
+        if not weight_type:   # sold by a weight unit, the quantity event carries her weight (engine._seal_net_weight)
+            fields_changed["weight"] = {"old": parent.state.get("weight"), "new": weight_after}
     pieces_after: int | None = None
     if parent_pieces is not None:
         if ch_pieces is not None:
@@ -3883,7 +3898,6 @@ async def split_off_child(session: AsyncSession, *, company_id, user_id, parent_
         child_data.pop("catalog_item_id", None)
     if child_weight is not None:
         child_data["weight"] = child_weight
-    child_data.update(child_amounts)
     await emit_event(session, company_id=company_id, entity_id=child_eid, entity_type="item",
                      event_type="item.created", data=child_data, actor_id=user_id,
                      location_id=_parse_uuid(parent.state.get("location_id")), source="fulfill_split",
@@ -3957,7 +3971,8 @@ async def restock_measures(session: AsyncSession, *, company_id, user_id, lot_id
     """Keep a lot's weight and pieces true when stock is added to or taken off it.
 
     Call with the lot's state from before the quantity change, in the same transaction.
-    The measure the lot is sold by follows its new quantity. Any other known measure moves
+    The measure the lot is sold by follows its new quantity: its pieces here, its weight in the
+    quantity event (engine._seal_net_weight, which keeps a weight held in another weight unit). Any other known measure moves
     by the signed delta stated for it; with no delta stated, or a result below zero, what
     the lot now measures cannot be worked out, so the measure becomes unknown. An unknown
     measure stays unknown, unless the lot held nothing before and the delta is all it holds.
@@ -3978,7 +3993,7 @@ async def restock_measures(session: AsyncSession, *, company_id, user_id, lot_id
 
     fields_changed: dict[str, dict] = {}
     old_weight = _read_float(lot_state, "weight")
-    weight = after(old_weight, is_weight_unit(sell_by, unit_map), weight_delta)
+    weight = old_weight if is_weight_unit(sell_by, unit_map) else after(old_weight, False, weight_delta)
     if weight != old_weight:
         fields_changed["weight"] = {"old": lot_state.get("weight"), "new": weight}
     old_pieces = _read_pieces(lot_state)
@@ -4013,17 +4028,16 @@ async def transform_item(entity_id: str, payload: TransformBody, company_id=Depe
     _transform_unit_map = {u["name"]: u for u in _transform_units}
     if payload.child_sell_by not in _transform_unit_map:
         raise HTTPException(status_code=422, detail=t("inventory.err_unit_unknown", unit=payload.child_sell_by))
-    # The child's weight as sent; its quantity, and sold by weight its weight, resolved from it.
-    # The child's sent weight is kept as sent (sold by pieces) or checked against its quantity
-    # (sold by weight, where the resolved amounts replace it).
-    child_weight_sent: dict = {}
-    if payload.child_weight is not None:
-        child_weight_sent["weight"] = payload.child_weight
-    if payload.child_weight_unit:
-        child_weight_sent["weight_unit"] = payload.child_weight_unit
-    child_amounts = resolve_item_amounts(
-        {}, {"sell_by": payload.child_sell_by, "quantity": payload.child_quantity, **child_weight_sent},
-        _transform_unit_map)
+    validate_quantity(payload.child_quantity, _transform_unit_map[payload.child_sell_by]["decimals"])
+    # A typed child weight unit must be a weight-sold child's sell unit and a weight stated in
+    # it its quantity, or the transform is refused naming the field (units.net_weight_refusal);
+    # with no unit, the child weight measures the yield in the mother's unit and stands.
+    _given = {"weight_unit": payload.child_weight_unit,
+              **({"weight": payload.child_weight} if payload.child_weight_unit else {})}
+    weight_refusal = net_weight_refusal(_given, {"sell_by": payload.child_sell_by, "quantity": payload.child_quantity},
+                                        _transform_unit_map, _field_name)
+    if weight_refusal:
+        raise HTTPException(status_code=422, detail=weight_refusal)
 
     # Child SKU uniqueness against existing items is no longer enforced - SKUs may
     # repeat across physical lots; lot identity is carried by barcode / entity_id.
@@ -4058,6 +4072,9 @@ async def transform_item(entity_id: str, payload: TransformBody, company_id=Depe
     currency = settings.get("currency", "USD")
     parent_account = parent.state.get(LOT_ACCOUNT_FIELD)
     parent_booked = booked_value(parent, currency)
+    # Read before the parent is archived: the mother's net weight as its item page shows it.
+    parent_net_weight = _parent_net_weight(parent.state, _transform_unit_map)
+    parent_weight_unit = item_net_weight(parent.state, _transform_unit_map)[1]
 
     child_eid = f"item:{uuid.uuid4()}"
     # Lock the code namespace so a concurrent allocator cannot mint the same barcode.
@@ -4069,6 +4086,7 @@ async def transform_item(entity_id: str, payload: TransformBody, company_id=Depe
     child_data.update({
         "sku": payload.child_sku,
         "name": (payload.child_name or "").strip() or parent.state.get("name", payload.child_sku),
+        "quantity": payload.child_quantity,
         "sell_by": payload.child_sell_by,
         "category": payload.child_category,
         "status": "available",
@@ -4080,10 +4098,15 @@ async def transform_item(entity_id: str, payload: TransformBody, company_id=Depe
     # A transform yields a DIFFERENT product, so no product-family identity carries.
     child_data.pop("gtin", None)
     child_data.pop("catalog_item_id", None)
-    child_data.update(child_weight_sent)
-    child_data.update(child_amounts)
+    if payload.child_weight is not None:
+        child_data["weight"] = payload.child_weight
+    if payload.child_weight_unit:
+        child_data["weight_unit"] = payload.child_weight_unit
     if payload.child_pieces is not None:
         child_data["attributes"] = {**child_data["attributes"], "pieces": payload.child_pieces}
+    # Sold by a weight unit, the child stores its quantity as its net weight in that unit (the
+    # event writer), never a unit inherited from the mother. The submitted child weight still
+    # measures the yield against the mother in the transform record below.
     # A Default Sell Qty the child's unit cannot hold is not carried over (never rounded):
     # the child scans its unit's default, and the result says which setting was left behind.
     notices = []
@@ -4170,14 +4193,17 @@ async def transform_item(entity_id: str, payload: TransformBody, company_id=Depe
     )
 
     # 5. Emit transform event
-    # Delta: processing/trim loss = mother weight in minus child weight out, recorded
-    # only when both weights exist (history-only, not gated by edit_inventory_amounts).
-    _t_parent_weight = _read_float(parent.state, "weight")
-    _t_weight_unit = parent.state.get("weight_unit") or "gram"
+    # Delta: processing/trim loss = mother weight in minus the yield weighed out, recorded
+    # only when both exist in one unit (history-only, not gated by edit_inventory_amounts).
+    # The yield is the child weight in its own unit, or in the mother's when none is named;
+    # there is no conversion between weight units, so another unit records no delta.
+    _t_weight_unit = parent_weight_unit or "gram"
     _t_weight_decimals = (_transform_unit_map.get(_t_weight_unit) or {}).get("decimals", 2)
+    _t_yield_unit = payload.child_weight_unit or _t_weight_unit
     transform_delta = (
-        round(_t_parent_weight - payload.child_weight, _t_weight_decimals)
-        if (_t_parent_weight is not None and payload.child_weight is not None) else None
+        round(parent_net_weight - payload.child_weight, _t_weight_decimals)
+        if (parent_net_weight is not None and payload.child_weight is not None
+            and _t_yield_unit == _t_weight_unit) else None
     )
     idempotency_key = payload.idempotency_key or str(uuid.uuid4())
     await emit_event(
@@ -4199,8 +4225,8 @@ async def transform_item(entity_id: str, payload: TransformBody, company_id=Depe
             "qty_after": 0,
             "pieces_before": _read_pieces(parent.state),
             "pieces_after": 0 if _read_pieces(parent.state) is not None else None,
-            "weight_before": _read_float(parent.state, "weight"),
-            "weight_after": 0 if _read_float(parent.state, "weight") is not None else None,
+            "weight_before": parent_net_weight,
+            "weight_after": 0 if parent_net_weight is not None else None,
             "delta": transform_delta,
             "weight_unit": _t_weight_unit,
         },
@@ -4488,8 +4514,12 @@ async def _plan_merge(session: AsyncSession, company_id, payload: MergeBody, set
                      categories=", ".join(category_label(c) if c else "--" for c in sorted(categories))),
         )
 
-    # Validate units: merging sums quantities (in the sell unit) and net weights (in the weight
-    # unit), so the sources must agree on both - you cannot add grams to carats.
+    # Validate units: merging sums quantities (in the sell unit) and weights (in their weight
+    # unit), so the sources must agree on both - you cannot add grams to carats. Each source's
+    # weight is the one its item page shows (shown_net_weight), never a stale stored unit; a
+    # weight kept in another weight unit than its sell unit is summed in that unit.
+    unit_map = build_unit_map(settings_units(settings))
+    net_weights = [shown_net_weight(p.state, unit_map) for p in source_projections]
     sell_units = {str(p.state.get("sell_by") or "").strip() for p in source_projections}
     sell_units.discard("")
     if len(sell_units) > 1:
@@ -4497,19 +4527,18 @@ async def _plan_merge(session: AsyncSession, company_id, payload: MergeBody, set
             status_code=422,
             detail=t("inventory.err_merge_units", units=", ".join(display_unit(u) for u in sorted(sell_units))),
         )
-    # An item sold by weight reads its net weight in its sell unit, as the UI shows it, so a
-    # stale stored weight_unit from an earlier release cannot block the merge.
-    _merge_unit_map = {u["name"]: u for u in await _get_company_units(session, company_id)}
-    weight_units = {
-        str((p.state.get("sell_by") if is_weight_unit(p.state.get("sell_by"), _merge_unit_map)
-             else p.state.get("weight_unit")) or "").strip()
-        for p in source_projections if p.state.get("weight") not in (None, "")
-    }
-    weight_units.discard("")
+    held_units = [str(unit or "").strip() if weight not in (None, "") else "" for weight, unit in net_weights]
+    weight_units = set(held_units) - {""}
     if len(weight_units) > 1:
+        # The way out names the one unit every listed item can take: sold by a weight unit, an
+        # item's weight is set only in that unit; otherwise any unit does, so the one most hold.
+        sell_unit = next(iter(sell_units), "")
+        way_out = sell_unit if is_weight_unit(sell_unit, unit_map) else max(sorted(weight_units), key=held_units.count)
         raise HTTPException(
             status_code=422,
-            detail=t("inventory.err_merge_weight_units", units=", ".join(display_unit(u) for u in sorted(weight_units))),
+            detail=t("inventory.err_merge_weight_units", unit=display_unit(way_out), units=", ".join(
+                f"{p.state.get('sku') or p.entity_id} ({display_unit(u)})"
+                for p, u in zip(source_projections, held_units) if u)),
         )
 
     # Resolve target projection (SKU/barcode/name/prices come from this source).
@@ -4526,7 +4555,7 @@ async def _plan_merge(session: AsyncSession, company_id, payload: MergeBody, set
     # Compute defaults.
     total_qty = sum(float(p.state.get("quantity") or 0) for p in source_projections)
     # One source of unknown weight leaves the merged weight unknown, never short.
-    weights = [_read_float(p.state, "weight") for p in source_projections if p.state.get("weight") not in (None, "")]
+    weights = [float(weight) for weight, _unit in net_weights if weight not in (None, "")]
     total_weight = sum(weights) if len(weights) == len(source_projections) else None
     # The merged lot keeps the value its sources record, which is what the books carry
     # for them (lot_origin.recorded_value): a source with no cost adds nothing.
@@ -4625,7 +4654,7 @@ async def _plan_merge(session: AsyncSession, company_id, payload: MergeBody, set
     # 0.30000000000000004). All sources share one sell_by (validated above). A quantity typed
     # finer than the unit allows is refused, never rounded.
     _common_sell_by = next(iter(sell_units), "") or str(target_proj.state.get("sell_by") or "")
-    _qty_dp = _merge_unit_map.get(_common_sell_by, {}).get("decimals")
+    _qty_dp = unit_map.get(_common_sell_by, {}).get("decimals")
     if _qty_dp is not None:
         if payload.resulting_quantity is None:
             resulting_qty = round(float(resulting_qty), _qty_dp)
@@ -4710,13 +4739,9 @@ async def _plan_merge(session: AsyncSession, company_id, payload: MergeBody, set
 
     if total_weight is not None:
         create_data["weight"] = total_weight
-    weight_unit = target_state.get("weight_unit")
+    weight_unit = next(iter(weight_units), None) or item_net_weight(target_state, unit_map)[1]
     if weight_unit:
         create_data["weight_unit"] = weight_unit
-    # Sold by weight, the merged lot weighs its quantity in its sell unit.
-    if is_weight_unit(create_data["sell_by"], _merge_unit_map):
-        create_data.update(resolve_item_amounts(
-            {}, {"sell_by": create_data["sell_by"], "quantity": resulting_qty}, _merge_unit_map))
 
     # The merged lot's value is its sources' (merged_cost_total), its landed cost their pools
     # summed per bill and kind, and its goods cost the rest of the value: known only when every
@@ -5460,11 +5485,12 @@ async def export_items_csv(
                     row[total_key] = money_text(
                         to_decimal(row[price_col]) * to_decimal(row.get("quantity") or 0), currency)
             # The measure the sell unit already IS derives from quantity: the stored companion
-            # field is absent on fresh items and can go stale after sales. Matches the table.
+            # field is absent on fresh items and can go stale after sales. Matches the table
+            # (shown_net_weight), so a weight kept in another weight unit exports as stored.
             sell_by = row.get("sell_by")
             if is_weight_unit(sell_by, unit_map):
-                row["weight"] = row.get("quantity", "")
-                row["weight_unit"] = sell_by
+                weight, row["weight_unit"] = shown_net_weight(row, unit_map)
+                row["weight"] = "" if weight is None else weight
             elif is_pieces_unit(sell_by, unit_map):
                 row["pieces"] = row.get("quantity", "")
             row["created_at"] = _fmt_ts(row.get("created_at"))

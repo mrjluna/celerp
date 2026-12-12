@@ -1275,7 +1275,7 @@ async def test_the_way_out_named_gives_the_items_another_unit_then_the_change_go
     lot = await _lot(client, auth, qty=0.7)
     edit, _key = _CARAT_CHANGES[change]
     assert (await _put_units(client, auth, edit(await _units(client, auth)))).status_code == 422
-    assert (await _patch(client, auth, lot, sell_by="gram")).status_code == 200
+    assert (await _patch(client, auth, lot, sell_by="gram", quantity=0.7)).status_code == 200
     assert (await _put_units(client, auth, edit(await _units(client, auth)))).status_code == 200
     assert await _scanned(client, auth, await _sku(session, auth, lot)) == 0.7
 

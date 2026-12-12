@@ -1490,7 +1490,7 @@ async def test_split_mother_weight_computed_server_side(client):
     h = {"Authorization": f"Bearer {token}"}
     r = await client.post("/items", json={
         "status": "available", "sku": "MW-CS-001", "name": "Gem", "quantity": 10.0,
-        "sell_by": "piece", "weight": 50.0, "weight_unit": "carat",
+        "sell_by": "piece", "weight": 50.0, "weight_unit": "gram",
     }, headers=h)
     assert r.status_code == 200
     parent_id = r.json()["id"]
@@ -2508,12 +2508,10 @@ async def test_split_child_top_level_pieces_field(client):
 
 
 @pytest.mark.asyncio
-async def test_sell_by_change_piece_to_weight_pulls_weight_into_qty(client):
-    """Switching sell_by from piece to carat: quantity must become stored weight, weight unchanged.
-
-    Regression: old code set weight = qty (backwards direction), so the real
-    weight was overwritten by the piece count.
-    """
+async def test_sell_by_change_piece_to_weight_takes_the_quantity_in_the_new_unit(client):
+    """Switching sell_by from piece to carat takes the quantity in carat with the change
+    (units.sell_unit_needs_quantity): asked without one, it is refused and nothing changes;
+    given one, the quantity is the carat weight and the weight follows it."""
     import time as _t
     _ts = str(int(_t.time() * 1000))[-6:]
     token = await _token(client)
@@ -2528,11 +2526,17 @@ async def test_sell_by_change_piece_to_weight_pulls_weight_into_qty(client):
     pr = await client.patch(f"/items/{item_id}", json={
         "fields_changed": {"sell_by": {"old": "piece", "new": "carat"}},
     }, headers=h)
-    assert pr.status_code == 200, pr.text
-
+    assert pr.status_code == 422, pr.text
     item = (await client.get(f"/items/{item_id}", headers=h)).json()
-    assert float(item["quantity"]) == 50.0, f"qty should be 50 (weight), got {item['quantity']}"
-    assert float(item["weight"]) == 50.0, f"weight must stay 50, got {item['weight']}"
+    assert (item["sell_by"], float(item["quantity"])) == ("piece", 100.0), item
+
+    pr = await client.patch(f"/items/{item_id}", json={
+        "fields_changed": {"sell_by": {"old": "piece", "new": "carat"}, "quantity": {"old": 100.0, "new": 50.0}},
+    }, headers=h)
+    assert pr.status_code == 200, pr.text
+    item = (await client.get(f"/items/{item_id}", headers=h)).json()
+    assert float(item["quantity"]) == 50.0, f"qty should be 50 carat, got {item['quantity']}"
+    assert (float(item["weight"]), item["weight_unit"]) == (50.0, "carat"), item
 
 
 @pytest.mark.asyncio

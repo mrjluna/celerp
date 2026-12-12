@@ -43,7 +43,8 @@ _LEGACY = [
                       "landed_contributions": {"b3::freight": 0.1}}),
     ("item.consumed", {"quantity_consumed": 0.1}),
 ]
-# A lot sold by the carat and weighed in carats, counted down: its weight follows its quantity.
+# A lot sold by the carat and weighed in carats, counted down by an event recorded before the
+# event writer sealed the weight into it (engine._seal_net_weight): it replays as recorded.
 _BY_WEIGHT = [
     ("item.created", {"sku": "M3", "quantity": 10, "sell_by": "carat", "weight": 10, "weight_unit": "carat",
                       "cost_price": 5}),

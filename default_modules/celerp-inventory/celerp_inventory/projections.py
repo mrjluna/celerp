@@ -9,6 +9,7 @@ from celerp.services.money import money_total, round_basis, to_decimal, to_float
 from celerp.services.goods_cost import GOODS_COST_UNKNOWN
 from celerp.services.cost_visibility import COST_ITEM_KEYS
 from celerp.services.field_schema import LEGACY_CATEGORY_FIELDS
+from celerp.services.units import SEALED_NET_WEIGHT
 
 # Maps old weight_unit abbreviations to new unit names
 _WEIGHT_UNIT_MAP: dict[str, str] = {
@@ -410,14 +411,6 @@ def _kept_share(share) -> float:
     return to_float(share)
 
 
-def _weight_follows_quantity(before: dict, current: dict) -> None:
-    """A lot sold by weight (its weight unit is its sell unit) holds its weight as its quantity:
-    when an event moves the quantity of a lot that existed before it, the weight moves with it."""
-    if (before and "quantity" in current and current["quantity"] != before.get("quantity")
-            and current.get("sell_by") and current.get("weight_unit") == current.get("sell_by")):
-        current["weight"] = current["quantity"]
-
-
 def _set_quantity(current: dict, new_qty, cost_base=None, landed_costs=None) -> None:
     """Move a lot to new_qty with its cost following the units (perpetual costing).
 
@@ -490,6 +483,11 @@ def _stamp_status_doc(current: dict, data: dict) -> None:
 
 def apply_item_event(state: dict, event_type: str, data: dict) -> dict:
     current = _apply_item_event(state, event_type, data)
+    # A weight-sold item's weight is what the event records: the event writer seals it with
+    # the company's unit types (engine._seal_net_weight, units.SEALED_NET_WEIGHT on events
+    # that carry no item fields). The projection never infers it from unit names, so a
+    # weight recorded on an item whose sell unit is not a weight unit is never overwritten.
+    current.update(data.get(SEALED_NET_WEIGHT) or {})
     _fold_legacy_category_fields(current, _written(event_type, data, state))
     _keep_on_books(state, current, event_type, data)
     return current
@@ -820,5 +818,4 @@ def _apply_item_event(state: dict, event_type: str, data: dict) -> dict:
         current["preview_image_id"] = hero["id"] if hero else None
     else:
         raise ValueError(f"Unsupported item event: {event_type}")
-    _weight_follows_quantity(state, current)
     return current

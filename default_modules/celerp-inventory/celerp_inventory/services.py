@@ -77,6 +77,9 @@ from celerp.services.units import (
     get_company_units,
     is_pieces_unit,
     is_weight_unit,
+    net_weight_conflict,
+    net_weight_refusal,
+    sell_unit_needs_quantity,
     unit_decimals,
     validate_quantity,
 )
@@ -765,7 +768,7 @@ class _Restatement:
     resold: dict[str, dict[str, Decimal]]    # invoice without allocations -> COGS change per inventory account
     unposted: list[str]                      # lots sold by hand, whose cost no entry carries
     sold: list[tuple[str, str, Decimal]]     # (lot id, inventory account, change in its cost of sale)
-    writeoffs: list[tuple[str, str, str, str, Decimal]]  # (lot, list, destination, origin, delta)
+    writeoffs: list[tuple[str, str, str, str, Decimal]]  # (lot, list, destination, origin, change in its booked cost)
     lists: list[str]                        # write-off lists the correction reads
 
 
@@ -1071,9 +1074,8 @@ async def restate_item_cost(
                 session, company_id, actor_id, account, change, lot_id=lot_id,
                 je_id=f"je:auto:{lot_id}:cost-restated:{identity}", idem=f"cost-restate-value:{identity}:{lot_id}",
                 day=day, metadata={"trigger": "item.cost_restated", "item_id": entity_id, "restatement": identity})
-        for lot_id, list_id, destination, origin, raw_delta in plan.writeoffs:
-            currency = await auto_je.company_currency(session, company_id)
-            delta = auto_je.round_money(raw_delta, currency)
+        for lot_id, list_id, destination, origin, change in plan.writeoffs:
+            delta = to_decimal(change)
             if not delta:
                 continue
             amount = to_stored_float(abs(delta))
@@ -1607,24 +1609,22 @@ async def upsert_external_product(
         )
         fingerprints = dict(previous_link.get(LINK_KEY) or {})
         apply: dict = {}
+        conflict: list[tuple[str, object, object]] = []  # (field, Celerp's value, the store's)
         if identity_only:
             pass
         elif selected_by_identity:
             # A field the store changed since the link last agreed on it comes in; one
             # Celerp changed too stays Celerp's and waits on a person.
-            conflict: dict = {}
             for key, remote in remote_fields.items():
                 last = fingerprints.get(key)
                 if last == agreed[key]:
                     continue
                 mine = state.get(key)
                 if last is not None and fingerprint(mine) not in (last, agreed[key]):
-                    conflict[key] = {"celerp": mine, "remote": remote}
+                    conflict.append((key, mine, remote))
                     continue
                 apply[key] = remote
                 fingerprints[key] = agreed[key]
-            if conflict and record is not None:
-                record.conflicts.append({"entity_id": entity_id, "fields": conflict})
         else:
             # A new link by SKU: the item keeps its own values unless the store's are taken.
             fingerprints = dict(agreed)
@@ -1657,10 +1657,21 @@ async def upsert_external_product(
             if "sale_price" in apply:
                 desired["retail_price"] = apply["sale_price"]
         if selected_by_identity and not identity_only:
-            if inventory_type is not None:
-                desired["inventory_type"] = inventory_type
-            if sell_by is not None:
-                desired["sell_by"] = sell_by
+            store_unit = {key: value for key, value in (("inventory_type", inventory_type), ("sell_by", sell_by))
+                          if value is not None}
+            # The item keeps its sell unit when a person kept it against this store value
+            # (the link agrees on it), and when the move needs the item's quantity in the new
+            # unit, which no store holds: that waits on a person.
+            if sell_by not in (None, state.get("sell_by")) and (
+                    fingerprints.get("sell_by") == fingerprint(sell_by) or sell_unit_needs_quantity(
+                        {}, state, {"sell_by": sell_by}, build_unit_map(await get_company_units(session, cid)))):
+                if fingerprints.get("sell_by") != fingerprint(sell_by):
+                    conflict.append(("sell_by", state.get("sell_by"), sell_by))
+                store_unit = {}
+            desired.update(store_unit)
+        if conflict and record is not None:
+            record.conflicts.append({"entity_id": entity_id, "fields": {
+                key: {"celerp": mine, "remote": remote} for key, mine, remote in conflict}})
 
         fields_changed = {
             key: {"old": state.get(key), "new": value}
@@ -3524,6 +3535,10 @@ async def build_import_records(
                 "message": "Quantity is blank; enter the quantity on hand, or exclude the row",
             })
             continue
+        # A weight-sold item's weight is in its own weight unit when the row gives none.
+        if stored.get("weight_unit") and stored.get("weight_unit") == sell_by \
+                and _has_value(row, "weight") and not _has_value(row, "weight_unit"):
+            row = {**row, "weight_unit": sell_by}
         # The row's amount is read in the unit the item is left selling by. An upsert row
         # with no amount in that unit (a piece count for a lot sold by weight) keeps the
         # stored quantity, as an item edit does; a new item without one starts at zero.
@@ -3677,6 +3692,10 @@ async def build_import_records(
 
 
         if target is None:
+            if field := net_weight_conflict(data, data, unit_map):
+                errors.append({"row": i + 1, "field": field, "code": "weight_is_quantity",
+                               **net_weight_refusal(data, data, unit_map)})
+                continue
             idem = f"row:{i + 1}"
             data["idempotency_key"] = idem
             records.append({
@@ -3714,6 +3733,12 @@ async def build_import_records(
         patch.update(amounts)
         if "default_sell_qty" in row:
             patch["default_sell_qty"] = sell_qty
+        # The stored item is the write's before: a weight it holds in another weight unit and
+        # the row resends as it is stays (units.net_weight_fields), never refused.
+        if field := net_weight_conflict(patch, {**current, **patch}, unit_map, current):
+            errors.append({"row": i + 1, "field": field, "code": "weight_is_quantity",
+                           **net_weight_refusal(patch, {**current, **patch}, unit_map, before=current)})
+            continue
         if loc_name:
             patch["location_id"] = location_id
         if attrs:
