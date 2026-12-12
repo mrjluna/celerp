@@ -620,7 +620,7 @@ def write_upload():
 _PARITY_CASES = [
     ("missing_name", None, [{"sell_by": "piece", "quantity": "1"}], False, "admin_h", [(1, "name", "required")]),
     ("resolved_sell_by", None, [{"name": "Stone", "category": "diamond", "weight": "1.5", "weight_unit": "gram"}], False, "admin_h", []),
-    ("weight_unit_mismatch", None, [{"name": "Stone", "category": "diamond", "weight": "1.5", "weight_unit": "carat"}], False, "admin_h", [(1, "weight", "weight_unit_mismatch")]),
+    ("weight_unit_mismatch", None, [{"name": "Stone", "category": "diamond", "weight": "1.5", "weight_unit": "carat"}], False, "admin_h", [(1, "weight_unit", "weight_is_quantity")]),
     ("category_ambiguous", None, [{"name": "Stone", "category": "Red", "sell_by": "piece"}], False, "admin_h", [(1, "category", "category_ambiguous")]),
     ("price_basis_mismatch", None, [{"name": "Stone", "sell_by": "gram", "weight": "2", "weight_unit": "gram", "retail_price": "10", "retail_price_basis": "carat"}], False, "admin_h", [(1, "retail_price", "price_basis_mismatch")]),
     ("unresolved_sell_by", None, [{"name": "Widget", "quantity": "1"}], False, "admin_h", [(1, "sell_by", "sell_by_unresolved")]),
@@ -1203,26 +1203,22 @@ class TestUnitAndPriceInvariant:
 
     # INV-UNIT-01 -----------------------------------------------------------
 
+    # A weight is read as the quantity by resolve_item_amounts, never here: sold by weight,
+    # the row's weight reaches it (test_carat_weight_is_not_imported_as_grams, the
+    # sell-unit-switch proof's CSV doors).
     @pytest.mark.parametrize("row,sell_by,expected", [
-        ({"quantity": "3", "weight": "1.5", "weight_unit": "carat"}, "gram", (3.0, None)),
-        ({"weight": "1.5", "weight_unit": "carat"}, "carat", (1.5, None)),
-        ({"weight": "1.5", "weight_unit": "Carat"}, "carat", (1.5, None)),
-        ({"weight_ct": "1.5"}, "carat", (1.5, None)),
-        ({"weight": "1.5", "weight_unit": "carat"}, "gram", (None, "weight_unit_mismatch")),
-        ({"weight_ct": "1.5"}, "gram", (None, "weight_unit_mismatch")),
-        ({"weight": "1.5"}, "gram", (None, "weight_unit_unknown")),
-        ({"weight": "1.5", "weight_unit": "stone"}, "gram", (None, "weight_unit_unknown")),
-        ({"pieces": "4", "weight": "1.5"}, "piece", (4.0, None)),
-        ({}, "carat", (None, None)),
-        ({"pieces": "4"}, "carat", (None, None)),
-        ({"weight": "1.5", "weight_unit": "gram"}, "piece", (None, None)),
+        ({"quantity": "3", "weight": "1.5", "weight_unit": "carat"}, "gram", 3.0),
+        ({"weight": "1.5", "weight_unit": "carat"}, "carat", None),
+        ({"weight_ct": "1.5"}, "gram", None),
+        ({"pieces": "4", "weight": "1.5"}, "piece", 4.0),
+        ({}, "carat", None),
+        ({"pieces": "4"}, "carat", None),
+        ({"weight": "1.5", "weight_unit": "gram"}, "piece", None),
     ])
     def test_quantity_derivation_table(self, row, sell_by, expected):
         from celerp.services.units import DEFAULT_UNITS, build_unit_map
         from celerp_inventory.services import _derive_import_qty
-        unit_canonical = {u["name"].lower(): u["name"] for u in DEFAULT_UNITS}
-        qty, error = _derive_import_qty(row, sell_by, build_unit_map(DEFAULT_UNITS), unit_canonical)
-        assert (qty, error and error["code"]) == expected
+        assert _derive_import_qty(row, sell_by, build_unit_map(DEFAULT_UNITS)) == expected
 
     @pytest.mark.asyncio
     async def test_committed_quantity_and_units_mean_what_the_source_meant(self, client, session, perm):
@@ -1242,13 +1238,13 @@ class TestUnitAndPriceInvariant:
         rows = [{"name": "Parcel", "sell_by": "gram", "quantity": "3", "weight": "1.5", "weight_unit": "carat"},
                 {"name": "Bar", "sell_by": "gram", "quantity": "3", "weight": "2.5", "weight_unit": "gram"}]
         preview = await _rows_preview(client, perm["admin_h"], rows, key="wt-is-qty")
-        assert _codes(preview["errors"]) == [(1, "weight", "weight_is_quantity"), (2, "weight", "weight_is_quantity")]
+        assert _codes(preview["errors"]) == [(1, "weight_unit", "weight_is_quantity"), (2, "weight", "weight_is_quantity")]
 
     @pytest.mark.asyncio
     async def test_carat_weight_is_not_imported_as_grams(self, client, session, perm):
         rows = [{"name": "Stone", "category": "ruby", "weight": "1.5", "weight_unit": "carat"}]
         preview = await _rows_preview(client, perm["admin_h"], rows, key="ct-as-g")
-        assert _codes(preview["errors"]) == [(1, "weight", "weight_unit_mismatch")]
+        assert _codes(preview["errors"]) == [(1, "weight_unit", "weight_is_quantity")]
         before = await _item_count(session, perm["company_id"])
         r = await _rows_commit(client, perm["admin_h"], rows, key="ct-as-g", preview_hash=preview["preview_hash"])
         assert r.status_code == 422

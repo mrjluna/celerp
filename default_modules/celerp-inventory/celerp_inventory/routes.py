@@ -59,6 +59,7 @@ from .services import (
     import_items,
     lot_fields,
     import_preview_hash,
+    amounts_to_write,
     resolve_item_amounts,
     is_item_field_key,
     item_price_mutex_groups,
@@ -2810,12 +2811,10 @@ async def patch_item(entity_id: str, payload: ItemPatch, company_id=Depends(get_
     # item and the fields sent; weight, weight_unit and pieces follow from them.
     _stored = _proj.state or {}
     _unit_map = {u["name"]: u for u in await _get_company_units(session, company_id)}
-    _amounts = resolve_item_amounts(
-        _stored, {k: (fc or {}).get("new") for k, fc in payload.fields_changed.items()}, _unit_map)
-    for _f, _new in _amounts.items():
+    _sent = {k: (fc or {}).get("new") for k, fc in payload.fields_changed.items()}
+    for _f, _new in amounts_to_write(_stored, _sent, resolve_item_amounts(_stored, _sent, _unit_map, _field_name)).items():
         _old = (_stored.get("attributes") or {}).get("pieces") if _f == "pieces" else _stored.get(_f)
-        if _f in payload.fields_changed or _new != _old:
-            payload.fields_changed[_f] = {"old": _old, "new": _new}
+        payload.fields_changed[_f] = {"old": _old, "new": _new}
 
     if "sku" in changed_keys:
         from celerp_inventory.services import stamp_catalog_family_members

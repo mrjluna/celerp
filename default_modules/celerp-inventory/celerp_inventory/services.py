@@ -78,7 +78,10 @@ from celerp.services.units import (
     is_pieces_unit,
     is_weight_unit,
     net_weight_conflict,
+    net_weight_fields,
     net_weight_refusal,
+    plain_number,
+    quantity_in_unit,
     sell_unit_needs_quantity,
     unit_decimals,
     validate_quantity,
@@ -3040,43 +3043,19 @@ def _source_weight(row: dict, unit_canonical: dict[str, str]) -> tuple[float | N
     return weight, unit
 
 
-def _derive_import_qty(
-    row: dict, sell_by: str, unit_map: dict[str, dict], unit_canonical: dict[str, str],
-) -> tuple[float | None, dict | None]:
+def _derive_import_qty(row: dict, sell_by: str, unit_map: dict[str, dict]) -> float | None:
     """The stock quantity an import row gives in ``sell_by``, the unit the item is left
-    selling by.
-
-    Returns ``(quantity, error)``; the quantity is None when the row carries no amount in
-    that unit, so the item keeps the quantity it has. Priority:
-    1. An explicit ``quantity`` or ``qty`` column is trusted unconditionally.
-    2. Otherwise fall back to the semantic field for the unit type:
-       - pieces-type (e.g. ``piece``) -> ``pieces`` column
-       - weight-type (e.g. ``carat``, ``gram``) -> the weight, only when its unit
-         is known and is the selling unit; weights are never converted
-       - other (service, volume, length, unknown) -> none
+    selling by, or None when the row carries no amount in that unit, so the item keeps the
+    quantity it has. An explicit ``quantity`` or ``qty`` column is trusted unconditionally;
+    else a piece count for a pieces unit. Sold by weight, the row's weight reaches
+    resolve_item_amounts, which takes it as the quantity or refuses a weight in another unit.
     """
     explicit = to_float(row.get("quantity"), tolerant=True) if "quantity" in row else to_float(row.get("qty"), tolerant=True)
     if explicit is not None:
-        return explicit, None
+        return explicit
     if is_pieces_unit(sell_by, unit_map):
-        return to_float(row.get("pieces"), tolerant=True), None
-    if is_weight_unit(sell_by, unit_map):
-        weight, unit = _source_weight(row, unit_canonical)
-        if weight is None:
-            return None, None
-        if unit not in unit_map:
-            return None, {
-                "field": "weight", "code": "weight_unit_unknown",
-                "message": (f"Weight unit '{unit}' is not one of the company's units" if unit
-                            else "Weight has no unit") + f"; add a quantity in {sell_by}",
-            }
-        if unit != sell_by:
-            return None, {
-                "field": "weight", "code": "weight_unit_mismatch",
-                "message": f"Weight is in {unit} but the item sells by {sell_by}; add a quantity in {sell_by}",
-            }
-        return weight, None
-    return None, None
+        return to_float(row.get("pieces"), tolerant=True)
+    return None
 
 
 # Row columns an item's amount is read from, in the order _derive_import_qty reads them.
@@ -3542,12 +3521,16 @@ async def build_import_records(
         # The row's amount is read in the unit the item is left selling by. An upsert row
         # with no amount in that unit (a piece count for a lot sold by weight) keeps the
         # stored quantity, as an item edit does; a new item without one starts at zero.
-        qty, qty_error = _derive_import_qty(row, sell_by, unit_map, unit_canonical)
-        if qty_error:
-            errors.append({"row": i + 1, **qty_error})
+        qty = _derive_import_qty(row, sell_by, unit_map)
+        by_weight = is_weight_unit(sell_by, unit_map)
+        # A new item has no weight unit of its own to read a weight with no unit in.
+        row_weight, row_weight_unit = _source_weight(row, unit_canonical)
+        if target is None and qty is None and by_weight and row_weight is not None and not row_weight_unit:
+            errors.append({"row": i + 1, "field": "weight", "code": "weight_unit_unknown",
+                           "message": f"Weight has no unit; add a quantity in {sell_by}"})
             continue
-        if target is None and qty is None:
-            qty = 0.0
+        if target is None and qty is None and not by_weight:
+            qty = 0.0   # sold by weight, a new item's quantity is its weight (resolve_item_amounts)
         amount_source = qty is not None
         # A price quoted per some unit is the item's unit price only when the item
         # sells by that unit; anything else would need a conversion Celerp does not make.
@@ -3645,13 +3628,10 @@ async def build_import_records(
             amounts = resolve_item_amounts(stored, sent, unit_map)
         except HTTPException as exc:
             code = exc.detail["message_key"].rsplit(".", 1)[-1].removeprefix("err_")
-            errors.append({"row": i + 1, "field": "sell_by" if code.startswith("switch_needs") else "weight",
-                           "code": code, "message": exc.detail["message"]})
+            field = "sell_by" if code.startswith("switch_needs") else (exc.detail.get("params") or {}).get("field", "weight")
+            errors.append({"row": i + 1, "field": field, "code": code, "message": exc.detail["message"]})
             continue
-        # A quantity the row did not send is written only when the resolve moved it (a switch
-        # between kinds of unit takes the stored measure of the new kind).
-        amounts = {k: v for k, v in amounts.items()
-                   if k != "quantity" or "quantity" in sent or v != stored.get("quantity")}
+        amounts = amounts_to_write(stored, sent, amounts)
         data.update(amounts)
 
         # A total is divided by the quantity it covers: the quantity the row leaves the item
@@ -4421,20 +4401,24 @@ LEFT_THE_BOOKS: dict[str, dict] = {
 _AMOUNT_RESOLVE_KEYS = frozenset({"quantity", "sell_by", "weight", "weight_unit"})
 
 
-def resolve_item_amounts(stored: dict, changes: dict, unit_map: dict[str, dict]) -> dict:
+def resolve_item_amounts(stored: dict, changes: dict, unit_map: dict[str, dict], label=str) -> dict:
     """The sell unit and quantity an item write leaves the item with, and the fields that
     follow from them, as ``{field: value}`` (quantity always; weight and weight_unit for an item
     sold by weight; pieces when the quantity of a stored item sold by pieces was sent).
 
     ``stored`` is the item's state (empty for a new item), ``changes`` the new values the
     caller sent. The unit is the sent sell_by, else the stored one. The quantity is the sent
-    quantity; else, sold by weight, the sent weight; else, on a switch between kinds of unit,
-    the stored measure of the new kind (the weight, or the pieces, a sent pieces first), and a
-    switch with neither leaves the quantity unknown, so it is refused naming the amount to send;
-    else the stored quantity, so a change
+    quantity; else, sold by weight, the sent weight (on a switch, one sent in another unit is
+    refused naming the weight); else, on a switch between kinds of unit,
+    the stored measure of the new kind: a weight held in the new unit itself
+    (units.quantity_in_unit, never converted), or the pieces (a sent pieces first). A switch
+    with neither, or onto any other kind of unit with no quantity sent, leaves the quantity
+    unknown, so it is refused naming the amount to send. Else the stored quantity, so a change
     between weight units corrects the unit and converts nothing. A new item switches from no unit
-    and holds nothing (0) until it is given a quantity. Sold by weight, the weight is the quantity and its unit the sell unit: a sent
-    weight or weight unit that disagrees, or a cleared weight, is refused, as is a quantity
+    and holds nothing (0) until it is given a quantity. Sold by weight, the weight is the quantity
+    and its unit the sell unit (units.net_weight_fields, which keeps a weight the item holds in
+    another weight unit): a sent weight or weight unit that disagrees is refused naming it
+    (units.net_weight_refusal, ``label`` names the field), as are a cleared weight and a quantity
     finer than the unit allows. A write that sends none of these fields derives nothing."""
     if not changes.keys() & _AMOUNT_RESOLVE_KEYS:
         return {}
@@ -4446,8 +4430,12 @@ def resolve_item_amounts(stored: dict, changes: dict, unit_map: dict[str, dict])
         qty = changes["quantity"]
     elif by_weight and "weight" in changes:
         qty = to_float(changes["weight"], tolerant=True)
+        if switched and qty is not None and changes.get("weight_unit", unit) != unit:
+            # A weight sent in another unit is never the new unit's quantity: refused naming it.
+            raise HTTPException(status_code=422, detail=catalog_refusal(
+                "inventory.err_weight_is_quantity", field=label("weight"), unit=unit, expected=plain_number(qty)))
     elif switched and by_weight:
-        qty = stored.get("weight")
+        qty = quantity_in_unit(stored, unit, unit_map)
         if qty is None:
             raise HTTPException(status_code=422, detail=catalog_refusal("inventory.err_switch_needs_weight", unit=unit))
     elif switched and by_pieces:
@@ -4455,23 +4443,44 @@ def resolve_item_amounts(stored: dict, changes: dict, unit_map: dict[str, dict])
         if pieces is None:
             raise HTTPException(status_code=422, detail=catalog_refusal("inventory.err_switch_needs_pieces", unit=unit))
         qty = int(pieces)
+    elif switched and old_unit:
+        raise HTTPException(status_code=422, detail=catalog_refusal("inventory.err_switch_needs_quantity", unit=unit))
     else:
         qty = stored.get("quantity") if stored else 0
-    if by_weight and (
-        ("weight" in changes and (qty is None or to_float(changes["weight"], tolerant=True) != to_float(qty, tolerant=True)))
-        or ("weight_unit" in changes and changes["weight_unit"] != unit)
-    ):
-        raise HTTPException(status_code=422, detail=catalog_refusal("inventory.err_weight_is_quantity", unit=unit))
+    after = {**stored, **{k: changes[k] for k in ("weight", "weight_unit") if k in changes}, "sell_by": unit, "quantity": qty}
+    if by_weight:
+        if "weight" in changes and qty is None:   # a cleared weight: the item keeps its quantity as its weight
+            if switched:
+                raise HTTPException(status_code=422, detail=catalog_refusal("inventory.err_switch_needs_weight", unit=unit))
+            raise HTTPException(status_code=422, detail=catalog_refusal(
+                "inventory.err_weight_is_quantity", field=label("weight"), unit=unit,
+                expected=plain_number(float(stored.get("quantity") or 0))))
+        if refusal := net_weight_refusal({**changes, "quantity": qty}, after, unit_map, label, before=stored or None):
+            raise HTTPException(status_code=422, detail=refusal)
     decimals = unit_decimals(unit, unit_map)
     qty_moves = "quantity" in changes or "sell_by" in changes or (by_weight and "weight" in changes)
     if qty_moves and qty is not None and decimals is not None:
         validate_quantity(float(qty), decimals)
     derived = {"quantity": qty}
     if by_weight:
-        derived |= {"weight": qty, "weight_unit": unit}
+        derived |= net_weight_fields(after, unit_map, stored or None)
     elif by_pieces and is_pieces_unit(old_unit, unit_map) and "quantity" in changes and "pieces" not in changes and qty is not None:
         derived["pieces"] = int(round(float(qty)))
     return derived
+
+
+def amounts_to_write(stored: dict, sent: dict, derived: dict) -> dict:
+    """The fields of resolve_item_amounts' ``derived`` an item write records: all of them when
+    it sent a quantity (they follow it, so the same write records the same fields whatever is
+    stored), else those it sent, those that move, and the quantity whenever the sell unit moves,
+    since the event writer refuses a switch onto or off a weight unit that carries no quantity
+    (engine._seal_net_weight)."""
+    if "quantity" in sent:
+        return dict(derived)
+    switched = bool(sent.get("sell_by")) and sent["sell_by"] != stored.get("sell_by")
+    pieces = (stored.get("attributes") or {}).get("pieces")
+    return {k: v for k, v in derived.items()
+            if k in sent or v != (pieces if k == "pieces" else stored.get(k)) or (k == "quantity" and switched)}
 
 
 def new_item_amounts(data: dict, unit_map: dict[str, dict]) -> dict:
@@ -4763,8 +4772,7 @@ async def write_import_batch(
         if "quantity" in sent:
             sent["quantity"] = to_float(sent["quantity"], tolerant=True)
         try:
-            amounts = {k: v for k, v in resolve_item_amounts(stored_state, sent, unit_map).items()
-                       if k in sent or v != stored_state.get(k)}
+            amounts = amounts_to_write(stored_state, sent, resolve_item_amounts(stored_state, sent, unit_map))
             if "default_sell_qty" in data:
                 data["default_sell_qty"] = validate_default_sell_qty(
                     data["default_sell_qty"], sell_by or stored_state.get("sell_by"), unit_map)

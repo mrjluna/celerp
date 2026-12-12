@@ -41,7 +41,7 @@ async def test_changing_sell_by_then_quantity_keeps_the_weight_unit_in_step(clie
 @pytest.mark.parametrize("sent, refused", [
     ({}, False),
     ({"child_weight": 1000, "child_weight_unit": "carat"}, False),
-    ({"child_weight": 3}, True),
+    ({"child_weight": 3, "child_weight_unit": "carat"}, True),
     ({"child_weight_unit": "gram"}, True),
 ], ids=["no_weight", "matching_weight", "conflicting_weight", "conflicting_weight_unit"])
 async def test_transform_into_a_weight_unit_takes_that_unit(client, session, auth, sent, refused):
@@ -77,19 +77,25 @@ async def test_transform_into_pieces_keeps_the_weight_sent_for_the_child(client,
 
 
 @pytest.mark.asyncio
-async def test_merge_reads_a_stale_weight_unit_as_the_sell_unit(client, session, auth):
+async def test_a_merge_of_a_lot_keeping_a_weight_in_another_unit_is_refused(client, session, auth):
+    """A weight a lot holds in another weight unit is a measurement of its own (units.
+    net_weight_in_other_unit): the merge is refused naming the units, never read across them."""
     a, b = await _gram_item(client, auth, 10), await _gram_item(client, auth, 20)
     for item in (a, b):
         await _patch(client, auth, item, sell_by="carat")
-    # An item a release before the fix left with its old hidden unit.
+    # A lot a release before the fix left with its weight in grams.
     session.expire_all()
-    for item, unit in ((a, "gram"), (b, "carat")):
-        row = await session.get(Projection, {"company_id": auth["company_id"], "entity_id": item})
-        row.state = {**row.state, "weight_unit": unit}
-    await session.flush()
+    row = await session.get(Projection, {"company_id": auth["company_id"], "entity_id": a})
+    row.state = {**row.state, "weight_unit": "gram"}
+    await session.commit()
+    session.expire_all()
+    before = [await _state(session, auth, item) for item in (a, b)]
     r = await merge_items(client, headers=auth["headers"],
                           json={"source_entity_ids": [a, b], "target_sku_from": a})
-    assert r.status_code == 200, r.text
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["message_key"] == "inventory.err_merge_weight_units"
+    session.expire_all()
+    assert [await _state(session, auth, item) for item in (a, b)] == before
 
 
 # The owner's contract for patch_item: the effective sell unit and quantity are resolved once
@@ -123,14 +129,14 @@ async def test_a_unit_only_correction_keeps_the_numbers_and_the_money(client, se
 
 
 @pytest.mark.asyncio
-async def test_a_quantity_only_edit_moves_the_weight_and_its_stale_unit(client, session, auth):
+async def test_a_quantity_only_edit_keeps_a_weight_held_in_another_unit(client, session, auth):
     item = await _gram_item(client, auth)
     session.expire_all()
     row = await session.get(Projection, {"company_id": auth["company_id"], "entity_id": item})
     row.state = {**row.state, "sell_by": "carat"}
     await session.flush()
     await _patch(client, auth, item, quantity=150.25)
-    assert _amounts(await _state(session, auth, item)) == (150.25, "carat", 150.25, "carat")
+    assert _amounts(await _state(session, auth, item)) == (150.25, "carat", 200, "gram")
 
 
 @pytest.mark.asyncio
@@ -207,14 +213,14 @@ async def test_clearing_the_weight_of_a_weight_sold_item_is_refused(client, sess
 
 
 @pytest.mark.asyncio
-async def test_a_stale_weight_follows_only_an_amount_edit(client, session, auth):
+async def test_a_stale_weight_in_the_sell_unit_follows_the_next_write(client, session, auth):
     item = await _gram_item(client, auth)
     session.expire_all()
     row = await session.get(Projection, {"company_id": auth["company_id"], "entity_id": item})
     row.state = {**row.state, "weight": 150.0}
     await session.flush()
     await _patch(client, auth, item, name="Gold bar")
-    assert _amounts(await _state(session, auth, item)) == (200, "gram", 150, "gram")
+    assert _amounts(await _state(session, auth, item)) == (200, "gram", 200, "gram")
     await _patch(client, auth, item, sell_by="carat")
     assert _amounts(await _state(session, auth, item)) == (200, "carat", 200, "carat")
 
@@ -232,7 +238,7 @@ async def test_stock_that_leaves_a_weight_sold_lot_takes_its_weight_with_it(clie
 
 
 @pytest.mark.asyncio
-async def test_a_split_of_a_weight_sold_lot_gives_each_part_its_own_weight(client, session, auth):
+async def test_a_split_of_a_weight_sold_lot_gives_each_part_its_own_weight_and_keeps_another_unit(client, session, auth):
     item = await _gram_item(client, auth)
     session.expire_all()
     row = await session.get(Projection, {"company_id": auth["company_id"], "entity_id": item})
@@ -244,7 +250,7 @@ async def test_a_split_of_a_weight_sold_lot_gives_each_part_its_own_weight(clien
     child = r.json()["children"][0]["id"]
     session.expire_all()
     assert _amounts(await _state(session, auth, child)) == (30, "gram", 30, "gram")
-    assert _amounts(await _state(session, auth, item)) == (170, "gram", 170, "gram")
+    assert _amounts(await _state(session, auth, item)) == (170, "gram", 200, "carat")
 
 
 @pytest.mark.asyncio
@@ -253,7 +259,7 @@ async def test_a_split_part_whose_weight_is_not_its_quantity_is_refused(client, 
     session.expire_all()
     before = await _state(session, auth, item)
     for body in ({"children": [{"quantity": 30, "weight": 25}]},
-                 {"children": [{"quantity": 30}], "mother_weight": 160}):
+                 {"children": [{"quantity": 30}], "mother_qty": 170, "mother_weight": 160}):
         r = await client.post(f"/items/{item}/split", headers=auth["headers"], json=body)
         assert r.status_code == 422, r.text
         session.expire_all()
@@ -282,10 +288,8 @@ async def test_a_merged_weight_sold_lot_weighs_its_resulting_quantity(client, se
     a, b = await _gram_item(client, auth, 10), await _gram_item(client, auth, 20)
     session.expire_all()
     row = await session.get(Projection, {"company_id": auth["company_id"], "entity_id": b})
-    # One source an import left without a weight, the target with a stale weight unit.
+    # One source an import left without a weight.
     row.state = {k: v for k, v in row.state.items() if k != "weight"}
-    target = await session.get(Projection, {"company_id": auth["company_id"], "entity_id": a})
-    target.state = {**target.state, "weight_unit": "carat"}
     await session.commit()
     r = await merge_items(client, headers=auth["headers"], json={
         "source_entity_ids": [a, b], "target_sku_from": a, "resulting_quantity": 25})
@@ -713,3 +717,103 @@ async def test_a_sent_weight_unit_that_disagrees_with_the_sell_unit_is_refused(c
     assert refused == "inventory.err_weight_is_quantity", r.text
     session.expire_all()
     assert await _state(session, auth, item) == before
+
+
+def _ui_client(monkeypatch, auth):
+    """The UI app with its API calls answered by the API app in process."""
+    import httpx
+    import celerp.main
+    import ui.api_client as api
+    from ui.app import app as ui_app
+
+    def make(token=None, *, timeout=10.0, follow_redirects=True, bulk=False, headers=None):
+        merged = {**(headers or {}), **({"Authorization": f"Bearer {token}"} if token else {})}
+        return httpx.AsyncClient(base_url="http://api", headers=merged, timeout=timeout,
+                                 transport=httpx.ASGITransport(app=celerp.main.app), follow_redirects=follow_redirects)
+
+    monkeypatch.setattr(api, "_local_client", make)
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=ui_app), base_url="http://localhost",
+                             cookies={"celerp_token": auth["headers"]["Authorization"][7:]})
+
+
+async def _switch_through(door, client, ui, auth, write_upload, item, sku, unit):
+    """Switch ``item`` to ``unit`` through one door, sending no amount: the refusal's catalog
+    key (the UI shows its English text, CSV names it by code and the sell_by column), or None."""
+    import re
+    from celerp.services.auth import decode_access_token
+    from ui.i18n import t
+    key = None
+    if door == "edit":
+        r = await client.patch(f"/items/{item}", headers=auth["headers"], json={
+            "fields_changed": {"sell_by": {"old": None, "new": unit}}})
+        assert r.status_code in (200, 422), r.text
+        key = r.json()["detail"]["message_key"] if r.status_code == 422 else None
+    elif door == "ui":
+        r = await ui.patch(f"/api/items/{item}/field/sell_by", data={"value": unit}, headers={"HX-Request": "true"})
+        assert r.status_code == 200, r.text[:300]
+        shown = re.search(r'class="cell-error">([^<]*)<', r.text)
+        key = shown and next(k for k in (_NEEDS_WEIGHT, _NEEDS_PIECES) if t(k, "en", unit=unit) == shown.group(1))
+    elif door == "batch":
+        r = await client.post("/items/import/batch", headers=auth["headers"], json={"upsert": True, "records": [{
+            "entity_id": item, "event_type": "item.patched", "source": "csv_import", "data": {"sell_by": unit},
+            "idempotency_key": f"csv:item:{item}:patch:{uuid.uuid4().hex}"}]})
+        assert r.status_code == 200, r.text
+        errors = r.json()["errors"]
+        key = errors[0]["params"]["refusal"]["message_key"] if errors else None
+    else:
+        if door == "rows":
+            r = await client.post("/items/import/rows", headers=auth["headers"], json={
+                "rows": [{"sku": sku, "name": "Rubies", "sell_by": unit}], "upsert": True,
+                "idempotency_key": uuid.uuid4().hex})
+        else:
+            user = decode_access_token(auth["headers"]["Authorization"].split()[1])["sub"]
+            fid = write_upload(str(auth["company_id"]), user, f"sku,name,sell_by\n{sku},Rubies,{unit}\n")
+            p = await client.post("/items/import/preview", headers=auth["headers"], json={"file_id": fid, "upsert": True})
+            assert p.status_code == 200, p.text[:300]
+            r = await client.post("/items/import/commit", headers=auth["headers"], json={
+                "file_id": fid, "upsert": True, "preview_hash": p.json().get("preview_hash")})
+        assert r.status_code in (200, 422), r.text[:300]
+        if r.status_code == 422:
+            error = r.json()["detail"]["errors"][0]
+            assert error["field"] == "sell_by", error
+            key = f"inventory.err_{error['code']}"
+    return key
+
+
+from test_import_preflight_invariants import write_upload  # noqa: E402,F401  (fixture)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("door", ["edit", "ui", "batch", "rows", "file"])
+@pytest.mark.parametrize("stored, unit, expected", [
+    # 10 stones weighing 2.5 ct, switched to carat: the weight held in carat is the quantity.
+    ({"sell_by": "piece", "weight": 2.5, "weight_unit": "carat"}, "carat", ("carat", 2.5, 2.5, "carat")),
+    # 10 stones weighing 2 g, switched to carat: 2 g is never read as 2 ct, nor converted.
+    ({"sell_by": "piece", "weight": 2, "weight_unit": "gram"}, "carat", _NEEDS_WEIGHT),
+    # 10 stones with no weight: no carat quantity is known.
+    ({"sell_by": "piece"}, "carat", _NEEDS_WEIGHT),
+    # 5 g sold by the gram, corrected to carat: the unit changes, the number does not.
+    ({"sell_by": "gram", "quantity": 5, "weight": 5, "weight_unit": "gram"}, "carat", ("carat", 5, 5, "carat")),
+], ids=["reused", "other_unit_refused", "none_refused", "weight_to_weight"])
+async def test_a_switch_to_a_weight_unit_reuses_only_a_weight_held_in_that_unit(
+        client, session, auth, monkeypatch, write_upload, door, stored, unit, expected):
+    # Every door that can switch a sell unit lands the same outcome: a stored weight is the new
+    # quantity only when it is held in the unit switched to; else the switch is refused naming
+    # the weight to give, and the item is left as it was.
+    r = await client.post("/items", headers=auth["headers"], json={
+        "sku": f"WU-{uuid.uuid4().hex[:6]}", "name": "Rubies", "status": "available", "quantity": 10,
+        "attributes": {"pieces": 10}, **stored})
+    assert r.status_code == 200, r.text
+    item = r.json()["id"]
+    session.expire_all()
+    before = await _state(session, auth, item)
+    async with _ui_client(monkeypatch, auth) as ui:
+        refused = await _switch_through(door, client, ui, auth, write_upload, item, before["sku"], unit)
+    session.expire_all()
+    s = await _state(session, auth, item)
+    if isinstance(expected, str):
+        assert refused == expected, (door, refused)
+        assert s == before, s
+    else:
+        assert refused is None, (door, refused)
+        assert (s["sell_by"], s["quantity"], s.get("weight"), s.get("weight_unit")) == expected, s
