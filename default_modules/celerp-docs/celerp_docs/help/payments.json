@@ -2,24 +2,55 @@
   "id": "docs.payments",
   "title": "Tracking payments",
   "summary": "See every payment recorded against your documents.",
-  "keywords": ["payment", "record payment", "receipt"],
-  "routes": ["/payments", "/docs/{entity_id}"],
+  "keywords": [
+    "payment",
+    "record payment",
+    "receipt"
+  ],
+  "routes": [
+    "/payments",
+    "/docs/{entity_id}"
+  ],
   "permission": "view_payments",
   "order": 5,
-  "checked": "4bce6a206d3deaf6f8908f1b7997516b4fef7c3a20093b26112c92f19bbe3942",
+  "checked": "782a340d1e8d5357dce830dbad52ce0de8c5dd3a627b347d0885e72e52dff9e2",
   "steps": [
     {
       "text": "Open {pay} from the sidebar to see every payment across your documents.",
-      "labels": {"pay": "nav.payments"},
-      "image": null,
-      "capture": {"route": "/payments", "selector": "main", "actions": []}
+      "labels": {
+        "pay": "nav.payments"
+      },
+      "image": "img/payments-1.webp",
+      "capture": {
+        "route": "/payments",
+        "selector": "main",
+        "actions": [],
+        "evidence": [
+          "#payments-table"
+        ]
+      }
     },
     {
       "text": "You can also ask the assistant to record a payment against a document, refund or void one, or match an online payment that found no invoice. It shows each change as a card and makes it only when you confirm.",
       "labels": {},
-      "image": null,
-      "capture": {"route": "/payments", "selector": "main", "actions": []}
+      "image": "img/payments-2.webp",
+      "capture": {
+        "route": "/ai",
+        "selector": "#ai-chat-form",
+        "actions": [
+          {
+            "fill": "#ai-query-input",
+            "value": "Record a payment against my latest invoice"
+          }
+        ],
+        "evidence": [
+          "#ai-query-input"
+        ]
+      }
     }
   ],
-  "related": ["docs.sales-documents", "docs.purchasing-documents"]
+  "related": [
+    "docs.sales-documents",
+    "docs.purchasing-documents"
+  ]
 }

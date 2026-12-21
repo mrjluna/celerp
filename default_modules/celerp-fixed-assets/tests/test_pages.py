@@ -154,6 +154,8 @@ async def test_add_an_opening_asset_by_hand(owner_ui):
     page = await owner_ui.get(href)
     assert page.status_code == 200 and "Warehouse" in page.text
     assert t("fixed_assets.movement.opening") in page.text and t("fixed_assets.origin.opening") in page.text
+    # A record page: its content keeps within the detail width on a wide window (GEN-026).
+    assert BeautifulSoup(page.text, "html.parser").select_one(".detail-page") is not None
 
 
 async def test_a_review_whose_figures_changed_is_refused_on_confirm(owner_ui):
@@ -1485,3 +1487,39 @@ async def test_r3_an_upload_without_a_file_is_an_error_reply_so_the_files_sectio
                                 data={"document_tag": "warranties"})
     assert reply.status_code == 400 and _says(reply, t("msg.upload_failed")), (reply.status_code, reply.text)
     assert 'class="flash flash--error"' in reply.text
+
+
+async def test_the_register_fills_the_window_over_a_footer_that_counts_the_assets(owner_ui):
+    """GEN-069: the register's rows and a pinned footer sit in the box that fills a tall window;
+    the footer counts every asset the filters match, over the rows per page and the pager."""
+    await _demo(owner_ui)
+    await _start(owner_ui)
+    classes = (await owner_ui.api.get(f"{API}/classes")).json()["items"]
+    buildings = next(c for c in classes if c["name"] == "Buildings")
+    cutover = (await owner_ui.api.get(f"{API}/setup")).json()["settings"]["cutover"]
+    await _review_and_confirm(owner_ui, "add-asset", {
+        "kind": "opening", "name": "Warehouse", "class_id": buildings["id"],
+        "available_date": "2020-01-01" if not cutover or cutover > "2020-01-01" else cutover,
+        "cost": "120000", "accumulated_depreciation": "15000"})
+    page = await owner_ui.get("/fixed-assets")
+    soup = BeautifulSoup(page.text, "html.parser")
+    box = soup.select_one("[data-list-fill]")
+    assert box is not None and box.select_one(".table-scroll-wrap #fa-register.sticky-head") is not None
+    footer = box.select_one(".list-footer")
+    assert footer.select_one(".list-footer-selected") is not None
+    assert t("label.list_count", label=t("fixed_assets.title"), count=1) in footer.get_text(" ", strip=True)
+
+
+@pytest.mark.parametrize("currency", ["USD", "JPY", "BHD"])
+async def test_a_journal_preview_leaves_the_unused_side_blank_in_every_currency(currency):
+    """A zero side is "0" in yen and "0.000" in dinars: the preview tests the value, not its text."""
+    from fasthtml.common import to_xml
+
+    from celerp.services.money import money_text
+    from celerp_fixed_assets.ui_routes import _lines_table
+
+    lines = [{"account": "1500", "debit": money_text(1000, currency), "credit": money_text(0, currency)},
+             {"account": "1111", "debit": money_text(0, currency), "credit": money_text(1000, currency)}]
+    cells = [td.get_text() for td in BeautifulSoup(to_xml(_lines_table(lines, currency)), "html.parser")
+             .select("td.cell--number")]
+    assert [bool(c.strip()) for c in cells] == [True, False, False, True], cells

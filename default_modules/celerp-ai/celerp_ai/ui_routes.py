@@ -13,9 +13,10 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse
 
 from celerp.error_body import keyed
+from celerp_ai import MAX_PROMPT_CHARS
 from celerp.gateway.state import MULTI_FILE_TIERS, PAID_TIERS
 import ui.api_client as api
-from ui.api_client import APIError
+from ui.api_client import APIError, raise_if_signed_out
 from ui.components.activity import QTY_FIELD_KEYS, fmt_price, fmt_qty, is_money_field
 from ui.components.cloud_gate import (
     subscribe_url,
@@ -23,12 +24,12 @@ from ui.components.cloud_gate import (
     is_partner_managed,
 )
 from ui.components.icons import icon
-from ui.components.markdown import render_markdown
-from ui.components.shell import base_shell, load_error
+from ui.components.shell import base_shell, load_error, page_header, page_title
+from ui.components.table import breadcrumbs
 from ui.config import get_token as _token, get_role
 from ui.i18n import doc_type_label, read_kept, refusal_text, t, t_or, get_lang, tier_label
 from ui.security import not_permitted_redirect
-from ui.components.encode import call, html_response, js_value, safe_url
+from ui.components.encode import call, html_response, js_value, markdown_markup, safe_url
 
 # A proposal set larger than this renders as the review table instead of cards.
 TABLE_FROM = 5
@@ -350,8 +351,7 @@ def setup_ui_routes(app) -> None:
         try:
             settings = (await api.get_company(token)).get("settings") or {}
         except APIError as exc:
-            if exc.status == 401:
-                raise
+            raise_if_signed_out(exc)
             return await base_shell(
                 Div(load_error(t("ai.service_unavailable", lang), lang, href="/ai"), cls="ai-page"),
                 title="AI Assistant - Celerp", nav_active="ai", request=request,
@@ -391,8 +391,7 @@ def setup_ui_routes(app) -> None:
                 jobs = conv.get("jobs") or []
                 older = conv.get("older_actions")
             except APIError as exc:
-                if exc.status == 401:
-                    raise
+                raise_if_signed_out(exc)
                 if exc.status == 404:
                     return RedirectResponse("/ai", status_code=302)
                 failed = load_error(
@@ -414,13 +413,15 @@ def setup_ui_routes(app) -> None:
         if not token:
             return RedirectResponse("/login", status_code=302)
         return await base_shell(
+            breadcrumbs([(t("nav.settings"), "/settings/general"), (t("page.ai_settings"), None)]),
+            page_header(t("page.ai_settings")),
             Div(
                 id="ai-settings-content",
                 hx_get="/ai/settings-content",
                 hx_trigger="load",
                 hx_swap="innerHTML",
             ),
-            title="AI Settings - Celerp",
+            title=page_title("page.ai_settings"),
             nav_active="ai",
             request=request,
         )
@@ -456,7 +457,6 @@ def setup_ui_routes(app) -> None:
         )
 
         return Div(
-            H2(t("page.ai_settings"), cls="ai-settings__title"),
             quota_section,
             *([usage_table] if usage_table is not None else []),
             cls="ai-settings",
@@ -526,8 +526,7 @@ def setup_ui_routes(app) -> None:
                     await api.ai_conversation_create(token, session_token, title=title)
                 )["id"]
             except APIError as e:
-                if e.status == 401:
-                    raise
+                raise_if_signed_out(e)
                 return html_response(_failed_reply(user_bubble, e, lang))
 
         try:
@@ -536,8 +535,7 @@ def setup_ui_routes(app) -> None:
                 document_mode=document_mode, operation_id=operation_id,
             )
         except APIError as e:
-            if e.status == 401:
-                raise
+            raise_if_signed_out(e)
             data = e.data if isinstance(e.data, dict) else {}
             failure = await _refusal_reply(token, e, user_bubble, query, lang)
             closed = e.status == 409 and api.error_code(e) == "operation_conflict"
@@ -577,7 +575,8 @@ def setup_ui_routes(app) -> None:
         parts = (
             user_bubble,
             _msg_bubble("ai", result.get("answer", ""), help_pages=result.get("help_pages"),
-                        downloads=result.get("downloads"), lang=lang),
+                        downloads=result.get("downloads"), lang=lang,
+                        extra=_cut_notice(result, conversation_id, lang, offer_continue=True)),
             *groups,
         )
         return _reply(parts, done=True, question_id=question_id, asked_again=asked_again)
@@ -663,8 +662,7 @@ def setup_ui_routes(app) -> None:
             page = await api.ai_older_actions(token, get_session_token(), conversation_id,
                                               cursor["before_at"], cursor["before_id"])
         except APIError as e:
-            if e.status == 401:
-                raise
+            raise_if_signed_out(e)
             return _older_actions_button(conversation_id, cursor, lang, notice=_error_text(e.detail, lang))
         older = page.get("older_actions")
         out: list[FT] = [_older_actions_button(conversation_id, older, lang)] if older else []
@@ -836,8 +834,8 @@ def setup_ui_routes(app) -> None:
             session_token = get_session_token()
             result = await api.ai_conversations_list(token, session_token)
         except Exception as exc:
-            if isinstance(exc, APIError) and exc.status == 401:
-                raise
+            if isinstance(exc, APIError):
+                raise_if_signed_out(exc)
             return load_error(
                 t("ai.conversations_load_failed", get_lang(request)), get_lang(request),
                 hx_get="/ai/conversations-list", target="#ai-history",
@@ -1124,13 +1122,19 @@ async def _usage_table(token: str, session_token: str, status: dict | None) -> F
 # Components
 # ---------------------------------------------------------------------------
 
+def _reply_body(role: str, text: str, error: bool):
+    """An assistant reply rendered from its Markdown; a question or an error as written."""
+    if role == "user" or error:
+        return text
+    return Div(markdown_markup(text), cls="ai-msg__md")
+
+
 def _msg_bubble(role: str, text: str, *, error: bool = False, help_pages: list[str] | None = None,
                 downloads: list[str] | None = None, lang: str = "en", extra: FT | None = None) -> FT:
     cls = "ai-msg ai-msg--user" if role == "user" else "ai-msg ai-msg--ai"
     if error:
         cls += " ai-msg--error"
-    # A reply is written in Markdown; the reader's own words and errors show as typed.
-    return Div(text if role == "user" or error else render_markdown(text), *_help_sources(help_pages, lang), *_download_links(downloads, lang),
+    return Div(_reply_body(role, text, error), *_help_sources(help_pages, lang), *_download_links(downloads, lang),
                *([extra] if extra is not None else []), cls=cls)
 
 
@@ -1160,6 +1164,17 @@ def _ask_again(conversation_id: str, question_id: str, query: str, file_ids: lis
                lang: str) -> FT:
     """Ask a question that failed once more, as the same question."""
     return _resend(conversation_id, question_id, query, file_ids, t("ai.ask_again", lang), "ai-msg__again")
+
+
+def _cut_notice(entry: dict, conversation_id: str, lang: str, *, offer_continue: bool) -> FT | None:
+    """Under a reply the AI service cut at its length limit: the notice, and Continue,
+    which asks the assistant to carry on as a new question through the chat's own send.
+    Continue carries on from the end of the conversation, so only its last reply offers it."""
+    if not entry.get("cut"):
+        return None
+    carry_on = [_resend(conversation_id, str(uuid.uuid4()), t("ai.continue_request", lang), None,
+                        t("btn.continue", lang), "ai-msg__continue")] if offer_continue else []
+    return Div(P(t("ai.reply_cut", lang), cls="ai-msg__notice"), *carry_on, cls="ai-msg__cut")
 
 
 def _ask_as_new(conversation_id: str, query: str, file_ids: list[str] | None, lang: str) -> FT:
@@ -1254,7 +1269,8 @@ def _outcome_text(outcome: dict, lang: str = "en") -> tuple[bool, str]:
 # Proposal fields the app already names under another catalog key; every other field
 # reads as ``field.<key>``.
 _LABEL_KEYS = {
-    "doc_type": "label.document_type", "contact_type": "label.contact_type", "line_items": "th.items",
+    "doc_type": "label.document_type", "extra": "documents.receive_as_extra", "contact_type": "label.contact_type", "line_items": "th.items",
+    "together": "settings_accounting.bank_currency_together",
     "unit_price": "th.unit_price", "line_total": "th.total", "subtotal": "label.subtotal",
     "tax": "label.tax", "notes": "label.notes", "note": "label.notes", "file_ids": "label.files",
     "account_code": "label.account", "kind": "th.type", "amount": "label.amount", "date": "th.date",
@@ -1265,7 +1281,7 @@ _LABEL_KEYS = {
     "bank_account_id": "field.bank_id", "answer": "bank.answer_label", "body": "label.message",
     "doc_id": "th.document", "docs": "page.documents", "fund_id": "th.fund", "is_active": "label.is_active",
     "line_id": "th.line", "lines": "bank.th_count", "path": "th.file", "session_id": "acct.source_reconciliation",
-    "splits": "bank.split",
+    "splits": "bank.split", "also_produces": "inventory.also_produces", "cost_share": "inventory.cost_share",
 }
 
 
@@ -1857,7 +1873,8 @@ def _pending_bubble(poll_url: str, delay_s: float, *children: FT, cls: str, also
                     method: str = "get", **attrs) -> FT:
     """A bubble that calls ``poll_url`` after ``delay_s`` seconds (at once for 0) and is
     replaced by what it returns: the one way the thread follows a running job. A poll
-    that may save something (``method="post"``) is never a GET."""
+    that may save something (``method="post"``) is never a GET. The thread follows what
+    lands to its foot (``#ai-messages``)."""
     poll = f"load delay:{delay_s:g}s" if delay_s else "load"
     return Div(*children, cls=cls, hx_trigger=f"{poll}{', ' if also_on else ''}{also_on}",
                hx_swap="outerHTML", **({"hx_post": poll_url} if method == "post" else {"hx_get": poll_url}), **attrs)
@@ -1883,7 +1900,7 @@ def _job_bubble(job: dict, conversation_id: str, lang: str = "en") -> FT:
     """
     job_id = str(job.get("id", ""))
     status = job.get("status")
-    ok, failed, total = _job_counts(job)
+    ok, failed, files = _job_counts(job)
     dom_id = f"ai-job-{job_id}"
     if status == "failed":
         return Div(
@@ -1899,27 +1916,27 @@ def _job_bubble(job: dict, conversation_id: str, lang: str = "en") -> FT:
         # Stopped by its user, or left by a runner that is gone: either continues.
         said = "ai.job_stopped" if status == "cancelled" else "ai.job_interrupted"
         return Div(
-            Div(t(said, lang, done=done, total=total), cls="ai-job__text"),
+            Div(t(said, lang, done=done, total=files), cls="ai-job__text"),
             _job_button(job_id, "resume", t("btn.continue", lang), conversation_id, target=dom_id),
             id=dom_id, cls="ai-msg ai-msg--ai ai-job", data_job_id=job_id,
         )
     if status == "completed":
         delay = 0
     else:
-        delay = 1 if total and done >= total else 5
-    pct = round(done / total * 100) if total else 0
+        delay = 1 if files and done >= files else 5
+    pct = round(done / files * 100) if files else 0
     stop = [] if status == "completed" else [
         _job_button(job_id, "cancel", t("ai.stop", lang), conversation_id, target=dom_id)]
     return _pending_bubble(
         f"/ai/proposals-ui?conversation={conversation_id}&job={job_id}", delay,
-        Div(t("ai.job_reading", lang, done=done, total=total), cls="ai-job__text"),
+        Div(t("ai.job_reading", lang, done=done, total=files), cls="ai-job__text"),
         Div(Div(cls="ai-job__bar", style=f"width:{pct}%"), cls="ai-job__track"),
         P(t("ai.job_reading_hint", lang), cls="ai-job__hint"),
         *stop,
         cls="ai-msg ai-msg--ai ai-job", also_on="celerp:job-done", method="post",
         id=dom_id,
         data_job_id=job_id,
-        data_total=str(total),
+        data_total=str(files),
         data_text=t("ai.job_reading", lang, done="{done}", total="{total}"),
     )
 
@@ -2017,7 +2034,8 @@ def _showcase_view(lang: str = "en", *, offer: dict | None = None, owner: bool |
     scenarios_json = json.dumps(scenarios)
     return Div(
         Div(
-            H1(t("page.meet_your_ai_operator"), cls="ai-showcase__headline"),
+            H1(t("nav.ai_assistant"), cls="page-title"),
+            H2(t("page.meet_your_ai_operator"), cls="ai-showcase__headline"),
             P(
                 t("ai.showcase_subtitle", lang),
                 cls="ai-showcase__sub",
@@ -2142,7 +2160,7 @@ def _message_parts(entry: dict, conversation_id: str, asked: dict | None, lang: 
                                 asked.get("content") or "", asked.get("file_ids"), lang)
     out = [_msg_bubble("user" if role == "user" else "ai", text, error=error,
                        help_pages=entry.get("help_pages"), downloads=entry.get("downloads"),
-                       lang=lang, extra=again)]
+                       lang=lang, extra=again or _cut_notice(entry, conversation_id, lang, offer_continue=offer_again))]
     actions = entry.get("pending_actions") or []
     if actions:
         out.append(_action_group(conversation_id, str(entry.get("id", "")), actions, lang))
@@ -2222,9 +2240,12 @@ def _chat_view(
         # Main chat area
         Div(
             Div(
+                H1(t("nav.ai_assistant", lang), cls="ai-chat__title"),
                 Span(badge, id="ai-quota-display", cls="ai-quota"),
                 *([A(t("msg.buy_more_credits", lang), id="ai-topup-link", href="#",
                      target="_blank", cls="ai-topup-link", style="display:none;")] if paid else []),
+                A(icon("pencil"), Span(t("ai.new_conversation", lang)), href="/ai",
+                  cls="btn btn--secondary btn--sm ai-chat__new"),
                 cls="ai-chat__header",
             ),
             # Messages + empty state
@@ -2232,6 +2253,11 @@ def _chat_view(
                 *message_children,
                 id="ai-messages",
                 cls="ai-messages",
+                # A swapped-out poll bubble hands its finished request to the thread, so what
+                # lands in the thread is followed to its foot when the reader was at the foot
+                # (a reader who scrolled up stays where they are).
+                hx_on__before_swap="this.dataset.atFoot = celerpAiAtFoot();",
+                hx_on__after_request="if (this.dataset.atFoot === 'true') celerpAiScrollToFoot();",
             ),
             # Input area: text row + drop zone
             Form(
@@ -2265,8 +2291,8 @@ def _chat_view(
                         placeholder=t("msg.ask_anything_about_your_business_data", lang),
                         cls="ai-input__field",
                         autocomplete="off",
-                        onkeydown="celerpAiQueryKey(event)",
-                        oninput="celerpAiGrow(this)",
+                        onkeydown="celerpAiComposerKey(event)",
+                        oninput="celerpAiPromptChanged()",
                     ),
                     Button(t("btn.send", lang), type="submit", cls="btn btn--primary ai-input__send"),
                     Button(
@@ -2277,6 +2303,8 @@ def _chat_view(
                     ),
                     cls="ai-input__row",
                 ),
+                Div(f"0 / {MAX_PROMPT_CHARS}", id="ai-query-count", cls="ai-input__count",
+                    data_limit=str(MAX_PROMPT_CHARS)),
                 # Drop zone
                 Div(
                     Span(icon("folder"), cls="ai-chat-dropzone__icon"),
@@ -2367,7 +2395,10 @@ function celerpAiRefreshComposer() {
     var receiptReady = ids.length > 0 && ids.every(function(id) {
         return CELERP_AI_RECEIPT_FILES[id] === true;
     });
-    if (send) send.disabled = blocked;
+    // Send waits for a question: something typed, or files to read.
+    var query = document.getElementById('ai-query-input');
+    var empty = !(query && query.value.trim()) && ids.length === 0;
+    if (send) send.disabled = blocked || empty;
     if (receipts) receipts.disabled = blocked || !receiptReady;
     if (fileInput) fileInput.disabled = blocked;
     var zone = document.getElementById('ai-chat-dropzone');
@@ -2375,6 +2406,34 @@ function celerpAiRefreshComposer() {
         zone.classList.toggle('ai-chat-dropzone--disabled', blocked);
         zone.setAttribute('aria-disabled', blocked ? 'true' : 'false');
     }
+}
+
+// Enter sends, as the Send button does (and not while it is disabled); Shift+Enter
+// starts a new line; Ctrl/Cmd+Enter also sends. An Enter that confirms an input
+// method's word (Thai, Chinese, Japanese) belongs to the input method.
+function celerpAiComposerKey(e) {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    var form = document.getElementById('ai-chat-form');
+    var send = form && form.querySelector('.ai-input__send');
+    if (send && !send.disabled) form.requestSubmit(send);
+}
+
+// The prompt's length against the limit the API refuses past; a longer prompt is kept
+// as typed and marked, never cut short.
+function celerpAiCountPrompt() {
+    var count = document.getElementById('ai-query-count');
+    var field = document.getElementById('ai-query-input');
+    if (!count || !field) return;
+    var limit = Number(count.dataset.limit), length = Array.from(field.value).length;
+    count.textContent = length + ' / ' + limit;
+    count.classList.toggle('ai-input__count--over', length > limit);
+}
+
+// The prompt was typed in or filled in: its count and the Send button follow it.
+function celerpAiPromptChanged() {
+    celerpAiCountPrompt();
+    celerpAiRefreshComposer();
 }
 
 function celerpAiOpenFilePicker() {
@@ -2398,23 +2457,22 @@ function celerpAiBeforeRequest() {
         return celerpNode('span', {class: 'ai-typing__dot'});
     })));
     m.appendChild(typing);
-    m.scrollTop = m.scrollHeight;
+    celerpAiScrollToFoot();
 }
 
-// The query box grows with what is typed, up to its CSS max-height, then scrolls.
-function celerpAiGrow(el) {
-    el.style.height = 'auto';
-    // scrollHeight leaves out the border, which a border-box height includes.
-    el.style.height = (el.scrollHeight + el.offsetHeight - el.clientHeight) + 'px';
+// The thread shows its newest message: after a reply, and after a poll's answer lands.
+function celerpAiScrollToFoot() {
+    var m = document.getElementById('ai-messages');
+    if (m) m.scrollTop = m.scrollHeight;
 }
 
-// Enter sends (Ctrl/Cmd+Enter too, once); Shift+Enter is a new line.
-function celerpAiQueryKey(e) {
-    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
-    e.preventDefault();
-    var form = document.getElementById('ai-chat-form');
-    var send = form.querySelector('.ai-input__send');
-    if (send && !send.disabled) form.requestSubmit(send);
+// A thread opened or reloaded starts at its newest message.
+celerpAiScrollToFoot();
+window.addEventListener('load', celerpAiScrollToFoot);
+
+function celerpAiAtFoot() {
+    var m = document.getElementById('ai-messages');
+    return !m || m.scrollTop + m.clientHeight >= m.scrollHeight - 8;
 }
 
 function celerpAiFillQuery(text, needsFiles) {
@@ -2430,14 +2488,14 @@ function celerpAiFillQuery(text, needsFiles) {
             }
             var inp = document.getElementById('ai-query-input');
             inp.value = text;
-            celerpAiGrow(inp);
+            celerpAiPromptChanged();
             inp.focus();
             return;
         }
     }
     var inp = document.getElementById('ai-query-input');
     inp.value = text;
-    celerpAiGrow(inp);
+    celerpAiPromptChanged();
     inp.focus();
 }
 
@@ -2469,9 +2527,8 @@ function celerpAiRemoveChip(btn, fileId) {
 }
 
 function celerpAiResetForm() {
-    var query = document.getElementById('ai-query-input');
-    query.value = '';
-    celerpAiGrow(query);
+    document.getElementById('ai-query-input').value = '';
+    celerpAiCountPrompt();
     document.getElementById('ai-file-ids').value = '';
     document.getElementById('ai-file-input').value = '';
     document.getElementById('ai-file-chips').replaceChildren();
@@ -2486,8 +2543,7 @@ function celerpAiAfterRequest(event) {
     var xhr = event && event.detail && event.detail.xhr;
     if (xhr && xhr.getResponseHeader('X-AI-Clear-Composer') === '1') celerpAiResetForm();
     celerpAiRefreshComposer();
-    var m = document.getElementById('ai-messages');
-    if (m) m.scrollTop = m.scrollHeight;
+    celerpAiScrollToFoot();
 }
 
 // Drag-and-drop handlers on the drop zone

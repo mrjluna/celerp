@@ -23,6 +23,7 @@ import httpx
 import logging
 from ui.api_client import error_text
 from ui.i18n import t, get_lang, category_label
+from celerp.services.money import to_float
 
 try:
     from starlette.requests import Request
@@ -91,6 +92,7 @@ _FIELD_TYPE_MAP = {k: t for k, _label, t in _COMMON_FIELDS}
 # Default templates live in presets.py (shared with the API, which seeds them on first read).
 from .service import _SIZES, BARCODE_HEIGHT_DEFAULT, FIELD_NUMBERS, LABEL_NUMBERS, LabelNumberError, label_number, label_size, printable_template
 from .service import display_label as _svc_display_label
+from ui.components.attrs import tip_attrs
 from ui.components.encode import html_response, js_value, safe_url
 
 # The human-readable barcode number is a fallback for keying the code by hand, so it
@@ -639,19 +641,19 @@ def _templates_list(templates: list[dict], active_id: str | None = None) -> obje
                 cls=f"template-list-item{'  template-list-item--active' if is_active else ''}",
             ),
             Button(
-                "x",
+                icon("x"),
                 hx_delete=f"/settings/labels/{tid}",
                 hx_target="#label-settings-root",
                 hx_swap="outerHTML",
                 hx_confirm=t("labels.delete_template_confirm", name=tpl['name']),
                 cls="btn btn--sm btn--icon btn--danger",
-                title=t("btn.delete"),
+                **tip_attrs(t("btn.delete"), label=True),
             ),
             cls="template-list-entry",
         ))
     return Div(
         H3(t("page.templates"), cls="section-title"),
-        Ul(*items, cls="template-list") if items else P(t("label.no_templates_yet"), cls="text-muted"),
+        Ul(*items, cls="template-list") if items else P(t("label.no_templates_yet"), cls="empty-state"),
         Form(
             Input(name="name", placeholder=t("labels.new_template_name"), required=True, cls="form-input form-input--sm"),
             Button(t("btn._add"), type="submit", cls="btn btn--sm btn--primary"),
@@ -729,25 +731,25 @@ def _field_row_compact(
         ),
         Input(type="text", name=f"fields[{idx}][label]", value=label_val,
               cls="form-input form-input--sm fld-label fld-label-input",
-              placeholder=t("labels.display_label"), title=t("labels.display_label_hint"),
+              placeholder=t("labels.display_label"), **tip_attrs(t("labels.display_label_hint")),
               oninput="this._userEdited=true; labelEditorUpdatePreview()"),
-        Button(t("btn.u00d7"),
+        Button(icon("x"),
             type="button",
             onclick="this.closest('.field-row-compact').remove(); labelEditorUpdatePreview()",
             cls="btn btn--icon btn--danger",
-            title=t("labels.remove_field"),
+            **tip_attrs(t("labels.remove_field"), label=True),
         ),
         Input(type="hidden", name=f"fields[{idx}][type]", value=ftype, cls="fld-type"),
         Input(type="hidden", name=f"fields[{idx}][x]", value=field.get("x", ""), cls="fld-x"),
         Input(type="hidden", name=f"fields[{idx}][y]", value=field.get("y", ""), cls="fld-y"),
         Input(type="number", name=f"fields[{idx}][fontSize]", value=field.get("fontSize", ""),
               cls="form-input form-input--sm fld-fs",
-              **_limits("fontSize"), placeholder=t("labels.font_size"), title=t("labels.font_size_hint"),
+              **_limits("fontSize"), placeholder=t("labels.font_size"), **tip_attrs(t("labels.font_size_hint")),
               style="width:60px;" if is_text else "display:none;width:60px;",
               oninput="labelEditorUpdatePreview()"),
         Input(type="number", name=f"fields[{idx}][barcode_height]", value=field.get("barcode_height", ""),
               cls="form-input form-input--sm fld-bh",
-              **_limits("barcode_height"), placeholder=t("labels.bar_height"), title=t("labels.bar_height_hint"),
+              **_limits("barcode_height"), placeholder=t("labels.bar_height"), **tip_attrs(t("labels.bar_height_hint")),
               style="width:60px;" if ftype == "barcode" else "display:none;width:60px;",
               oninput="labelEditorUpdatePreview()"),
         # Bold has always been stored on the field and honoured by the renderers;
@@ -757,7 +759,7 @@ def _field_row_compact(
             Input(type="checkbox", name=f"fields[{idx}][bold]", value="true", cls="fld-bold",
                   checked=bool(field.get("bold")), onchange="labelEditorUpdatePreview()"),
             B("B"),
-            cls="fld-bold-wrap", title=t("labels.bold_hint"),
+            cls="fld-bold-wrap", **tip_attrs(t("labels.bold_hint")),
             style=None if is_text else "display:none;",
         ),
         cls="field-row-compact",
@@ -920,10 +922,12 @@ def _label_settings_root(
     ft = _ft()
     Div, Style = ft["Div"], ft["Style"]
     from ui.components.table import breadcrumbs
-    crumbs = breadcrumbs([("Inventory", "/inventory"), (ft["Span"](icon("settings"), t("settings_inventory.page_header")), "/settings/inventory"), ("Labels", None)])
+    from ui.components.shell import page_header
+    crumbs = breadcrumbs([(t("nav.inventory"), "/inventory"), (ft["Span"](icon("settings"), t("settings_inventory.page_header")), "/settings/inventory"), (t("nav.labels"), None)])
     return Div(
         Style(_LABELS_CSS, id="labels-css"),
         crumbs,
+        page_header(t("nav.labels")),
         _flash(flash, flash_kind) if flash else Div(),
         Div(
             _templates_list(templates, active_id),
@@ -933,6 +937,20 @@ def _label_settings_root(
         # SortableJS removed - drag-and-drop is on the canvas only
         id="label-settings-root",
     )
+
+
+async def _item_names(api_base: str, token: str | None, entity_ids: list[str]) -> list[str]:
+    """Each item's name (its SKU if it has none), in order; an item that cannot be read is left out."""
+    names: list[str] = []
+    async with httpx.AsyncClient(timeout=10) as c:
+        for eid in entity_ids:
+            try:
+                r = await c.get(f"{api_base}/items/{eid}", headers={"Authorization": f"Bearer {token}"})
+            except httpx.HTTPError:
+                continue
+            if r.status_code == 200 and (name := r.json().get("name") or r.json().get("sku")):
+                names.append(name)
+    return names
 
 
 async def _bulk_print_preview_page(entity_ids: list[str], templates: list[dict], api_base: str, token: str | None, request: object = None) -> object:
@@ -946,12 +964,13 @@ async def _bulk_print_preview_page(entity_ids: list[str], templates: list[dict],
 
     hidden_ids = [Input(type="hidden", name="selected", value=eid) for eid in entity_ids]
     template_opts = [Option(tpl["name"], value=tpl["id"]) for tpl in templates]
+    names = await _item_names(api_base, token, entity_ids[:5])
 
     return await base_shell(
         Div(
             H2(t("labels.print_labels_heading", n=len(entity_ids))),
-            P(t("labels.selected", ids=', '.join(entity_ids[:5]),
-              more=('...' if len(entity_ids) > 5 else ''))),
+            P(t("labels.selected", ids=', '.join(names), more=('...' if len(entity_ids) > 5 else '')))
+            if names else None,
             Form(
                 *hidden_ids,
                 Div(
@@ -1072,7 +1091,7 @@ def _printable_label_sheet(
             return 8.0
         if ftype == "qr":
             return 11.0
-        pt = float(fs) if fs not in (None, "") else 7.0
+        pt = to_float(fs) if fs not in (None, "") else 7.0
         if ftype == "barcode_text" and fs in (None, ""):
             pt = BARCODE_TEXT_DEFAULT_PT
         return max(1.6, pt * _PT_MM * _AUTO_LEAD)
@@ -1095,7 +1114,7 @@ def _printable_label_sheet(
             # stack — matching the editor preview, which positions saved fields and auto-stacks the rest.
             x, y = f.get("x"), f.get("y")
             if x is not None and y is not None:
-                left_mm, top_mm = float(x), float(y)
+                left_mm, top_mm = to_float(x), to_float(y)
             else:
                 left_mm, top_mm = 2.0, auto_y
                 auto_y += _auto_step(ftype, f.get("fontSize"))
@@ -1110,7 +1129,7 @@ def _printable_label_sheet(
                 # default size made it as large as the data lines and ate the vertical
                 # space the label needs for actual content. Default small; an explicit
                 # per-field size still wins.
-                fs_pt = float(fs) if fs not in (None, "") else BARCODE_TEXT_DEFAULT_PT
+                fs_pt = to_float(fs) if fs not in (None, "") else BARCODE_TEXT_DEFAULT_PT
                 field_lines.append(Div(Span(str(val), cls="bc-human", style=f"font-size:{fs_pt}pt;"),
                                        cls="label-field label-field--barcode-text", style=pos))
             elif ftype == "qr":
@@ -1119,7 +1138,7 @@ def _printable_label_sheet(
                 # Honor the designer's per-field font size (points) when set; otherwise the
                 # label-item default applies, so existing labels look exactly as before.
                 fs = f.get("fontSize")
-                fs_style = f"font-size:{float(fs)}pt;" if fs not in (None, "") else ""
+                fs_style = f"font-size:{to_float(fs)}pt;" if fs not in (None, "") else ""
                 # The field model and the PDF renderer have always honoured `bold`;
                 # the printed sheet dropped it, so a field marked bold in the designer
                 # still printed regular. Emit it here too.

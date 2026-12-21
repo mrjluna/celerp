@@ -7,6 +7,11 @@
       "reason": "date format hint, not prose"
     },
     {
+      "file": "ui/components/report_kit.py",
+      "text": "YYYY-MM-DD",
+      "reason": "date format hint, not prose"
+    },
+    {
       "file": "ui/components/table.py",
       "text": "{...} ct",
       "reason": "unit abbreviation (canonical, like a currency code)"
@@ -65,21 +70,6 @@
       "file": "ui/routes/settings_cloud.py",
       "text": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
       "reason": "example credential sample (AWS docs value)"
-    },
-    {
-      "file": "ui/routes/auth.py",
-      "text": "Celerp",
-      "reason": "brand name in the logo image alt text"
-    },
-    {
-      "file": "ui/routes/setup.py",
-      "text": "Celerp",
-      "reason": "brand name in the logo image alt text"
-    },
-    {
-      "file": "ui/components/shell.py",
-      "text": "Celerp",
-      "reason": "brand name in the logo image alt text"
     },
     {
       "file": "ui/routes/stars.py",

@@ -13,11 +13,13 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from fasthtml.common import *
 
 from celerp.services.update import CARD_REASONS, PIP_BLOCKERS, REASON_CODES, reason_key
-from ui.config import COOKIE_NAME, get_role
+from ui.config import COOKIE_NAME, get_claims, get_role
 from ui.i18n import t, get_lang, available_langs, lang_label, may_take, refusal_text, try_again_pattern
 from ui.components.doc_money import DOC_MONEY_JS
 from ui.components.encode import js_value, safe_url
+from ui.components.attrs import tip_attrs
 from ui.components.icons import icon
+from ui.components.branding import favicon_links, logo, sidebar_logos
 from ui.components.preview_confirm import preview_confirm_script
 from ui.components.table import searchable_select
 
@@ -361,8 +363,9 @@ document.addEventListener('htmx:afterRequest', function(e) {
   if (!hdr) return;
   try {
     var obj = JSON.parse(hdr);
-    // A toast sent with a redirect is shown on the page the redirect opens, not on this one.
-    if (obj.celerpToast && e.detail.xhr.getResponseHeader('HX-Redirect')) _celerpKeepToast(obj.celerpToast);
+    // A toast sent with a redirect or a page refresh is shown on the page that opens, not on this one.
+    var leaves = e.detail.xhr.getResponseHeader('HX-Redirect') || e.detail.xhr.getResponseHeader('HX-Refresh');
+    if (obj.celerpToast && leaves) _celerpKeepToast(obj.celerpToast);
     else if (obj.celerpToast) celerpToast(obj.celerpToast.message, obj.celerpToast.type || 'error', obj.celerpToast.persist, obj.celerpToast.action);
     if (obj.celerpRestoreCell) {
       // A refused change made in an always-open control shows the saved value again
@@ -968,12 +971,12 @@ function quietError(e) {
   return !!(el && el.closest && el.closest('[data-quiet-error]'));
 }
 
-/* A short plain-text or JSON {detail} reply already says what went wrong;
-   anything else (an HTML page, a long body) gets the general message. */
-function serverErrorText(xhr) {
-  if (!xhr) return '';
-  var type = xhr.getResponseHeader('Content-Type') || '';
-  var body = xhr.responseText || '';
+/* A short plain-text or JSON {detail} reply (its content type and body, read from htmx or
+   a fetch) already says what went wrong; anything else (an HTML page, a long body) gets
+   the general message. */
+function serverErrorText(type, body) {
+  type = type || '';
+  body = body || '';
   var text = '';
   if (type.indexOf('text/plain') === 0) {
     text = body;
@@ -986,7 +989,9 @@ function serverErrorText(xhr) {
 
 document.addEventListener('htmx:responseError', function(e) {
   if (quietError(e)) return;
-  showGlobalUiError(serverErrorText(e.detail && e.detail.xhr) || window.__shellI18n.requestFailed);
+  var xhr = e.detail && e.detail.xhr;
+  showGlobalUiError((xhr && serverErrorText(xhr.getResponseHeader('Content-Type'), xhr.responseText))
+                    || window.__shellI18n.requestFailed);
 });
 
 document.addEventListener('htmx:sendError', function(e) {
@@ -1049,7 +1054,8 @@ document.addEventListener('htmx:afterSettle', revealActiveTabs);
 
 
 _INFO_TIP_JS = """
-// One tooltip for every .info-tip icon (info_tip). It lives under <body> with fixed
+// One tooltip for every .info-tip icon (info_tip) and every control with a data-tip of its own
+// (tip_attrs). It lives under <body> with fixed
 // positioning, so no card's overflow can clip it: above the icon when there is room,
 // else below, and always pulled inside the viewport edges. It follows its icon wherever
 // the page moves it (followAnchor), and closes once the icon leaves the viewport. On touch screens a tap on the
@@ -1101,23 +1107,35 @@ _INFO_TIP_JS = """
     if (!owner.isConnected || r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) hide();
     else place();
   }
-  function tipOf(e) { return e.target && e.target.closest ? e.target.closest('.info-tip') : null; }
-  document.addEventListener('mouseover', function(e) { var t = tipOf(e); if (t && t !== owner) show(t); });
+  function tipOf(e) { return e.target && e.target.closest ? e.target.closest('[data-tip]') : null; }
+  document.addEventListener('mouseover', function(e) {
+    var t = tipOf(e), a = document.activeElement;
+    // Not over a field being edited inside the cell the tip explains.
+    if (t && t !== owner && !(a !== t && t.contains(a))) show(t);
+  });
   document.addEventListener('mouseout', function(e) {
     var t = tipOf(e);
     if (t && t === owner && !t.contains(e.relatedTarget) && document.activeElement !== t) hide();
   });
-  document.addEventListener('focusin', function(e) { var t = tipOf(e); if (t) show(t); });
+  // A control shows its tip when the keyboard reaches it, not when a click or a script focuses it.
+  // A clicked text field counts as :focus-visible too, so the last press is remembered.
+  var pointed = false;
+  document.addEventListener('focusin', function(e) {
+    var t = tipOf(e);
+    if (t && (t.classList.contains('info-tip') || (!pointed && e.target.matches(':focus-visible')))) show(t);
+  });
   document.addEventListener('focusout', function(e) { if (tipOf(e) === owner) hide(); });
-  document.addEventListener('keydown', function(e) { if (e.key === 'Escape') hide(); });
+  document.addEventListener('keydown', function(e) { pointed = false; if (e.key === 'Escape') hide(); });
   document.addEventListener('pointerdown', function(e) {
+    pointed = true;
     var t = tipOf(e);
     tapWasOpen = (t && e.pointerType === 'touch') ? (t === owner) : null;
-    if (!t) hide();
+    // Using a control ends its tip; an icon's tip stays until the click decides.
+    if (!t || !t.classList.contains('info-tip')) hide();
   }, true);
   document.addEventListener('click', function(e) {
     var t = tipOf(e);
-    if (!t) return;
+    if (!t || !t.classList.contains('info-tip')) return;
     // An icon inside a <label> must not also toggle the label's checkbox.
     e.preventDefault();
     if (tapWasOpen === null) return;
@@ -1328,6 +1346,10 @@ function _renderNotifs(data) {
     } else {
       badge.style.display = 'none';
     }
+    var bell = badge.closest('.notif-bell-btn');
+    var said = count > 0 ? window.__shellI18n.unreadNotifications.replace('{n}', count) : window.__shellI18n.notifications;
+    bell.setAttribute('aria-label', said);
+    bell.dataset.tip = said;
   }
   if (list) {
     if (!data.items || data.items.length === 0) {
@@ -1794,7 +1816,7 @@ document.addEventListener('DOMContentLoaded', function() {
 _STAR_CTA_JS = """
 // Decorative supporter chrome shares one request queue. Starting it after load keeps
 // these best-effort calls out of the page's interactive relay fan-out, while the cache
-// deduplicates /stars/badge when both the footer and supporter card need it.
+// deduplicates /stars/badge when both the top bar and supporter card need it.
 window.celerpStarFetch = window.celerpStarFetch || (function(){
   var cache = {};
   var queue = new Promise(function(resolve){
@@ -1832,21 +1854,11 @@ window.celerpUseDays = function(record){
   } catch (e) { return 0; }
 };
 (function(){
-  window.celerpStarFetch('/stars/cta?medium=footer').then(function(d){
-    var el = document.getElementById('star-cta');
-    if (!el || !d || !d.url) return;
-    var label = '\\u2605 ' + window.__shellI18n.starOnGithub;
-    if (d.show_count && d.count != null) label = '\\u2605 ' + d.count;  // proof/momentum: star count
-    el.textContent = label;
-    celerpSetUrl(el, 'href', d.url);
-    el.title = d.tooltip || window.__shellI18n.appreciateSupport;
-    el.style.display = '';
-  }).catch(function(){});
   window.celerpStarFetch('/stars/badge').then(function(d){
     var el = document.getElementById('supporter-badge');
     if (!el || !d || !d.badge) return;
     el.textContent = '\\u2605';            // just the gold star
-    el.title = d.badge.label;              // tooltip: e.g. "First Stargazers (#1)"
+    el.dataset.tip = d.badge.label;        // tooltip: e.g. "First Stargazers (#1)"
     el.style.display = '';
   }).catch(function(){});
 })();
@@ -1984,9 +1996,7 @@ def star_supporter_card() -> FT:
         Div(
             # Dismiss = X in the top-right corner.
             Button("×", id="star-card-dismiss", type="button", title=t("settings.dismiss"),
-                   aria_label=t("settings.dismiss"),
-                   style="position:absolute;top:10px;right:14px;background:none;border:none;"
-                         "font-size:24px;line-height:1;cursor:pointer;color:#999;padding:0"),
+                   aria_label=t("settings.dismiss")),
             # Header IS the link to the repo (gold star + the relay-hydrated ask).
             H3(
                 A(Span("★ ", style=gold), Span("", id="star-card-headline"),
@@ -2013,8 +2023,7 @@ def star_supporter_card() -> FT:
             id="star-supporter-card",
             data_fallback_headline=fallback_headline,
             data_fallback_thanks_headline=fallback_thanks_headline,
-            style="display:none;position:relative;margin:16px 0;padding:28px 32px;"
-                  "border:1px solid #d4af37;border-radius:10px;text-align:center",
+            style="display:none",
         ),
         Script(js),
     )
@@ -2224,7 +2233,7 @@ _STICKY_HEADER_JS = """
   window.addEventListener('beforeprint', function(){ printing = true; unpinAll(); });
   window.addEventListener('afterprint', function(){ printing = false; onScroll(); });
 
-  mo = new MutationObserver(onFull);
+  mo = new MutationObserver(function(records){ if(!celerpScrollCueOnly(records)) onFull(); });
   // attributes:true catches a column-resize style write on a th; the controller's own writes
   // never re-fire it because pauseObserver disconnects the observer for the duration of each pass.
   function observe(){ if(mo && document.body) mo.observe(document.body, {childList:true, subtree:true, attributes:true}); }
@@ -2263,6 +2272,15 @@ _STICKY_HEADER_JS = """
   }
   document.addEventListener('DOMContentLoaded', watch);
   document.addEventListener('htmx:afterSwap', watch);
+  // True when a batch of DOM changes is only this cue moving or toggling its shades (the box's
+  // style and class, written by update above), which changes no column: observers that
+  // re-measure a table skip it, or every scroll re-measures.
+  window.celerpScrollCueOnly = function(records){
+    return records.every(function(r){
+      return r.type === 'attributes' && (r.attributeName === 'style' || r.attributeName === 'class')
+        && !!r.target.dataset && !!r.target.dataset.scrollCue;
+    });
+  };
 })();
 """
 
@@ -2286,7 +2304,7 @@ def _update_text_key(key: str) -> str:
 def _shell_js_i18n(lang: str = "en") -> dict:
     """Translated strings the static JS bundle needs (R2): resolved here at render
     time and handed to the client as a single config object, never spliced into
-    the JS source. Read by _CLIENT_JS, _NOTIFICATION_JS, _STAR_CTA_JS and
+    the JS source. Read by _CLIENT_JS, _NOTIFICATION_JS and
     _LIST_HINT_JS; the config is injected by client_scripts, before any of them."""
     return {
         "copied": t("shell.copied", lang),
@@ -2297,6 +2315,8 @@ def _shell_js_i18n(lang: str = "en") -> dict:
         "requestFailed": t("shell.request_failed", lang),
         "networkError": t("shell.network_error", lang),
         "markAsRead": t("shell.mark_as_read", lang),
+        "notifications": t("msg.notifications", lang),
+        "unreadNotifications": t("shell.unread_notifications", lang),
         "noNotifications": t("shell.no_notifications", lang),
         "upToDate": t("shell.up_to_date", lang),
         "downloadingVersion": t("shell.js_downloading_version", lang),
@@ -2318,8 +2338,6 @@ def _shell_js_i18n(lang: str = "en") -> dict:
         "updateResultRollbackFailed": t("shell.update_result_rollback_failed", lang),
         "updateBlocked": {code: t(f"shell.update_blocked_{code}", lang) for code in CARD_REASONS},
         "updateReasons": {code: t(reason_key(code), lang) for code in REASON_CODES},
-        "starOnGithub": t("shell.star_on_github", lang),
-        "appreciateSupport": t("shell.appreciate_support", lang),
         "importHint": t("shell.import_hint", lang),
         "demoHint": t("shell.demo_hint", lang),
         "close": t("btn.close", lang),
@@ -2406,15 +2424,6 @@ def client_scripts(lang: str = "en", request=None) -> list:
     ]
 
 
-def _favicon_links() -> tuple[FT, ...]:
-    """The Celerp shield icon set, made from the same master as the desktop app icon."""
-    return (
-        Link(rel="icon", type="image/x-icon", href="/static/favicon.ico"),
-        Link(rel="icon", type="image/png", sizes="32x32", href="/static/favicon-32x32.png"),
-        Link(rel="apple-touch-icon", sizes="180x180", href="/static/apple-touch-icon.png"),
-    )
-
-
 def _redirect_notice(request, lang: str) -> list:
     """Why the caller was sent here, on whichever page answers the redirect: the
     dashboard, or the page standing in for it where the company turned it off
@@ -2475,7 +2484,7 @@ def _shell_document(*content, nav: FT, title: str = "Celerp", companies: list[di
         Meta(charset="utf-8"),
         Meta(name="viewport", content="width=device-width, initial-scale=1"),
         Title(title),
-        *_favicon_links(),
+        *favicon_links(),
         Link(rel="stylesheet", href=f"/static/app.css?v={_CSS_VER}"),
         *client_scripts(lang, request),
         Script(ESC_BLURS_FIELD),
@@ -2512,9 +2521,6 @@ def _shell_document(*content, nav: FT, title: str = "Celerp", companies: list[di
                     Footer(
                         A(t("msg.powered_by", lang), href="https://www.celerp.com", target="_blank",
                           cls="brand-footer-link"),
-                        A("", id="star-cta", href="#", target="_blank", rel="noopener",
-                          cls="brand-footer-link",
-                          style="display:none;margin-left:16px;color:#d4af37;font-weight:600"),
                         cls="brand-footer",
                     ),
                     cls="content-area",
@@ -2532,15 +2538,12 @@ def _minimal_sidebar() -> FT:
     Used by `minimal_shell` for pages rendered with no authorization context, so no
     permission-dependent nav is ever computed or shown."""
     return Nav(
-        Div(
-            A(Img(src="/static/logo.png", alt="Celerp", cls="sidebar-logo"), href="/dashboard"),
-            cls="sidebar-logo-wrap",
-        ),
+        sidebar_logos(),
         cls="sidebar",
     )
 
 
-async def base_shell(*content, title: str = "Celerp", nav_active: str = "", companies: list[dict] | None = None, extra_head: list | None = None, lang: str = "en", request=None, company_settings: dict | None = None, help_path: str | None = None) -> FT:
+async def base_shell(*content, title: str = "Celerp", nav_active: str = "", companies: list[dict] | None = None, extra_head: list | None = None, lang: str = "en", request=None, company_settings: dict | None = None, company_name: str | None = None, help_path: str | None = None) -> FT:
     """Outer chrome: permission-filtered sidebar nav + top header + content area.
 
     ``help_path`` is the screen the top bar Help panel looks up, for a page whose
@@ -2548,18 +2551,22 @@ async def base_shell(*content, title: str = "Celerp", nav_active: str = "", comp
     the panel uses the browser's address."""
     from ui.config import get_token
     role = get_role(request) if request is not None else "owner"
-    if company_settings is None:
-        company_settings = {}
+    # A company with its own logo needs its name too (the logo's alt text), so a page that has
+    # read only the settings still gets both.
+    if company_settings is None or (company_settings.get("logo") and company_name is None):
+        company_settings = company_settings or {}
         if request is not None and (_tok := get_token(request)):
             try:
                 import ui.api_client as _api
                 _co = await _api.get_company(_tok)
-                company_settings = (_co.get("settings") if isinstance(_co, dict) else {}) or {}
+                company_settings = _co.get("settings") or {}
+                company_name = _co.get("name")
             except Exception:
-                company_settings = {}
+                pass
     if request is not None:
         lang = get_lang(request)
-    sidebar = _sidebar(nav_active, lang=lang, role=role, request=request, settings=company_settings)
+    sidebar = _sidebar(nav_active, lang=lang, role=role, request=request, settings=company_settings,
+                       company_name=company_name or "")
     return _shell_document(
         *await _recovery_outcome_notice(request), *content, nav=sidebar, title=title, companies=companies,
         extra_head=extra_head, lang=lang, request=request, help_path=help_path,
@@ -2673,6 +2680,22 @@ def search_help(lang: str = "en", panel_id: str = "global-search-help-panel") ->
     )
 
 
+def relay_status_dot(info: dict, lang: str = "en") -> FT:
+    """The dot beside the account email: green while remote access is connected, with a link to
+    the public address, else red with a link to the Remote Access settings. Its tooltip says which."""
+    public_url = info.get("public_url") or ""
+    connected = bool(info.get("connected"))
+    if connected and public_url:
+        text, href, target = f"{t('msg.relay_connected', lang)}: {public_url}", public_url, "_blank"
+    else:
+        text, href, target = t("msg.relay_not_connected", lang), "/settings/cloud", "_self"
+    return Span(
+        A(Span(cls=f"relay-dot relay-dot--{'on' if connected else 'off'}"), href=safe_url(href), target=target,
+          cls="relay-dot-link", onclick="event.stopPropagation()", **tip_attrs(text, label=True)),
+        id="relay-dot-wrap",
+    )
+
+
 def _topbar(companies: list[dict], lang: str = "en", user_email: str | None = None, relay_info: dict | None = None, help_path: str | None = None) -> FT:
     """Top bar with hamburger toggle, global search, and optional company switcher."""
     parts: list[FT] = [
@@ -2738,7 +2761,7 @@ def _topbar(companies: list[dict], lang: str = "en", user_email: str | None = No
                 Span("", id="notif-badge", cls="notif-badge", style="display:none;"),
                 cls="notif-bell-btn",
                 type="button",
-                aria_label=t("msg.notifications", lang),
+                **tip_attrs(t("msg.notifications", lang), label=True),
                 onclick="toggleNotifPanel()",
             ),
             Div(
@@ -2804,28 +2827,11 @@ def _topbar(companies: list[dict], lang: str = "en", user_email: str | None = No
     )
     # User email + relay indicator + logout dropdown
     if user_email:
-        relay_known = relay_info is not None
-        _ri = relay_info or {}
-        connected = bool(_ri.get("connected"))
-        public_url = _ri.get("public_url") or ""
-        dot_cls = "relay-dot relay-dot--on" if connected else "relay-dot relay-dot--off"
-        if connected and public_url:
-            dot_title = f"{t('msg.relay_connected', lang)}: {public_url}"
-            dot_href = public_url
-            dot_target = "_blank"
-        else:
-            dot_title = t("msg.relay_not_connected", lang)
-            dot_href = "/settings/cloud"
-            dot_target = "_self"
-        if relay_known:
-            relay_dot = Span(
-                A(Span(cls=dot_cls, title=dot_title), href=safe_url(dot_href), target=dot_target,
-                  cls="relay-dot-link", onclick="event.stopPropagation()"),
-                id="relay-dot-wrap",
-            )
+        if relay_info is not None:
+            relay_dot = relay_status_dot(relay_info, lang)
         else:
             relay_dot = Span(
-                Span(cls="relay-dot relay-dot--off", title=""),
+                Span(cls="relay-dot relay-dot--off"),
                 id="relay-dot-wrap",
                 hx_get="/topbar-relay-status",
                 hx_trigger="load",
@@ -2836,7 +2842,7 @@ def _topbar(companies: list[dict], lang: str = "en", user_email: str | None = No
             Div(
                 # Email pill = dropdown trigger
                 Div(
-                    Span("", id="supporter-badge", cls="supporter-badge", title="",
+                    Span("", id="supporter-badge", cls="supporter-badge",
                          style="display:none;margin-right:8px;color:#d4af37;font-size:12px"),
                     Span(user_email, cls="user-menu__email-text"),
                     cls="user-menu__trigger",
@@ -2932,9 +2938,13 @@ _USER_MENU_JS = """
 
 _SIDEBAR_JS = """
 (function(){
-  var KEY = 'celerp_sidebar_groups';
+  var KEY = 'celerp_sidebar_groups:' + (document.getElementById('sidebar').dataset.user || '');
   function saved() { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch(e) { return {}; } }
   function persist(state) { localStorage.setItem(KEY, JSON.stringify(state)); }
+  var sb = document.querySelector('.sidebar');
+  /* Groups open at their final height on load (no slide), so the active link is measured
+     where it will stay; the slide is only for a person's own open and close. */
+  if (sb) sb.classList.add('sidebar--loading');
   document.querySelectorAll('.sidebar-group').forEach(function(g) {
     var key = g.dataset.group;
     var state = saved();
@@ -2944,19 +2954,19 @@ _SIDEBAR_JS = """
     } else {
       g.classList.remove('sidebar-group--open');
     }
-    // Arrow toggles open/close; settings link navigates normally
+    // The chevron opens and closes the group; so does the whole header when its title is not a link.
     var arrow = g.querySelector('.sidebar-group-arrow');
     if (arrow) {
-      arrow.addEventListener('click', function(e) {
-        e.stopPropagation();
-        g.classList.toggle('sidebar-group--open');
+      var say = function() { arrow.setAttribute('aria-expanded', String(g.classList.contains('sidebar-group--open'))); };
+      say();
+      (g.querySelector('.sidebar-group-settings-link') ? arrow : arrow.parentElement).addEventListener('click', function() {
+        g.classList.toggle('sidebar-group--open'); say();
         var s = Object.assign({}, saved()); s[key] = g.classList.contains('sidebar-group--open'); persist(s);
       });
     }
   });
   /* Mobile hamburger */
   var btn = document.querySelector('.sidebar-toggle');
-  var sb = document.querySelector('.sidebar');
   if (btn && sb) btn.addEventListener('click', function() { sb.classList.toggle('sidebar--open'); });
   /* Bring the active nav item into view when its group sits below the fold on a short viewport.
      Adjusts only the sidebar's own scroll (never the window), and only when off-screen. */
@@ -2967,6 +2977,7 @@ _SIDEBAR_JS = """
       sb.scrollTop += (lr.top - sr.top) - (sr.height - lr.height) / 2;
     }
   }
+  if (sb) { void sb.offsetHeight; sb.classList.remove('sidebar--loading'); }
 })();
 """
 
@@ -3113,7 +3124,8 @@ def menu_pages(settings: dict | None, role: str, lang: str) -> list[tuple[str, s
     return pages
 
 
-def _sidebar(active: str, lang: str = "en", role: str = "owner", request=None, settings: dict | None = None) -> FT:
+def _sidebar(active: str, lang: str = "en", role: str = "owner", request=None, settings: dict | None = None,
+             company_name: str = "") -> FT:
     """Build sidebar entirely from module nav slots + kernel entries."""
     from collections import defaultdict
 
@@ -3159,7 +3171,9 @@ def _sidebar(active: str, lang: str = "en", role: str = "owner", request=None, s
         settings_href = next((i["settings_href"] for i in items if i.get("settings_href")), None)
         # Every group header lines up the same way: icon and label together on the left, the
         # chevron (an icon like the rest of the menu) on the right.
-        arrow = Span(icon("chevron-down"), cls="sidebar-group-arrow")
+        items_id = f"sidebar-items-{group_key}"
+        arrow = Button(icon("chevron-down"), type="button", cls="sidebar-group-arrow", aria_label=group_label,
+                       aria_expanded="true" if is_active_group else "false", aria_controls=items_id)
         if settings_href:
             header = Div(
                 A(_menu_icon(group_icons.get(group, "folder")), group_label, href=safe_url(settings_href),
@@ -3176,7 +3190,7 @@ def _sidebar(active: str, lang: str = "en", role: str = "owner", request=None, s
         sections.append(
             Div(
                 header,
-                Div(*[_link(i) for i in items], cls="sidebar-group-items"),
+                Div(*[_link(i) for i in items], id=items_id, cls="sidebar-group-items"),
                 cls=f"sidebar-group {'sidebar-group--active sidebar-group--open' if is_active_group else ''}",
                 data_group=group_key,
             )
@@ -3196,14 +3210,11 @@ def _sidebar(active: str, lang: str = "en", role: str = "owner", request=None, s
 
     settings_link = [
         A(Span(icon(icon_name), cls="nav-link__icon"), t(label_key, lang), href=safe_url(href),
-          title=t(tip_key, lang), cls=f"nav-link {'nav-link--active' if active == key else ''}")
+          data_tip=t(tip_key, lang), cls=f"nav-link {'nav-link--active' if active == key else ''}")
         for key, href, label_key, tip_key, icon_name in _footer_links(settings, role)
     ]
     return Nav(
-        Div(
-            A(Img(src="/static/logo.png", alt="Celerp", cls="sidebar-logo"), href="/dashboard"),
-            cls="sidebar-logo-wrap",
-        ),
+        sidebar_logos(settings, company_name),
         *sections,
         *empty_state,
         Div(
@@ -3213,6 +3224,8 @@ def _sidebar(active: str, lang: str = "en", role: str = "owner", request=None, s
         Script(_SIDEBAR_JS),
         id="sidebar",
         cls="sidebar",
+        # The open groups are kept per signed-in user, not per browser.
+        data_user=str(get_claims(request).get("sub") or "") if request is not None else "",
     )
 
 
@@ -3223,7 +3236,7 @@ def auth_shell(*content, title: str = "Celerp") -> FT:
             Meta(charset="utf-8"),
             Meta(name="viewport", content="width=device-width, initial-scale=1"),
             Title(title),
-            *_favicon_links(),
+            *favicon_links(),
             Link(rel="stylesheet", href=f"/static/app.css?v={_CSS_VER}"),
             Script(ESC_BLURS_FIELD),
         ),
@@ -3361,15 +3374,17 @@ def load_error(message: str, lang: str = "en", *, href: str | None = None,
 
 def page_header(title: str, *actions: FT, summary: str | FT = "") -> FT:
     """Title and actions; a summary (str or FT) adds a muted line under the title. Without one
-    the markup is exactly what it always was (the report goldens hold it)."""
+    the markup is exactly what it always was (the report goldens hold it). Actions are positional:
+    published modules (the module template among them) call page_header(title, *actions)."""
+    action_slot = Div(*actions, cls="page-actions")
     if not summary:
         return Div(
             H1(title, cls="page-title"),
-            Div(*actions, cls="page-actions"),
+            action_slot,
             cls="page-header",
         )
     return Div(
         Div(H1(title, cls="page-title"), Div(summary, cls="page-subtitle"), cls="page-heading"),
-        Div(*actions, cls="page-actions"),
+        action_slot,
         cls="page-header",
     )

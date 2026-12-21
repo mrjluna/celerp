@@ -27,6 +27,8 @@ import celerp.ai.service as ai_service
 from celerp.ai.llm import ModelResult
 from celerp_ai.ui_routes import QUESTION_POLL_S
 
+from .conftest import htmx_idle
+
 pytestmark = [pytest.mark.browser, pytest.mark.usefixtures("tools_open_when_called")]
 
 
@@ -205,7 +207,8 @@ def test_sidebar_link_opens_thread(page: Page, ui_server):
     expect(page.locator(".ai-msg--user")).to_contain_text("how is my stock")
 
 
-def test_action_card_confirm_success(page: Page, ui_server, item_create_cap, api):
+def test_action_card_confirm_success(page: Page, ui_server, item_create_cap, company_with_books):
+    api = company_with_books
     _SCRIPT.append(_mutation(
         item_create_cap, {"name": "Agent Widget", "sell_by": "piece"},
         "I'll add that once you confirm.",
@@ -228,7 +231,7 @@ def test_action_card_confirm_success(page: Page, ui_server, item_create_cap, api
     assert "Agent Widget" in names
 
 
-def test_action_card_confirm_twice_shows_expired(page: Page, ui_server, item_create_cap):
+def test_action_card_confirm_twice_shows_expired(page: Page, ui_server, item_create_cap, company_with_books):
     _SCRIPT.append(_mutation(
         item_create_cap, {"name": "Twice Widget", "sell_by": "piece"},
         "Confirm to add it.",
@@ -259,7 +262,7 @@ def test_action_card_confirm_twice_shows_expired(page: Page, ui_server, item_cre
     assert "already handled or has expired" in resp.text()
 
 
-def test_action_card_dismiss_removes_card(page: Page, ui_server, item_create_cap):
+def test_action_card_dismiss_removes_card(page: Page, ui_server, item_create_cap, company_with_books):
     _SCRIPT.append(_mutation(
         item_create_cap, {"name": "Dismissed Widget", "sell_by": "piece"},
         "Confirm to add it.",
@@ -309,7 +312,7 @@ _VIEWPORTS = [(1440, 900), (390, 844)]
 
 
 @pytest.mark.parametrize("width,height", _VIEWPORTS)
-def test_no_horizontal_overflow_at_1440_and_390(page: Page, ui_server, item_create_cap,
+def test_no_horizontal_overflow_at_1440_and_390(page: Page, ui_server, item_create_cap, company_with_books,
                                                  width, height):
     page.set_viewport_size({"width": width, "height": height})
     _SCRIPT.append(_mutation(
@@ -329,7 +332,30 @@ def test_no_horizontal_overflow_at_1440_and_390(page: Page, ui_server, item_crea
     assert overflow <= 0, f"horizontal overflow of {overflow}px at {width}x{height}"
 
 
-def test_action_card_within_message_column(page: Page, ui_server, item_create_cap):
+@pytest.mark.parametrize("width,height", _VIEWPORTS)
+def test_reply_table_renders_inside_its_bubble(page: Page, ui_server, width, height):
+    """A reply's Markdown table is a table that stays inside its bubble (a wide one
+    scrolls inside it), with its bold text bold, at desktop and phone widths."""
+    page.set_viewport_size({"width": width, "height": height})
+    rows = "\n".join(f"| Item {i} with a long descriptive name | Warehouse {i} | {i * 1000}.00 |"
+                     for i in range(1, 5))
+    _SCRIPT.append(_answer("**Stock** by location:\n\n| Item | Location | Value |\n|---|---|---:|\n"
+                           + rows + "\n\nThat is all of it."))
+    _open_chat(page, ui_server)
+    _send(page, "stock by location")
+
+    reply = page.locator(".ai-msg--ai").last
+    expect(reply.locator("table tbody tr")).to_have_count(4)
+    expect(reply.locator("strong")).to_have_text("Stock")
+    expect(reply).not_to_contain_text("|---")
+    table_box, reply_box = reply.locator("table").bounding_box(), reply.bounding_box()
+    assert table_box["x"] + table_box["width"] <= reply_box["x"] + reply_box["width"] + 1
+    overflow = page.evaluate(
+        "() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    assert overflow <= 0, f"horizontal overflow of {overflow}px at {width}x{height}"
+
+
+def test_action_card_within_message_column(page: Page, ui_server, item_create_cap, company_with_books):
     _SCRIPT.append(_mutation(
         item_create_cap, {"name": "Column Widget", "sell_by": "piece"},
         "I'll add that once you confirm.",
@@ -343,6 +369,58 @@ def test_action_card_within_message_column(page: Page, ui_server, item_create_ca
     main_box = page.locator(".ai-chat__main").bounding_box()
     assert card_box["x"] >= main_box["x"] - 2
     assert card_box["x"] + card_box["width"] <= main_box["x"] + main_box["width"] + 2
+
+
+def test_a_proposal_card_that_arrives_is_scrolled_into_view_to_its_foot(page: Page, ui_server, item_create_cap, company_with_books):
+    """A card lands in the thread at the question's poll; the thread follows it to its foot,
+    so Confirm and Dismiss are on screen, not under the composer. A reply that only answers
+    keeps the thread at its foot the same way."""
+    page.set_viewport_size({"width": 1280, "height": 720})
+    _SCRIPT.append(_answer("\n\n".join(f"Line {n} of a long answer." for n in range(40))))
+    _SCRIPT.append(_mutation(item_create_cap, {"name": "Scrolled Widget", "sell_by": "piece"},
+                             "I'll add that once you confirm."))
+    _open_chat(page, ui_server)
+    at_foot = """() => { const m = document.getElementById('ai-messages');
+                         return m.scrollHeight > m.clientHeight && m.scrollTop + m.clientHeight >= m.scrollHeight - 2; }"""
+
+    _send(page, "tell me something long")
+    expect(page.locator(".ai-msg--ai", has_text="Line 39 of a long answer.")).to_be_attached()
+    page.wait_for_function(at_foot)
+
+    _send(page, "add a scrolled widget")
+    card = page.locator(".ai-action__card", has_text="Scrolled Widget")
+    expect(card).to_be_attached()
+    page.wait_for_function(at_foot)
+    thread = page.locator("#ai-messages").bounding_box()
+    for name in ("Confirm", "Dismiss"):
+        button = card.get_by_role("button", name=name).bounding_box()
+        assert thread["y"] <= button["y"] and button["y"] + button["height"] <= thread["y"] + thread["height"], (
+            f"{name} is outside the thread's view: {button} in {thread}")
+
+
+def test_a_reader_scrolled_up_in_the_thread_stays_when_an_answer_lands(page: Page, ui_server):
+    """The thread follows a poll's answer to its foot only for a reader at the foot; a reader
+    who scrolled up to read an earlier message is left where they are."""
+    page.set_viewport_size({"width": 1280, "height": 720})
+    _SCRIPT.append(_answer("\n\n".join(f"Line {n} of a long answer." for n in range(40))))
+    _SCRIPT.append(_answer("The second answer."))
+    _open_chat(page, ui_server)
+    _send(page, "tell me something long")
+    expect(page.locator(".ai-msg--ai", has_text="Line 39 of a long answer.")).to_be_attached()
+
+    held: list = []
+    page.route("**/ai/question-ui**", lambda route: held.append(route))
+    with page.expect_request("**/ai/question-ui**"):
+        _send(page, "and one more thing")
+    for _ in range(50):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    page.evaluate("document.getElementById('ai-messages').scrollTop = 0")
+    held[0].continue_()
+    expect(page.locator(".ai-msg--ai", has_text="The second answer.")).to_be_attached()
+    htmx_idle(page)
+    assert page.evaluate("document.getElementById('ai-messages').scrollTop") == 0
 
 
 def test_sidebar_header_input_layout_intact(page: Page, ui_server):
@@ -367,7 +445,7 @@ def test_sidebar_header_input_layout_intact(page: Page, ui_server):
     assert inp["y"] >= header["y"] + header["height"] - 2
 
 
-def test_bulk_card_lists_every_record_in_a_scrolling_box(page: Page, ui_server, agent_caps):
+def test_bulk_card_lists_every_record_in_a_scrolling_box(page: Page, ui_server, agent_caps, company_with_books):
     """A propose_for_each card at its largest set shows every record and the values it
     writes in a box that scrolls on the page, amounts right-aligned under their header."""
     rule = agent_caps[("PATCH", "/accounting/rules/{rule_id}")]["name"]
@@ -392,7 +470,7 @@ def test_bulk_card_lists_every_record_in_a_scrolling_box(page: Page, ui_server, 
     expect(rows.last).to_contain_text("RENT-0199")
 
 
-def test_bulk_card_wide_records_scroll_inside_their_own_box_not_the_page(page: Page, ui_server, agent_caps):
+def test_bulk_card_wide_records_scroll_inside_their_own_box_not_the_page(page: Page, ui_server, agent_caps, company_with_books):
     """A for_each table with enough columns to need horizontal scrolling scrolls inside
     its own box; it never pushes the page itself wider than the viewport."""
     rule = agent_caps[("PATCH", "/accounting/rules/{rule_id}")]["name"]
@@ -416,7 +494,7 @@ def test_bulk_card_wide_records_scroll_inside_their_own_box_not_the_page(page: P
     assert overflow <= 0, f"horizontal overflow of {overflow}px"
 
 
-def test_bulk_confirm_updates_only_the_selected_row_whatever_the_call_ids_hold(page: Page, ui_server, item_create_cap,
+def test_bulk_confirm_updates_only_the_selected_row_whatever_the_call_ids_hold(page: Page, ui_server, item_create_cap, company_with_books,
                                                                                agent_caps, monkeypatch):
     """A model may name its tool calls with spaces and selector characters; the review
     table still swaps the outcome into the row that was confirmed and no other."""
@@ -449,3 +527,177 @@ def test_bulk_confirm_updates_only_the_selected_row_whatever_the_call_ids_hold(p
         if n != 1:
             expect(rows.nth(n).locator(".bulk-select")).to_have_count(1)
             expect(rows.nth(n).locator(".ai-action-table__status")).not_to_contain_text("Applied")
+
+
+# ── Chat layout (GEN-057) ──────────────────────────────────────────────────────
+
+def _page_overflow(page: Page) -> int:
+    return page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
+
+
+_THREAD_AT_END = ("() => { const m = document.getElementById('ai-messages'); "
+                  "return m.scrollHeight - m.scrollTop - m.clientHeight < 2; }")
+
+
+def _add_bubbles(page: Page, n: int) -> None:
+    """Messages arriving in the thread, as a polled reply or a job's progress adds them."""
+    page.evaluate("""n => { const m = document.getElementById('ai-messages');
+        for (let i = 0; i < n; i++) { const d = document.createElement('div');
+          d.className = 'ai-msg ai-msg--ai'; d.textContent = 'line ' + i; m.appendChild(d); } }""", n)
+
+
+def _scroll_thread(page: Page, to: str) -> None:
+    page.locator("#ai-messages").evaluate(
+        "(m, to) => { m.scrollTop = to === 'top' ? 0 : m.scrollHeight; m.dispatchEvent(new Event('scroll')); }", to)
+
+
+@pytest.mark.parametrize("width,height", _VIEWPORTS)
+def test_the_header_starts_a_new_chat(page: Page, ui_server, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    _SCRIPT.append(_answer("First thread."))
+    _open_chat(page, ui_server)
+    _send(page, "first question")
+    page.wait_for_url("**/ai?conversation=*")
+    new = page.locator(".ai-chat__header .ai-chat__new")
+    expect(new).to_be_visible()
+    expect(new).to_have_attribute("href", "/ai")
+    box = new.bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= width
+    new.click()
+    page.wait_for_url("**/ai")
+    expect(page.locator("#ai-empty-state")).to_be_visible()
+
+
+@pytest.mark.parametrize("width,height", _VIEWPORTS)
+def test_sending_a_question_brings_the_thread_to_its_end(page: Page, ui_server, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    _open_chat(page, ui_server)
+    _add_bubbles(page, 60)
+    # Sending a question goes to the end, whatever the reader was looking at.
+    _scroll_thread(page, "top")
+    _SCRIPT.append(_answer("A reply to what I asked."))
+    _send(page, "my question")
+    expect(page.locator(".ai-msg--ai").last).to_contain_text("A reply to what I asked.")
+    page.wait_for_function(_THREAD_AT_END)
+    form = page.locator("#ai-chat-form").bounding_box()
+    assert form["y"] + form["height"] <= height
+    assert _page_overflow(page) <= 0
+
+
+def test_a_reloaded_long_thread_opens_at_its_newest_message(page: Page, ui_server):
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _SCRIPT.extend(_answer("Answer %d.\n\n" % i + "A paragraph of reply text. " * 30) for i in range(5))
+    _open_chat(page, ui_server)
+    for i in range(5):
+        _send(page, f"question {i}")
+        expect(page.locator(".ai-msg--ai").last).to_contain_text(f"Answer {i}.")
+    page.wait_for_url("**/ai?conversation=*")
+    page.reload(wait_until="load")
+    assert page.locator("#ai-messages").evaluate("m => m.scrollHeight > m.clientHeight")
+    page.wait_for_function(_THREAD_AT_END)
+
+
+def test_send_waits_for_a_question(page: Page, ui_server):
+    """Send is off while the box is empty or blank and on once a question is typed;
+    Enter on an empty box sends nothing."""
+    _open_chat(page, ui_server)
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if r.method == "POST" and "/ai/chat" in r.url else None)
+    send = page.locator(".ai-input__send")
+    box = page.locator("#ai-query-input")
+    expect(send).to_be_disabled()
+    box.press("Enter")
+    box.fill("   ")
+    expect(send).to_be_disabled()
+    box.fill("how is stock")
+    expect(send).to_be_enabled()
+    box.fill("")
+    expect(send).to_be_disabled()
+    page.wait_for_timeout(300)
+    assert sent == []
+
+
+def test_an_empty_state_suggestion_enables_send(page: Page, ui_server):
+    _open_chat(page, ui_server)
+    expect(page.locator(".ai-input__send")).to_be_disabled()
+    card = page.locator(".ai-empty-state__card").filter(has_not_text="receipt").first
+    card.click()
+    expect(page.locator("#ai-query-input")).not_to_have_value("")
+    expect(page.locator(".ai-input__send")).to_be_enabled()
+
+
+@pytest.mark.parametrize("width,height", _VIEWPORTS)
+def test_a_long_paste_scrolls_inside_the_box(page: Page, ui_server, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    _open_chat(page, ui_server)
+    box = page.locator("#ai-query-input")
+    box.fill("\n".join(f"line {i} " + "word " * 40 for i in range(200)))
+    assert box.evaluate("e => e.scrollHeight > e.clientHeight")
+    assert box.evaluate("e => e.getBoundingClientRect().height <= parseFloat(getComputedStyle(e).maxHeight) + 1")
+    expect(page.locator(".ai-input__send")).to_be_enabled()
+    form = page.locator("#ai-chat-form").bounding_box()
+    assert form["y"] + form["height"] <= height
+    assert _page_overflow(page) <= 0
+
+
+@pytest.mark.parametrize("width,height", _VIEWPORTS)
+def test_wide_tables_and_code_scroll_inside_the_reply(page: Page, ui_server, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    head = " | ".join(f"Head {i}" for i in range(14))
+    rule = " | ".join("---" for _ in range(14))
+    row = " | ".join(f"column {i} value" for i in range(14))
+    _SCRIPT.append(_answer(
+        "A long sentence " + "that keeps going " * 40 + "\n\n"
+        f"| {head} |\n| {rule} |\n| {row} |\n\n"
+        "```\nselect " + ", ".join(f"column_{i}" for i in range(40)) + " from items\n```\n\n"
+        "- one\n- two\n\n1. first\n2. second"
+    ))
+    _open_chat(page, ui_server)
+    _send(page, "wide reply")
+    reply = page.locator(".ai-msg--ai").last
+    expect(reply.locator("table")).to_be_visible()
+    thread = page.locator("#ai-messages").bounding_box()
+    bubble = reply.bounding_box()
+    assert bubble["x"] + bubble["width"] <= thread["x"] + thread["width"] + 1
+    for scroller in ("table", "pre"):
+        assert reply.locator(scroller).evaluate("e => e.scrollWidth > e.clientWidth"), scroller
+        assert reply.locator(scroller).evaluate("e => getComputedStyle(e).overflowX") == "auto", scroller
+    expect(reply.locator("ul li")).to_have_count(2)
+    expect(reply.locator("ol li")).to_have_count(2)
+    assert _page_overflow(page) <= 0
+
+
+def test_a_reply_starts_at_the_top_of_its_bubble(page: Page, ui_server):
+    """The bubble's own layout whitespace is not shown as blank lines above or below the reply."""
+    _SCRIPT.append(_answer("Revenue is **12,400.00**.\n\n- Invoices: 14"))
+    _open_chat(page, ui_server)
+    _send(page, "revenue")
+    reply = page.locator(".ai-msg--ai").last
+    expect(reply.locator("li")).to_have_text("Invoices: 14")
+    gaps = reply.evaluate("""b => { const md = b.querySelector('.ai-msg__md').getBoundingClientRect();
+        const box = b.getBoundingClientRect(); const s = getComputedStyle(b);
+        return [md.top - box.top - parseFloat(s.paddingTop) - parseFloat(s.borderTopWidth),
+                box.bottom - md.bottom - parseFloat(s.paddingBottom) - parseFloat(s.borderBottomWidth)]; }""")
+    assert all(abs(g) <= 1 for g in gaps), gaps
+
+
+def test_markup_in_a_reply_never_runs(page: Page, ui_server):
+    _SCRIPT.append(_answer(
+        "<script>window.__aiInjected = 1</script>\n\n"
+        "<img src=x onerror=\"window.__aiInjected = 2\">\n\n"
+        "| a |\n|---|\n| <script>window.__aiInjected = 3</script> |\n\n"
+        "```\n<script>window.__aiInjected = 4</script>\n```"
+    ))
+    _open_chat(page, ui_server)
+    _send(page, "markup")
+    reply = page.locator(".ai-msg--ai").last
+    expect(reply).to_contain_text("<script>window.__aiInjected = 1</script>")
+    page.wait_for_url("**/ai?conversation=*")
+    for reloaded in (False, True):
+        if reloaded:
+            page.reload(wait_until="load")
+            reply = page.locator(".ai-msg--ai").last
+            expect(reply).to_contain_text("<img src=x")
+        page.wait_for_timeout(300)
+        assert reply.locator("script, img").count() == 0
+        assert page.evaluate("() => window.__aiInjected") is None

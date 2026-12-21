@@ -12,6 +12,7 @@ from ui.api_client import APIError
 import asyncio
 
 from ui.components.demo_items import DEMO_ITEMS_FILTER, DEMO_ITEMS_URL
+from ui.components.attrs import tip_attrs
 from ui.components.icons import icon, import_icon
 from ui.components.import_access import can_import_documents
 from ui.components.module_off import can_open
@@ -27,6 +28,8 @@ from ui.routes.migrations import COMPANY as _MIGRATE
 from ui.routes.setup import has_business_type
 from urllib.parse import urlencode as _urlencode
 from ui.components.encode import js_value, raw_html, safe_url
+from decimal import Decimal
+from celerp.services.money import to_decimal, to_float
 
 # The invoice lists the receivables cards open: what is overdue, and what still awaits payment.
 _AR_OVERDUE_HREF = "/docs?type=invoice&overdue_only=1"
@@ -596,8 +599,8 @@ def _kpi_values(kpis: dict, valuation: dict, doc_summary: dict,
     crm_data = kpis.get("crm", {})
     mfg = kpis.get("manufacturing", {})
 
-    cost_total = float(inv.get("total_value_cost", valuation.get("cost_total", 0)) or 0)
-    retail_total = float(inv.get("total_value_retail", valuation.get("retail_total", 0)) or 0)
+    cost_total = to_decimal(inv.get("total_value_cost", valuation.get("cost_total", 0)))
+    retail_total = to_decimal(inv.get("total_value_retail", valuation.get("retail_total", 0)))
     active_items = int(inv.get("total_items", valuation.get("active_item_count", valuation.get("item_count", 0))) or 0)
     total_items = int(valuation.get("item_count", active_items) or 0)
     items_expiring = int(inv.get("items_expiring_30d", 0) or 0)
@@ -605,27 +608,28 @@ def _kpi_values(kpis: dict, valuation: dict, doc_summary: dict,
     items_reserved = int(inv.get("items_reserved", 0) or 0)
     low_stock = int(inv.get("low_stock_items", 0) or 0)
 
-    memo_balance = float(inv.get("memo_out_value", 0) or 0)
+    memo_balance = to_decimal(inv.get("memo_out_value", 0))
     memo_count = int(items_on_memo)
 
-    ar_outstanding = float(sales.get("ar_outstanding", doc_summary.get("ar_outstanding", 0)) or 0)
-    ar_overdue = float(sales.get("ar_overdue", 0) or 0)
+    ar_outstanding = to_decimal(sales.get("ar_outstanding", doc_summary.get("ar_outstanding", 0)))
+    ar_overdue = to_decimal(sales.get("ar_overdue", 0))
     invoices_outstanding = int(sales.get("invoices_outstanding", 0) or 0)
     invoices_overdue = int(sales.get("invoices_overdue", 0) or 0)
-    revenue_mtd = float(sales.get("revenue_mtd", 0) or 0)
-    revenue_ytd = float(sales.get("revenue_ytd", 0) or 0)
+    revenue_mtd = to_decimal(sales.get("revenue_mtd", 0))
+    revenue_ytd = to_decimal(sales.get("revenue_ytd", 0))
 
     pending_pos = int(purch.get("pending_pos", purchasing.get("pending_pos", 0)) or 0)
-    ap_outstanding = float(purch.get("ap_outstanding", purchasing.get("ap_outstanding", 0)) or 0)
+    ap_outstanding = to_decimal(purch.get("ap_outstanding", purchasing.get("ap_outstanding", 0)))
 
     total_contacts = int(crm_data.get("total_contacts", 0) or 0)
     active_deals = int(crm_data.get("active_deals", 0) or 0)
     deals_won_mtd = int(crm_data.get("deals_won_mtd", 0) or 0)
-    deal_value_pipeline = float(crm_data.get("deal_value_pipeline", 0) or 0)
+    deal_value_pipeline = to_decimal(crm_data.get("deal_value_pipeline", 0))
 
     subscriptions_active = int(kpis.get("subscriptions", {}).get("active_count", 0) or 0)
 
-    margin_pct = f"{((retail_total - cost_total) / retail_total * 100):.1f}%" if retail_total > 0 else t("dashboard.na")
+    margin_percent = (retail_total - cost_total) / retail_total * 100 if retail_total > 0 else None
+    margin_pct = t("dashboard.na") if margin_percent is None else f"{margin_percent:.1f}%"
 
     return {
         # value functions
@@ -678,7 +682,7 @@ def _kpi_values(kpis: dict, valuation: dict, doc_summary: dict,
         "open_orders_sub":          t("dashboard.sub.open_orders", n=pending_pos),
         "action_needed_sub":        t("dashboard.sub.action_needed"),
         "vendor_invoices_sub":      t("dashboard.sub.vendor_invoices", n=pending_pos),
-        "memo_exposure_high":       memo_balance > retail_total * 0.4 if retail_total > 0 else False,
+        "memo_exposure_high":       memo_balance > retail_total * Decimal("0.4") if retail_total > 0 else False,
         # alert functions (bool values keyed by fn name)
         "ar_positive":          ar_outstanding > 0,
         "ar_overdue_positive":  ar_overdue > 0,
@@ -892,15 +896,19 @@ def setup_routes(app):
             extra_parts["date_to"] = date_to
         extra = _urlencode(extra_parts)
 
-        filters = Form(
-            Div(
-                Input(type="search", name="q", value=q, placeholder=t("dashboard.search_events"), cls="filter-input"),
-                Input(type="date", name="date_from", value=date_from, cls="filter-input", style="width:160px"),
-                Input(type="date", name="date_to", value=date_to, cls="filter-input", style="width:160px"),
-                Button(t("label.search"), type="submit", cls="btn btn-primary"),
-                cls="filter-bar",
-            ),
-            method="get", action="/history",
+        from ui.components.list_page import filter_field, filter_panel
+        filters = filter_panel(
+            "/history",
+            filter_field(t("label.search"), Input(type="search", name="q", value=q,
+                                                  placeholder=t("dashboard.search_events"), cls="search-input"),
+                         field_id="history-q", wide=True),
+            filter_field(t("filter.from"), Input(type="date", name="date_from", value=date_from,
+                                                 cls="form-input form-input--sm date-input"),
+                         field_id="history-from"),
+            filter_field(t("filter.to"), Input(type="date", name="date_to", value=date_to,
+                                               cls="form-input form-input--sm date-input"),
+                         field_id="history-to"),
+            reset_href="/history", submit_label=t("label.search"),
         )
 
         table = activity_table(activities, title="", section_cls="", category_names=category_names,
@@ -909,7 +917,8 @@ def setup_routes(app):
         pager = pagination(page, total, per_page, "/history", extra) if pages > 1 else ""
 
         return await base_shell(
-            page_header(t("dashboard.activity_history"), A(t("dashboard.back_dashboard"), href="/dashboard", cls="btn btn-secondary")),
+            page_header(t("dashboard.activity_history"),
+                        A(t("dashboard.back_dashboard"), href="/dashboard", cls="btn btn--secondary")),
             Div(
                 filters,
                 P(t("dashboard.events_found", n=f"{total:,}"), cls="result-count") if q or date_from or date_to else "",
@@ -1009,26 +1018,22 @@ async def _getting_started_card(token: str, settings: dict, role: str) -> FT | N
     if _role_has_permission(settings, role, "manage_company_lifecycle"):
         options = start_options(restore_href=_RESTORE.base, move_href=_MIGRATE.base,
                                 sources=await supported_sources())
+    # One line until it is opened; the close button is beside it, never inside the summary.
     return Div(
-        Div(
-            H2(t("dashboard.getting_started_title"), cls="section-title"),
-            Div(
-                Label(Input(type="checkbox", id="getting-started-forever", name="forever", value="1",
-                            cls="form-checkbox"),
-                      t("dashboard.getting_started_forever"), cls="form-label--inline getting-started-forever"),
-                Button("×", id="getting-started-dismiss", type="button", cls="getting-started-dismiss",
-                       title=t("settings.dismiss"), aria_label=t("settings.dismiss"),
-                       hx_post="/dashboard/getting-started/dismiss", hx_include="#getting-started-forever",
-                       hx_target="#getting-started-card", hx_swap="outerHTML"),
-                cls="getting-started-close",
-            ),
-            cls="getting-started-head",
+        Details(
+            Summary(icon("chevron-down"), t("dashboard.getting_started_title"), cls="getting-started-title"),
+            P(t("dashboard.getting_started_from_spreadsheet"), cls="getting-started-lead"),
+            Div(*links, cls="getting-started-links"),
+            _getting_started_ai_line(settings, role),
+            P(t("dashboard.getting_started_where"), cls="getting-started-note"),
+            options,
+            Label(Input(type="checkbox", id="getting-started-forever", name="forever", value="1", cls="form-checkbox"),
+                  t("dashboard.getting_started_forever"), cls="form-label--inline getting-started-forever"),
         ),
-        P(t("dashboard.getting_started_from_spreadsheet"), cls="getting-started-lead"),
-        Div(*links, cls="getting-started-links"),
-        _getting_started_ai_line(settings, role),
-        P(t("dashboard.getting_started_where"), cls="getting-started-note"),
-        options,
+        Button(icon("x"), id="getting-started-dismiss", type="button", cls="hint-close",
+               hx_post="/dashboard/getting-started/dismiss", hx_include="#getting-started-forever",
+               hx_target="#getting-started-card", hx_swap="outerHTML",
+               **tip_attrs(t("settings.dismiss"), label=True)),
         raw_html("<!-- /getting-started-card -->"),
         id="getting-started-card",
         cls="getting-started-card",
@@ -1043,10 +1048,9 @@ def _finish_setup_banner(company: dict, settings: dict, role: str) -> FT | str:
         return ""
     return Div(Span(icon("info"), cls="info-banner-icon"),
                A(t("dashboard.finish_setup"), href="/setup/company"),
-               Button("×", type="button", cls="getting-started-dismiss info-banner-close",
-                      title=t("settings.dismiss"), aria_label=t("settings.dismiss"),
+               Button(icon("x"), type="button", cls="hint-close",
                       hx_post="/dashboard/finish-setup/dismiss",
-                      hx_target="#finish-setup-banner", hx_swap="outerHTML"),
+                      hx_target="#finish-setup-banner", hx_swap="outerHTML", **tip_attrs(t("settings.dismiss"), label=True)),
                cls="info-banner", id="finish-setup-banner")
 
 
@@ -1060,10 +1064,9 @@ def _older_stock_banner(settings: dict, role: str) -> FT | str:
     return Div(Span(icon("info"), cls="info-banner-icon"),
                Span(t("dashboard.older_stock_placed"), " ",
                     A(t("dashboard.older_stock_review"), href="/settings/accounting?tab=older-stock")),
-               Button("×", type="button", cls="getting-started-dismiss info-banner-close",
-                      title=t("settings.dismiss"), aria_label=t("settings.dismiss"),
+               Button(icon("x"), type="button", cls="hint-close",
                       hx_post="/dashboard/older-stock/dismiss",
-                      hx_target="#older-stock-banner", hx_swap="outerHTML"),
+                      hx_target="#older-stock-banner", hx_swap="outerHTML", **tip_attrs(t("settings.dismiss"), label=True)),
                cls="info-banner", id="older-stock-banner")
 
 
@@ -1136,7 +1139,7 @@ def _secondary_kpi_grid(cfg: dict, values: dict, role: str = "owner", settings: 
 # Charts
 # ---------------------------------------------------------------------------
 
-_CHARTJS_CDN = "https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"
+_CHARTJS = "/static/vendor/chartjs/chart.umd.min.js"
 
 
 _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -1178,16 +1181,16 @@ def _charts_section(cfg: dict, valuation: dict, ar_aging: dict | None,
 
     # Revenue trend (full-width line chart) — shown whenever there is any invoiced revenue.
     revenue_trend = revenue_trend or []
-    rev_has_data = any(float(p.get("total", 0) or 0) > 0 for p in revenue_trend)
+    rev_has_data = any(to_float(p.get("total", 0) or 0) > 0 for p in revenue_trend)
     rev_labels = [_MONTH_ABBR[int(p["month"][5:7])] for p in revenue_trend] if rev_has_data else []
-    rev_data = [float(p.get("total", 0) or 0) for p in revenue_trend] if rev_has_data else []
+    rev_data = [to_float(p.get("total", 0) or 0) for p in revenue_trend] if rev_has_data else []
     cur_sym = _CUR_SYMBOLS.get((currency or "USD").upper(), "")
 
     # Open credits are negative, so a bucket can net below zero: any non-zero bucket is data.
     buckets = (ar_aging or {}).get("buckets", {})
-    ar_has_data = any(float(v or 0) != 0 for v in buckets.values())
+    ar_has_data = any(to_float(v or 0) != 0 for v in buckets.values())
     ar_labels = [t("reports.aging_current") if k == "current" else k for k in buckets] if ar_has_data else []
-    ar_data = [float(v) for v in buckets.values()] if ar_has_data else []
+    ar_data = [to_float(v) for v in buckets.values()] if ar_has_data else []
 
     # Category keys are schema slugs; chart them under the inventory tabs' display names.
     names = category_names or {}
@@ -1314,7 +1317,7 @@ def _charts_section(cfg: dict, valuation: dict, ar_aging: dict | None,
         H2(t("page.charts"), cls="section-title"),
         revenue_card,
         Div(*chart_cards, cls="charts-grid"),
-        Script(src=_CHARTJS_CDN),
+        Script(src=_CHARTJS),
         Script(chart_init, data_cfg=chart_cfg),
         cls="charts-section",
     )

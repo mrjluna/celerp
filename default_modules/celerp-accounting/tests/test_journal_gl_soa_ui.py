@@ -645,7 +645,7 @@ _NEW_KEYS = [
     "acct.no_entries_for_account",
     "acct.record_foreign_currency", "acct.currency_base_hint",
     "acct.imbalance_note", "acct.fx_per_line_hint",
-    "acct.err_currency_unknown", "acct.err_rate_positive",
+    "acct.err_currency_unknown",
     "acct.bulk_void", "acct.bulk_void_confirm", "acct.bulk_void_result",
     "acct.bulk_void_refused", "acct.bulk_void_refused_one", "label.n_selected", "label.select_all",
     "label.select_rows_first",
@@ -769,18 +769,34 @@ async def test_je_form_carries_a_different_currency_on_each_line(ui_client):
 
 
 @pytest.mark.asyncio
-async def test_je_form_rejects_unknown_currency_without_calling_the_api(ui_client):
+async def test_je_form_leaves_a_line_currency_to_the_journal_boundary(ui_client):
+    """The form sends an unknown currency on as typed: the journal boundary refuses it with
+    the message an imported journal gets."""
     from unittest.mock import AsyncMock, patch
 
     with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={})) as m:
-        r = await _post(ui_client, "/accounting/journal/new", {
+        await _post(ui_client, "/accounting/journal/new", {
             "ts": "2026-03-01", "memo": "m", "idempotency_token": "tok-fx-3",
             "account_0": "1111", "debit_0": "10", "credit_0": "",
             "account_1": "4100", "debit_1": "", "credit_1": "10",
             "currency_0": "QQQ", "rate_0": "35",
         })
-        assert r.status_code == 200
-        assert m.await_count == 0
+        assert m.await_count == 1
+        assert m.call_args[0][1]["entries"][0]["currency"] == "QQQ"
+
+
+@pytest.mark.asyncio
+async def test_je_form_refuses_a_rate_that_is_not_a_number(ui_client):
+    from unittest.mock import AsyncMock, patch
+
+    with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={})) as m:
+        r = await _post(ui_client, "/accounting/journal/new", {
+            "ts": "2026-03-01", "memo": "m", "idempotency_token": "tok-fx-4",
+            "account_0": "1111", "debit_0": "10", "credit_0": "",
+            "account_1": "4100", "debit_1": "", "credit_1": "10",
+            "currency_0": "EUR", "rate_0": "inf",
+        })
+        assert r.status_code == 200 and m.await_count == 0
 
 
 def test_fx_line_amounts_prefers_stored_over_derived():
@@ -989,3 +1005,64 @@ async def test_a_refused_amount_keeps_the_filters_on_screen(ui_client, page, cal
     r = await _get_spied(ui_client, f"{page}?min_amount=abc", call, spy)
     assert "Min amount is not a number" in r.text
     assert 'name="min_amount"' in r.text and 'value="abc"' in r.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page,call", [("/accounting", "get_journal"),
+                                       ("/reports/extended-journal", "get_extended_journal")])
+async def test_each_entry_shows_its_number(ui_client, page, call):
+    """ACC-004: both journals carry the entry's number in a column of its own."""
+    payload = _filtered_payload()
+    payload["entries"][0]["entry_no"] = "INV-1-2"
+    r = await _get_spied(ui_client, page, call, AsyncMock(return_value=payload))
+    assert r.status_code == 200
+    assert t("th.number") in r.text
+    assert "INV-1-2" in r.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page,call,path", [("/accounting", "get_journal", "/accounting"),
+                                            ("/reports/extended-journal", "get_extended_journal",
+                                             "/reports/extended-journal")])
+async def test_the_journal_asks_for_a_page_and_pages_keep_the_filters(ui_client, page, call, path):
+    """ACC-001: a page of the journal is asked for with limit and offset from the URL (50 from
+    the first by default); the pager's links carry the filters and the period, and the totals
+    are those of every match."""
+    payload = _journal_with_total(120)
+    spy = AsyncMock(return_value=payload)
+    r = await _get_spied(ui_client, f"{page}?status=posted&min_amount=5&from=2026-01-01&to=2026-12-31"
+                                    f"&limit=25&offset=50", call, spy)
+    assert r.status_code == 200
+    params = spy.await_args.args[1]
+    assert (params["limit"], params["offset"]) == (25, 50)
+    assert params["status"] == "posted" and params["min_amount"] == "5"
+    assert 'class="pagination"' in r.text.replace("  ", " ") or "pagination" in r.text
+    links = re.findall(r'href="([^"]*offset=[^"]*)"', r.text)
+    assert links, "no pager links"
+    for link in links:
+        link = link.replace("&amp;", "&")
+        assert link.startswith(path) and "status=posted" in link and "min_amount=5" in link
+        assert "from=2026-01-01" in link and "to=2026-12-31" in link and "limit=" in link
+    assert any("offset=75" in l.replace("&amp;", "&") for l in links)  # the next page
+    # Without paging params the first 50 are asked for.
+    spy2 = AsyncMock(return_value=payload)
+    await _get_spied(ui_client, page, call, spy2)
+    assert (spy2.await_args.args[1]["limit"], spy2.await_args.args[1]["offset"]) == (50, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page,call", [("/accounting/export/journal/csv", "get_journal"),
+                                       ("/accounting/print/journal", "get_journal"),
+                                       ("/reports/export/extended-journal/csv", "get_extended_journal"),
+                                       ("/reports/print/extended-journal", "get_extended_journal")])
+async def test_print_and_export_ask_for_every_entry_never_a_page(ui_client, page, call):
+    spy = AsyncMock(return_value=_filtered_payload())
+    await _get_spied(ui_client, f"{page}?limit=25&offset=50", call, spy)
+    params = spy.await_args.args[1]
+    assert "limit" not in params and "offset" not in params
+
+
+def _journal_with_total(total: int) -> dict:
+    out = _filtered_payload()
+    out["total_entries"], out["limit"], out["offset"] = total, 25, 50
+    return out

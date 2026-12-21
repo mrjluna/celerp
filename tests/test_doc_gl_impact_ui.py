@@ -45,6 +45,22 @@ def test_a_list_page_loads_gl_impact_for_a_role_with_accounting_access():
     assert _PLACEHOLDER not in _page(doc_type="list", role="viewer")
 
 
+@pytest.mark.parametrize("doc_type", ["subscription_invoice", "subscription_po"])
+@pytest.mark.parametrize("status", ["draft", "active", "paused", "cancelled"])
+def test_a_subscription_template_page_has_no_gl_impact_card(doc_type, status):
+    # A template never posts: what is owed is on the documents it issues.
+    doc = {"entity_id": f"doc:{doc_type}-1", "doc_type": doc_type, "status": status, "ref_id": "S-1", "line_items": []}
+    html = to_xml(_doc_detail(doc, role="owner"))
+    assert _PLACEHOLDER not in html
+    assert t("documents.gl_impact") not in html
+
+
+def test_an_invoice_issued_by_a_subscription_still_loads_gl_impact():
+    doc = {"entity_id": "doc:inv-9", "doc_type": "invoice", "status": "final", "ref_id": "INV-9", "line_items": [],
+           "source_agreement": "doc:SUBI-1", "period_index": 0}
+    assert "/docs/doc:inv-9/gl-impact" in to_xml(_doc_detail(doc, role="owner"))
+
+
 _POSTED = {
     "doc_id": "doc:inv-1", "doc_type": "invoice", "status": "final", "currency": "USD",
     "entries": [
@@ -215,3 +231,13 @@ def test_gl_item_without_a_quantity_shows_its_name_alone():
 def test_gl_entry_date_reads_as_a_date_or_as_it_came(value, expected):
     from ui.routes.documents import _readable_date
     assert _readable_date(value) == expected.format(m=t("date.month_short_10"))
+
+
+def test_each_entry_shows_its_number_and_links_to_it_in_the_journal():
+    """ACC-004: the number the journal reads the entry by sits beside its heading, and the link
+    opens the journal on exactly that entry."""
+    entries = [{**_POSTED["entries"][0], "entry_no": "INV-1"},
+               {**_POSTED["entries"][1], "entry_no": "INV-1-2"}]
+    html = to_xml(_doc_gl_impact_section({**_POSTED, "entries": entries}, "doc:inv-1", "USD"))
+    assert "/accounting?q=INV-1-2" in html and "/accounting?q=INV-1\"" in html
+    assert "INV-1-2" in html

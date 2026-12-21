@@ -400,6 +400,43 @@ async def _module_refusal(request: Request, module: str) -> Response | None:
 
 app.add_middleware(ModuleGateMiddleware)
 app.add_middleware(NoticeMiddleware)
+
+
+def _body_refusal(request: Request, status_code: int, detail: str) -> Response:
+    """The UI's answer to a body the API's limits refuse, given before the body is read:
+    a toast for an htmx request, otherwise a page with the reason and a way back."""
+    from urllib.parse import urlsplit
+    from ui.components.shell import minimal_shell, toast_header
+    from ui.i18n import t
+    if request.headers.get("hx-request"):
+        return Response(status_code=status_code, headers=toast_header(detail, "error"))
+    back = urlsplit(request.headers.get("referer") or "/")
+    page = minimal_shell(
+        Div(P(detail, cls="flash flash--error"),
+            A(t("btn.back"), href=safe_url(back.path + (f"?{back.query}" if back.query else "")), cls="btn btn--primary"),
+            cls="content-area"),
+        title=detail, request=request,
+    )
+    return html_response(page, status_code=status_code)
+
+
+async def _upload_sender(request: Request) -> Response | None:
+    """The check the page behind a lifted or raised body limit runs on its caller
+    (ui.security.upload_sender), before the body is read. A path with no check named
+    takes nothing over the one limit."""
+    from ui.i18n import t
+    from ui.security import upload_sender_of
+    check = upload_sender_of(request.url.path)
+    if check is None:
+        return _body_refusal(request, 413, t("error.upload_too_large"))
+    return await check(request)
+
+
+from celerp.middleware import MaxBodySizeMiddleware  # noqa: E402
+
+# Inside I18nMiddleware, so the refusal is in the reader's language, and inside the session
+# refresh, so an upload's sender is checked on the renewed session, still before its body.
+app.add_middleware(MaxBodySizeMiddleware, refuse=_body_refusal, sender=_upload_sender)
 app.add_middleware(TokenRefreshMiddleware)
 
 
@@ -408,6 +445,24 @@ app.add_middleware(TokenRefreshMiddleware)
 from ui.i18n import I18nMiddleware  # noqa: E402
 
 app.add_middleware(I18nMiddleware)
+
+
+class CommercialMirrorMiddleware:
+    """Pure ASGI middleware: before each request, bring this process's commercial
+    context up to the one the API persisted. The UI never receives the relay push,
+    so without this every partner-managed choice here (the Enterprise mark, the
+    partner's offers in place of direct prices) would read the neutral default."""
+
+    def __init__(self, app):
+        self._app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            from celerp.gateway.state import mirror_stored_commercial_context
+            mirror_stored_commercial_context()
+        await self._app(scope, receive, send)
+
+app.add_middleware(CommercialMirrorMiddleware)
 
 
 class NoStorePagesMiddleware:
@@ -570,8 +625,11 @@ async def ui_401_handler(request: Request, exc):
 async def ui_api_error_handler(request: Request, exc: _APIError):
     """An API failure a route let through: 401 signs in again, 403 lands on the
     dashboard's no-access notice (as a page gate refusal does), 404 is the not-found
-    page, anything else the 500 page. A route never renders a record it could not read."""
-    if exc.status == 401:
+    page, anything else the 500 page. A route never renders a record it could not read.
+    The Connect session gate's 401 is no ended sign-in (signed_out): signing in again
+    would land back on the same refusal."""
+    from ui.api_client import signed_out
+    if signed_out(exc):
         return _401_redirect(str(exc.detail or ""), request)
     if exc.status == 403:
         from ui.security import not_permitted_redirect
@@ -605,6 +663,19 @@ async def proxy_attachment(request: Request, path: str) -> Response:
         r = await c.get(f"/static/attachments/{path}")
     return Response(content=r.content, media_type=inert_media_type(r.headers.get("content-type", "application/octet-stream")),
                     status_code=r.status_code)
+
+@app.route("/company-logo/{name}")
+async def proxy_company_logo(request: Request, name: str) -> Response:
+    # The API reads the logo of the session's own company. ``name`` makes the address change when
+    # the logo does, so a browser keeps what it got; a page from before a change or a company
+    # switch asks under the old name, and that answer is not kept.
+    token = request.cookies.get(COOKIE_NAME)
+    if not token:
+        return RedirectResponse("/login", status_code=302)
+    import ui.api_client as api
+    content, media_type, current = await api.get_company_logo(token)
+    return Response(content, media_type=inert_media_type(media_type),
+                    headers={"Cache-Control": "private, max-age=86400" if name == current else "no-store", "X-Content-Type-Options": "nosniff"})
 
 @app.route("/static/try-again/{lang}.js")
 async def try_again_pattern_js(request: Request, lang: str) -> Response:

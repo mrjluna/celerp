@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from celerp.accounting_roles import CONSIGNOR_FIELD, CONSIGNOR_PAYABLE_FIELD, LOT_ACCOUNT_FIELD, ON_BOOKS_FIELD, refusal
 from celerp.models.company import Company
 from celerp.services.cost_visibility import COST_DERIVED_ITEM_KEYS
+from celerp.services.units import SEALED_NET_WEIGHT
 from celerp.services.pricing import PRICE_LISTS_FALLBACK, is_cost_list_name, is_derived, price_key, price_lists_in
 from ui.i18n import field_label_key
 
@@ -34,14 +35,16 @@ AMOUNT_ITEM_KEYS: frozenset[str] = frozenset({"quantity", "weight", "pieces", "g
 
 # Item keys only the app's own item events write: the cost components derived from cost_total
 # and landed cost, reservation and fulfilment counters, lineage and document links, files, the
-# lot's inventory account, consignor payable, consignor and books state, ownership, expiry and catalog aliases. A create, an
+# lot's inventory account, consignor payable, consignor and books state, ownership, expiry, catalog aliases and the
+# net-weight record the event writer seals (units.SEALED_NET_WEIGHT). A create, an
 # import or an edit may set cost_total and the prices (permission-gated), never these.
 SYSTEM_ITEM_KEYS: frozenset[str] = COST_DERIVED_ITEM_KEYS | {
     "entity_id", "company_id", "reserved_quantity", "quantity_fulfilled",
-    "children", "child_skus", "merged_into", "split_from", "transformed_from", "returned_from", "transformed_into",
+    "children", "child_skus", "merged_into", "merged_from", "split_from", "transformed_from", "returned_from", "transformed_into",
     "fulfilled_for_docs", "status_doc_id", "status_doc_number", "status_line_entity_id",
     "manufacturing_order_id", "files", "attachments", "preview_image_id",
     LOT_ACCOUNT_FIELD, CONSIGNOR_PAYABLE_FIELD, CONSIGNOR_FIELD, ON_BOOKS_FIELD, "consignment_flag", "is_expired", "_catalog_sku_aliases",
+    SEALED_NET_WEIGHT,
 }
 
 
@@ -58,6 +61,45 @@ def reject_system_item_fields(data: dict) -> None:
             "item.app_owned_fields",
             f"These fields are set by the app and cannot be entered: {fields}. Remove them and try again.",
             fields=fields))
+
+
+def out_of_category_keys(settings: dict, category: str) -> set[str]:
+    """The category attributes an item of ``category`` does not define: keys some other
+    category's schema defines that neither the item schema nor ``category``'s own schema
+    does. Empty for an item with no category or a category with no schema, as the
+    inventory table resolves its cells. The one rule behind the write refusal
+    (refuse_out_of_category_attributes) and the inventory table's not-applicable cells."""
+    schemas = all_category_schemas(settings)
+    own = schemas.get(category) if category else None
+    if not isinstance(own, list):
+        return set()
+    return (set(union_category_attr_keys(schemas)) - {f["key"] for f in effective_field_schema(settings)}
+            - {f.get("key") for f in own})
+
+
+def out_of_category_refusal(category: str, attributes: str) -> dict:
+    """The refusal for values of ``attributes`` on an item of ``category``, as the write
+    boundary sends it and the inventory table shows it on a not-applicable cell."""
+    return refusal(
+        "item.attribute_not_in_category",
+        f"The {category} category has no {attributes} attribute. Add it to {category} in "
+        f"Settings > Inventory > Categories, or leave it empty.",
+        attributes=attributes, category=category)
+
+
+def refuse_out_of_category_attributes(settings: dict, after: dict, held: list[dict]) -> None:
+    """Refuse an item write that gives a category attribute (out_of_category_keys) a value
+    the item's resulting category does not define. A value one of ``held`` (the item's
+    attributes before the write, or those of the lots a new lot came from) already carries
+    passes, and an empty value always does, so an item holding such a value from before
+    keeps taking every other edit and can always be cleared. Called for every live item
+    write (events.engine._item_applied)."""
+    category = after.get("category") or ""
+    attrs = after.get("attributes") or {}
+    bad = sorted(k for k in out_of_category_keys(settings, category) & attrs.keys()
+                 if attrs[k] not in (None, "") and all(h.get(k) != attrs[k] for h in held))
+    if bad:
+        raise HTTPException(status_code=422, detail=out_of_category_refusal(category, ", ".join(bad)))
 
 # Fields whose edit is gated by edit_inventory_amounts. Superset of the numeric
 # amount keys with sell_by added: changing the sell unit rewrites quantity, so it
@@ -80,9 +122,9 @@ _BASE_FIELDS: list[dict] = [
     {"key": "category",          "label": "Category",          "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 2,  "show_in_table": True, "label_key": "field.label.category"},
     {"key": "quantity",          "label": "Qty",               "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3,   "show_in_table": True,  "tooltip_key": "field.tooltip.quantity", "label_key": "field.label.quantity"},
     {"key": "sell_by",           "label": "Sell Unit",         "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.05,"show_in_table": False, "tooltip_key": "field.tooltip.sell_by", "label_key": "field.label.sell_by"},
-    {"key": "weight",            "label": "Net Weight",        "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.02, "show_in_table": True,  "tooltip_key": "field.tooltip.weight", "label_key": "field.label.weight"},
+    {"key": "weight",            "label": "Net Weight",        "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.02, "show_in_table": False,  "tooltip_key": "field.tooltip.weight", "label_key": "field.label.weight"},
     {"key": "weight_unit",       "label": "Net Weight Unit",   "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.15,"show_in_table": False, "tooltip_key": "field.tooltip.weight_unit", "label_key": "field.label.weight_unit"},
-    {"key": "pieces",            "label": "Pieces",            "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.06,"show_in_table": True,  "tooltip_key": "field.tooltip.pieces", "label_key": "field.label.pieces"},
+    {"key": "pieces",            "label": "Pieces",            "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.06,"show_in_table": False,  "tooltip_key": "field.tooltip.pieces", "label_key": "field.label.pieces"},
     {"key": "reorder_point",     "label": "Reorder Point",     "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.7, "show_in_table": False, "tooltip_key": "field.tooltip.reorder_point", "label_key": "field.label.reorder_point"},
     {"key": "reorder_qty",       "label": "Reorder Qty",       "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.72,"show_in_table": False, "tooltip_key": "field.tooltip.reorder_qty", "label_key": "field.label.reorder_qty"},
     {"key": "gross_weight",      "label": "Gross Weight",      "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.25,"show_in_table": False, "tooltip_key": "field.tooltip.gross_weight", "label_key": "field.label.gross_weight"},
@@ -95,11 +137,11 @@ _BASE_FIELDS: list[dict] = [
     # Price columns are injected dynamically at position 6+ by _inject_price_columns()
     # Read-only: status changes only through dedicated actions (Make Available, Revert
     # to Draft), never a free-form dropdown edit - same convention as document status.
-    {"key": "status",            "label": "Status",            "type": "status", "editable": False, "required": False, "options": [], "visible_to_roles": [],               "position": 100, "show_in_table": True, "label_key": "field.label.status"},
+    {"key": "status",            "label": "Status",            "type": "status", "editable": False, "required": False, "options": [], "visible_to_roles": [],               "position": 2.5, "show_in_table": True, "label_key": "field.label.status"},
     {"key": "short_description", "label": "Short Description", "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 101, "show_in_table": False, "label_key": "field.label.short_description"},
     {"key": "description",       "label": "Description",       "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 102, "show_in_table": False, "label_key": "field.label.description"},
     {"key": "notes",             "label": "Notes",             "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 103, "show_in_table": False, "label_key": "field.label.notes"},
-    {"key": "barcode",           "label": "Barcode",           "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104, "show_in_table": True,  "tooltip_key": "field.tooltip.barcode", "label_key": "field.label.barcode"},
+    {"key": "barcode",           "label": "Barcode",           "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104, "show_in_table": False,  "tooltip_key": "field.tooltip.barcode", "label_key": "field.label.barcode"},
     {"key": "gtin",              "label": "GTIN / UPC / EAN",  "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104.1, "show_in_table": False, "tooltip_key": "field.tooltip.gtin", "label_key": "field.label.gtin"},
     {"key": "rfid_epc",          "label": "RFID / EPC",        "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104.2, "show_in_table": False, "tooltip_key": "field.tooltip.rfid_epc", "label_key": "field.label.rfid_epc"},
     {"key": "hs_code",           "label": "HS Code",           "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104.5, "show_in_table": False, "tooltip_key": "field.tooltip.hs_code", "label_key": "field.label.hs_code"},
@@ -108,7 +150,7 @@ _BASE_FIELDS: list[dict] = [
     {"key": "batch_no",          "label": "Batch / Lot No",    "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104.55,"show_in_table": False, "tooltip_key": "field.tooltip.batch_no", "label_key": "field.label.batch_no"},
     {"key": "purchase_sku",              "label": "Purchase SKU",              "type": "text",   "editable": True,  "required": False, "options": [],  "visible_to_roles": [],  "position": 104.6, "show_in_table": False, "tooltip_key": "field.tooltip.purchase_sku", "label_key": "field.label.purchase_sku"},
     {"key": "purchase_name",             "label": "Purchase Name",             "type": "text",   "editable": True,  "required": False, "options": [],  "visible_to_roles": [],  "position": 104.7, "show_in_table": False, "tooltip_key": "field.tooltip.purchase_name", "label_key": "field.label.purchase_name"},
-    {"key": "purchase_unit",             "label": "Purchase Unit",             "type": "text",   "editable": True,  "required": False, "options": [],  "visible_to_roles": [],  "position": 104.8, "show_in_table": True,  "tooltip_key": "field.tooltip.purchase_unit", "label_key": "field.label.purchase_unit"},
+    {"key": "purchase_unit",             "label": "Purchase Unit",             "type": "text",   "editable": True,  "required": False, "options": [],  "visible_to_roles": [],  "position": 104.8, "show_in_table": False,  "tooltip_key": "field.tooltip.purchase_unit", "label_key": "field.label.purchase_unit"},
     {"key": "purchase_conversion_factor","label": "Conversion Factor",         "type": "number", "editable": True,  "required": False, "options": [],  "visible_to_roles": [],  "position": 104.9, "show_in_table": False, "tooltip_key": "field.tooltip.purchase_conversion_factor", "label_key": "field.label.purchase_conversion_factor"},
     {"key": "created_at",        "label": "Created",           "type": "date",   "editable": False, "required": False, "options": [],                                            "visible_to_roles": [],               "position": 107, "show_in_table": False, "label_key": "field.label.created_at"},
     {"key": "updated_at",        "label": "Updated",           "type": "date",   "editable": False, "required": False, "options": [],                                            "visible_to_roles": [],               "position": 108, "show_in_table": False, "label_key": "field.label.updated_at"},
@@ -171,6 +213,8 @@ def _inject_price_columns(base: list[dict], price_lists: list[dict]) -> list[dic
     This column displays ``unit_price × quantity`` and is never stored.
     """
     existing_keys = {f["key"] for f in base}
+    # The list opens with the main sell price; the other price lists are in Columns.
+    main = next((pl.get("name", "") for pl in price_lists if not is_cost_list_name(pl.get("name", ""))), None)
     price_cols = []
     for i, pl in enumerate(price_lists):
         name = pl.get("name", "")
@@ -189,7 +233,7 @@ def _inject_price_columns(base: list[dict], price_lists: list[dict]) -> list[dic
             "options": [],
             "visible_to_roles": ["admin", "manager"] if restricted else [],
             "position": pos,
-            "show_in_table": True,
+            "show_in_table": name == main,
         })
         if restricted:
             # Virtual total column: always paired with the cost price column
@@ -202,7 +246,7 @@ def _inject_price_columns(base: list[dict], price_lists: list[dict]) -> list[dic
                 "options": [],
                 "visible_to_roles": ["admin", "manager"],
                 "position": pos + 0.01,
-                "show_in_table": True,
+                "show_in_table": False,
                 "virtual": True,           # never stored; computed at render time
                 "paired_with": key,        # always moves with this field
             })

@@ -6,31 +6,31 @@
   "routes": ["/settings/labels", "/settings/labels/{tmpl_id}"],
   "permission": "manage_labels",
   "order": 2,
-  "checked": "d91299737f37047087f4863302d7fbc84a13bd24f6dbc7a6e3c05274afddd579",
+  "checked": "0d9695087a60003dc875d534cad10d8c41c9d8e808fb2bb1ef6117d9a28b8e47",
   "steps": [
     {
       "text": "Open {lbl} from Inventory Settings to see the {tmpl} list.",
       "labels": {"lbl": "nav.labels", "tmpl": "page.templates"},
-      "image": null,
-      "capture": {"route": "/settings/labels", "selector": "main", "actions": []}
+      "image": "img/settings-1.webp",
+      "capture": {"route": "/settings/labels", "selector": "main", "actions": [], "evidence": ["{tmpl}"]}
     },
     {
       "text": "Choose {add} to create a new template, then lay out its fields in the editor.",
       "labels": {"add": "btn._add"},
-      "image": null,
-      "capture": {"route": "/settings/labels", "selector": "main", "actions": []}
+      "image": "img/settings-2.webp",
+      "capture": {"route": "/settings/labels", "selector": "main div.label-settings-layout", "actions": [], "evidence": ["{add}"]}
     },
     {
       "text": "Click a template to edit it: its name, its size in millimetres and where each field sits on the label.",
       "labels": {},
-      "image": null,
-      "capture": {"route": "/settings/labels", "selector": "main", "actions": []}
+      "image": "img/settings-3.webp",
+      "capture": {"route": "/settings/labels", "selector": "#label-editor-panel", "actions": [], "evidence": ["#preview-canvas"]}
     },
     {
       "text": "You can also ask the assistant to list, add, change or delete label templates. It shows each change as a card and makes it only when you confirm.",
       "labels": {},
-      "image": null,
-      "capture": {"route": "/settings/labels", "selector": "main", "actions": []}
+      "image": "img/settings-4.webp",
+      "capture": {"route": "/ai", "selector": "#ai-chat-form", "actions": [{"fill": "#ai-query-input", "value": "Add a label template for shelf tags"}], "evidence": ["#ai-query-input"]}
     }
   ],
   "related": ["labels.print-labels"]

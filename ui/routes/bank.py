@@ -21,7 +21,7 @@ from ui.components.bank_groups import bank_url
 from ui.components.encode import safe_url
 from ui.components.funds import chosen_fund, funds_in_use
 from ui.components.shell import base_shell, flash, no_access_banner, page_header, page_title, error_flash, refusal_line
-from ui.components.table import EMPTY
+from ui.components.table import EMPTY, breadcrumbs
 from ui.config import get_token as _token
 from ui.i18n import refusal_text, t
 
@@ -105,7 +105,7 @@ def setup_routes(app):
             if e.status == 401:
                 return _login()
             if e.status == 403:
-                return await _no_access(request, e, t("bank.list_title"))
+                return await _no_access(request, e, t("nav.reconcile"))
             banks = []
         rows = [Div(A(f"{b['bank_name']} {b.get('account_number') or ''}".strip(), href=bank_url(b["id"]),
                       cls="bank-list__name"),
@@ -116,11 +116,11 @@ def setup_routes(app):
                     cls="bank-list__row") for b in banks]
         add = A(t("acct.add_bank_account"), href="/settings/accounting?tab=bank-accounts", cls="btn btn--secondary")
         return await base_shell(
-            page_header(t("bank.list_title"), add),
+            page_header(t("nav.reconcile"), add),
             *BG.page_flashes(request.query_params),
-            P(t("bank.list_intro") if banks else t("acct.no_bank_accounts_configured"), cls="text-muted"),
+            P(t("bank.list_intro"), cls="text-muted") if banks else P(t("acct.no_bank_accounts_configured"), cls="empty-state"),
             Div(*rows, cls="bank-list settings-card") if rows else None,
-            title=page_title("bank.list_title"), nav_active="accounting", request=request)
+            title=page_title("nav.reconcile"), nav_active="accounting", request=request)
 
     @app.get("/accounting/reconcile/bank/{bank_id}")
     async def bank_page(request: Request, bank_id: str):
@@ -146,8 +146,8 @@ def setup_routes(app):
                 return await _no_access(request, e, t("nav.reconcile"))
             return RedirectResponse("/accounting/reconcile/start?msg=" + quote(str(e.detail), safe=""), status_code=302)
         return await base_shell(
+            breadcrumbs([(t("nav.reconcile"), "/accounting/reconcile/start"), (bank.get("bank_name", ""), None)]),
             page_header(t("bank.page_title", bank=bank.get("bank_name", "")),
-                        A(t("btn.back"), href="/accounting/reconcile/start", cls="btn btn--secondary"),
                         summary=t("bank.page_intro")),
             *BG.page_flashes(request.query_params),
             BG.relabel_notice(bank, bank_url(bank_id)),
@@ -249,21 +249,26 @@ def setup_routes(app):
         headers, column_map = state
         statements = [{"header": h} for h in headers]
         ticks = {tuple(v.split(":")) for v in form.getlist("tick")}
-        if ticks:
-            # Lines left out as possible repeats and ticked in: send the statements' lines as
-            # read with those ticked; every other line keeps the review's choice.
-            found = await api.statement_preview(token, job_id, statements, column_map)
-            for i, (st, read) in enumerate(zip(statements, found["statements"])):
-                st["lines"] = [{**{k: l.get(k) for k in _LINE_FIELDS},
-                                **({"ticked": True} if (str(i), str(j)) in ticks else {})}
-                               for j, l in enumerate(read["lines"])]
         try:
+            if ticks:
+                # Lines left out as possible repeats and ticked in: send the statements' lines as
+                # read with those ticked; every other line keeps the review's choice.
+                found = await api.statement_preview(token, job_id, statements, column_map)
+                for i, (st, read) in enumerate(zip(statements, found["statements"])):
+                    st["lines"] = [{**{k: l.get(k) for k in _LINE_FIELDS},
+                                    **({"ticked": True} if (str(i), str(j)) in ticks else {})}
+                                   for j, l in enumerate(read["lines"])]
             await api.import_statement(token, {"job_id": job_id, "bank_id": bank_id, "statements": statements,
                                                "column_map": column_map,
                                                "idempotency_key": str(form.get("idempotency_key"))})
         except APIError as e:
-            return Div(error_flash(e), BG.statement_preview(
-                bank_id, job_id, await api.statement_preview(token, job_id, statements, column_map)))
+            # The refusal stays on screen with the review re-read; when that read is refused
+            # too, the refusal alone (as the preview edit answers one).
+            try:
+                return Div(error_flash(e), BG.statement_preview(
+                    bank_id, job_id, await api.statement_preview(token, job_id, statements, column_map)))
+            except APIError:
+                return error_flash(e)
         return Response(status_code=204, headers={"HX-Redirect": bank_url(bank_id) + "?view=all"})
 
     async def _page_action(request: Request, bank_id: str, action: str) -> FT | Response:
@@ -370,7 +375,9 @@ def setup_routes(app):
                 raw = str(form.get("rate", "")).strip()
                 if raw:
                     try:
-                        data["rate"] = float(raw)
+                        data["rate"] = api.typed_amount(raw)
+                    except APIError:
+                        raise  # a figure the books cannot keep: refused below naming it
                     except ValueError:
                         return await _body(token, bank, view, q, outcome=t("acct.err_bank_rate_invalid", raw=raw))
                 await api.write_off_recon(token, session_id, data)
@@ -436,7 +443,9 @@ def setup_routes(app):
             decision["separate_from"] = separate
         if rate:
             try:
-                decision["rate"] = float(rate)
+                decision["rate"] = api.typed_amount(rate)
+            except APIError as e:
+                return again(api.error_message(e))
             except ValueError:
                 return again(t("acct.err_bank_rate_invalid", raw=rate))
         if form.get("match"):  # the stop's "Match it": the nearest entry it showed, instead of what was typed

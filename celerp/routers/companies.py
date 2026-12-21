@@ -8,19 +8,18 @@ import copy
 import logging
 import re
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
-from fastapi import Path as PathParam
 from fastapi.responses import PlainTextResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from celerp.accounting_roles import Refused, catalog_refusal, refusal_detail
+from celerp.accounting_roles import Refused, catalog_refusal, refusal_detail, refused
 from celerp.db import get_session, sqlstate
 from celerp.events.engine import emit_event
 from celerp.importers.results import BatchImportResult, record_refused, row_flag, row_n, row_refusal
@@ -63,10 +62,13 @@ from celerp.services.terms import terms_templates
 from celerp.services.payment_terms import DEFAULT_PAYMENT_TERMS, company_payment_terms
 from celerp.services.business_time import business_timezone
 from celerp.services.company_settings import BOOKS_KEYS, record_change, require_general
+from celerp.services.attachments import company_file_name, read_company_file, storing, upload_body, uploaded_form
+from celerp.services.company_logo import MAX_LOGO_BYTES, delete_logo_file, logo_mime
 from celerp.services.company_lock import lock_company, lock_company_for_deletion, locked_company
-from celerp.services.journal_accounts import CATEGORY_INCOME_ACCOUNTS, require_income_account
+from celerp.services.journal_accounts import CATEGORY_INCOME_ACCOUNTS, require_income_account, CHART_MODULE
 from celerp.services.recognition import GIFT_CATEGORIES
 from celerp.services.tax_seed_notice import reconcile_tax_seed_notices
+from ui.components.encode import inert_media_type
 from ui.i18n import t
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
@@ -218,27 +220,31 @@ class CategorySchemaPatch(BaseModel):
         return self
 
 
-class ColumnPrefsPatch(BaseModel):
-    # key = category name or "__all__"; value = list of visible column keys
-    prefs: dict[str, list[str]]
+_ColumnKey = Annotated[str, Field(min_length=1, max_length=100)]
 
 
-# A list's column layout, kept for each user (GEN-073): which columns show, their order and
-# their widths. Column keys are the list's own field keys; a key the role may not see never
-# renders, whatever a layout says, because the list draws only the columns its schema offers.
-COLUMN_LAYOUTS = "column_layouts"
-_COLUMN_KEY = r"^[A-Za-z0-9_.:-]{1,80}$"
-_COLUMN_WIDTH = r"^\d{2,4}px$"
-
-
-class ColumnLayoutPut(BaseModel):
+class ColumnLayout(BaseModel):
+    """One table's column setup: which columns show, their order, and their widths (a CSS
+    width or a percentage of the table)."""
     model_config = ConfigDict(extra="forbid")
-    visible: dict[Annotated[str, Field(pattern=_COLUMN_KEY)], bool] = Field(default_factory=dict, max_length=300)
-    order: list[Annotated[str, Field(pattern=_COLUMN_KEY)]] = Field(default_factory=list, max_length=300)
-    widths: dict[Annotated[str, Field(pattern=_COLUMN_KEY)], Annotated[str, Field(pattern=_COLUMN_WIDTH)]] = Field(
-        default_factory=dict, max_length=300)
-    # A browser moving its own older copy to the server: kept only when the server has none.
-    if_absent: bool = False
+    vis: dict[_ColumnKey, bool] | None = Field(default=None, max_length=200)
+    order: list[_ColumnKey] | None = Field(default=None, max_length=200)
+    widths: dict[_ColumnKey, Annotated[str, Field(max_length=20)] | FiniteFloat] | None = Field(default=None, max_length=200)
+
+
+# The tables that have a column setup: the item list, the two contact lists, and the lines of
+# each kind of document or list (doc_lines_<kind>). One user keeps at most MAX_COLUMN_TABLES.
+COLUMN_TABLES = frozenset({"inventory", "customers", "vendors"})
+_DOC_LINES_TABLE = re.compile(r"doc_lines_[a-z][a-z_]{0,60}")
+MAX_COLUMN_TABLES = 40
+
+
+class ColumnPrefsPatch(BaseModel):
+    # key = table name; a layout's given parts replace the saved ones, null forgets the table
+    prefs: dict[_ColumnKey, ColumnLayout | None] = Field(max_length=50)
+    # Moving an older copy (a browser's own, from before the setup lived on the server): a part
+    # the user has saved is kept and only the parts they lack are filled.
+    keep_saved: bool = False
 
 
 class TaxRate(BaseModel):
@@ -511,7 +517,7 @@ async def commercial_state(_: None = require_permission("manage_integrations")) 
     }
 
 
-@router.patch("/me", openapi_extra={"x-celerp-agent": True, "x-celerp-agent-check": "/settings/general"}, summary="Change the company's profile, such as its name, address, tax number or logo.")
+@router.patch("/me", openapi_extra={"x-celerp-agent": True, "x-celerp-agent-check": "/settings/general"}, summary="Change the company's profile, such as its name, address or tax number.")
 async def patch_me(payload: CompanyPatch, company_id=Depends(get_current_company_id), _: None = require_permission("manage_company_settings"), session: AsyncSession = Depends(get_session)) -> dict:
     company = await locked_company(session, company_id)
     if company is None:
@@ -536,11 +542,65 @@ async def patch_me(payload: CompanyPatch, company_id=Depends(get_current_company
     return {"ok": True}
 
 
+_LOGO_AGENT = {"x-celerp-agent": True, "x-celerp-agent-check": "/finance/company-details"}
+
+
+@router.get("/me/logo", openapi_extra=agent_excluded("internal"))
+async def get_logo(company_id=Depends(get_current_company_id), session: AsyncSession = Depends(get_session)) -> Response:
+    """The company's own logo, for its signed-in users only."""
+    logo = ((await session.get(Company, company_id)).settings or {}).get("logo")
+    content = await read_company_file(company_id, logo["url"], MAX_LOGO_BYTES) if logo else None
+    if content is None:
+        raise HTTPException(status_code=404, detail=t("error.err_not_found"))
+    return Response(content, media_type=inert_media_type(logo["mime"]), headers={"X-Content-Type-Options": "nosniff", "ETag": f'"{company_file_name(company_id, logo["url"])}"'})
+
+
+@router.post("/me/logo", openapi_extra={**upload_body(), **_LOGO_AGENT}, summary="Set the company's logo, a PNG, JPG or WebP picture, replacing the one it has.")
+async def set_logo(request: Request, company_id=Depends(get_current_company_id),
+                   _: None = require_permission("manage_company_settings"),
+                   session: AsyncSession = Depends(get_session)) -> dict:
+    async with uploaded_form(request, session) as form:
+        upload = form["file"]
+        content = await upload.read()
+        mime = await asyncio.to_thread(logo_mime, content)
+        async with storing(session, company_id) as store:
+            # Stored before the company is locked, so a slow store holds up none of its other work.
+            meta = await store.file(content, upload.filename, mime)
+            company = await locked_company(session, company_id)
+            before = (company.settings or {}).get("logo")
+            logo = {k: meta[k] for k in ("url", "filename", "size", "mime")}
+            company.settings = {**(company.settings or {}), "logo": logo}
+    await _drop_old_logo(company_id, before)
+    return {"logo": logo}
+
+
+@router.delete("/me/logo", openapi_extra=_LOGO_AGENT, summary="Remove the company's logo.")
+async def remove_logo(company_id=Depends(get_current_company_id), _: None = require_permission("manage_company_settings"),
+                      session: AsyncSession = Depends(get_session)) -> dict:
+    company = await locked_company(session, company_id)
+    if company is None:
+        raise HTTPException(status_code=404, detail=t("error.company_unavailable"))
+    before = (company.settings or {}).get("logo")
+    company.settings = {k: v for k, v in (company.settings or {}).items() if k != "logo"}
+    await session.commit()
+    await _drop_old_logo(company_id, before)
+    return {"ok": True}
+
+
+async def _drop_old_logo(company_id, logo: dict | None) -> None:
+    """The change is saved by now, so a file that cannot be deleted is left behind, not an error."""
+    try:
+        await delete_logo_file(company_id, logo)
+    except Exception:
+        logger.warning("could not delete the old logo of company %s", company_id, exc_info=True)
+
+
 class BooksPatch(BaseModel):
     currency: str | None = None
     fiscal_year_start: str | None = None
     import_vat_recoverable_default: object = None
     stripe_deposit_account: object = None
+    stripe_payout_bank: object = None
     woocommerce_deposit_account: object = None
     opening_balance_date: object = None
 
@@ -593,10 +653,19 @@ async def _check_books_change(session: AsyncSession, company_id, current: dict, 
                 "company.import_vat_default_invalid",
                 "Import VAT recovery must be on or off. Send true or false."))
         return value
-    # A deposit account: empty is the default account.
+    # A deposit account: empty is the default account; the payout bank: empty is none chosen.
     if value is None or (isinstance(value, str) and value == ""):
         return value
     from celerp.modules.boundary import require_on
+    if key == "stripe_payout_bank":
+        require_on(current, CHART_MODULE)
+        from celerp_accounting.models import BankAccount
+        if not isinstance(value, str) or (await session.execute(select(BankAccount.id).where(
+                BankAccount.company_id == company_id, BankAccount.chart_account_code == value,
+                BankAccount.is_active.is_(True)))).first() is None:
+            raise HTTPException(status_code=422, detail=catalog_refusal(
+                "connectors.deposit_unknown_account", code=str(value)))
+        return value
     require_on(current, "celerp-docs")
     if not isinstance(value, str):
         raise HTTPException(status_code=422, detail=refusal(
@@ -1689,87 +1758,47 @@ async def set_category_gift(
     return {"ok": True, "category": category_key, "gift": payload.gift}
 
 
-@router.get("/me/column-prefs", openapi_extra={"x-celerp-agent": True, "x-celerp-agent-any-role": True}, summary="Read which columns the item list shows for each category.")
-async def get_column_prefs(company_id=Depends(get_current_company_id), session: AsyncSession = Depends(get_session)) -> dict:
-    """Return column visibility prefs keyed by category or '__all__'."""
+@router.get("/me/column-prefs", openapi_extra={"x-celerp-agent": True, "x-celerp-agent-any-role": True}, summary="Read the signed-in user's column setup for each table.")
+async def get_column_prefs(user=Depends(get_current_user), company_id=Depends(get_current_company_id), session: AsyncSession = Depends(get_session)) -> dict:
+    """Return the signed-in user's column layouts, keyed by table name."""
     company = await session.get(Company, company_id)
     if company is None:
         raise HTTPException(status_code=404, detail=t("error.company_unavailable"))
-    return company.settings.get("column_prefs") or {}
+    return (company.settings.get("column_prefs") or {}).get(str(user.id)) or {}
 
 
-@router.patch("/me/column-prefs", openapi_extra={"x-celerp-agent": True, "x-celerp-agent-check": "/settings/general", "x-celerp-agent-any-role": True}, summary="Change which columns the item list shows for a category.")
+@router.patch("/me/column-prefs", openapi_extra={"x-celerp-agent": True, "x-celerp-agent-check": "/settings/general", "x-celerp-agent-any-role": True}, summary="Change the signed-in user's column setup for a table.")
 async def patch_column_prefs(
     payload: ColumnPrefsPatch,
+    user=Depends(get_current_user),
     company_id=Depends(get_current_company_id),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Merge column visibility prefs. Any user (not admin-only) can save their view prefs."""
+    """Merge the signed-in user's column layouts: each user keeps their own, and any user (not
+    admin-only) can save theirs. With keep_saved, a part already saved is kept, judged here
+    under the company lock so a newer save can never be replaced by an older copy."""
     company = await locked_company(session, company_id)
     if company is None:
         raise HTTPException(status_code=404, detail=t("error.company_unavailable"))
     settings = dict(company.settings)
-    prefs = dict(settings.get("column_prefs") or {})
-    prefs.update(payload.prefs)
-    settings["column_prefs"] = prefs
+    every_user = dict(settings.get("column_prefs") or {})
+    mine = dict(every_user.get(str(user.id)) or {})
+    for table, layout in payload.prefs.items():
+        if layout is None:
+            mine.pop(table, None)
+        elif table in COLUMN_TABLES or _DOC_LINES_TABLE.fullmatch(table):
+            given, saved = layout.model_dump(exclude_none=True), mine.get(table, {})
+            mine[table] = {**given, **saved} if payload.keep_saved else {**saved, **given}
+        else:
+            raise refused(422, "settings.err_column_table_unknown", table=table)
+    if len(mine) > MAX_COLUMN_TABLES:
+        raise refused(422, "settings.err_column_tables_full", limit=MAX_COLUMN_TABLES,
+                      button=catalog_refusal("btn.reset_columns"))
+    every_user[str(user.id)] = mine
+    settings["column_prefs"] = every_user
     company.settings = settings
     await session.commit()
     return {"ok": True}
-
-
-def _layout_stamp(previous: str | None) -> str:
-    """Now, as a sortable UTC stamp, always after ``previous`` so a newer layout reads newer."""
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    if previous and stamp <= previous:
-        prev = datetime.strptime(previous, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
-        stamp = (prev + timedelta(microseconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    return stamp
-
-
-@router.get("/me/column-layouts/{view}", openapi_extra=agent_excluded("internal"),
-            summary="Read the signed-in user's own column layout for one list.")
-async def get_column_layout(
-    view: Annotated[str, PathParam(pattern=r"^[a-z0-9_]{1,40}$")],
-    company_id=Depends(get_current_company_id),
-    user=Depends(get_current_user),
-    session: AsyncSession = Depends(get_session),
-) -> dict:
-    """The user's layout for ``view`` with its ``updated_at`` stamp, or ``{"layout": null}``."""
-    company = await session.get(Company, company_id)
-    if company is None:
-        raise HTTPException(status_code=404, detail=t("error.company_unavailable"))
-    mine = ((company.settings or {}).get(COLUMN_LAYOUTS) or {}).get(str(user.id)) or {}
-    return {"layout": mine.get(view)}
-
-
-@router.put("/me/column-layouts/{view}", openapi_extra=agent_excluded("internal"),
-            summary="Save the signed-in user's own column layout for one list.")
-async def put_column_layout(
-    view: Annotated[str, PathParam(pattern=r"^[a-z0-9_]{1,40}$")],
-    payload: ColumnLayoutPut,
-    company_id=Depends(get_current_company_id),
-    user=Depends(get_current_user),
-    session: AsyncSession = Depends(get_session),
-) -> dict:
-    """Replace the user's layout for ``view`` and stamp it. With ``if_absent`` (a browser moving
-    its cached copy to the server) the server copy, when there is one, is kept and returned."""
-    company = await locked_company(session, company_id)
-    if company is None:
-        raise HTTPException(status_code=404, detail=t("error.company_unavailable"))
-    settings = dict(company.settings or {})
-    layouts = dict(settings.get(COLUMN_LAYOUTS) or {})
-    mine = dict(layouts.get(str(user.id)) or {})
-    current = mine.get(view)
-    if payload.if_absent and current:
-        return {"layout": current}
-    layout = {"visible": payload.visible, "order": payload.order, "widths": payload.widths,
-              "updated_at": _layout_stamp((current or {}).get("updated_at"))}
-    mine[view] = layout
-    layouts[str(user.id)] = mine
-    settings[COLUMN_LAYOUTS] = layouts
-    company.settings = settings
-    await session.commit()
-    return {"layout": layout}
 
 
 # ---------------------------------------------------------------------------
@@ -2378,10 +2407,10 @@ async def disable_module(
         "modules.change_busy",
         f"Another change to modules is in progress, so the {label} module was not turned off. "
         "Try again in a minute.", module=label))
-    with refused_past_lock_timeout(changing):
+    with refused_past_lock_timeout(lambda: changing):
         await hold_module_gate(session, company_id, module_name)
     await settle_module_use(company_id, module_name)
-    with refused_past_lock_timeout(changing):
+    with refused_past_lock_timeout(lambda: changing):
         await hold_module_state(session, bounded=True)
     _, company = await take_company_locks(
         session, lambda: hold_company_modules(session, company_id), lambda: locked_company(session, company_id))
@@ -2903,6 +2932,7 @@ async def reset_company(
             await run_cleanup_task(session, task_id)
         raise
     await payments.settle_company_closure(closure)
+    await payments.release_relinked()
     session.expunge_all()
     await run_cleanup_task(session, task_id)
     return result
@@ -3083,12 +3113,13 @@ async def patch_price_lists(
     if company is None:
         raise HTTPException(status_code=404, detail=t("error.company_unavailable"))
     settings = dict(company.settings)
-    error = price_config_error(payload.price_lists,
+    price_lists = normalized_price_lists(payload.price_lists)
+    error = price_config_error(price_lists,
                                payload.base_price_list or settings.get("base_price_list"),
                                price_lists_in(settings))
     if error:
         raise HTTPException(status_code=422, detail=error)
-    settings["price_lists"] = normalized_price_lists(payload.price_lists)
+    settings["price_lists"] = price_lists
     if payload.base_price_list is not None:
         settings["base_price_list"] = payload.base_price_list
     company.settings = settings

@@ -180,6 +180,12 @@
     f.submit();
   }
 
+  // Close a hint for good in this browser (ui/components/cards.py dismissible).
+  function celerpDismissHint(key) {
+    localStorage.setItem(key, '1');
+    document.getElementById(key).remove();
+  }
+
   function celerpShowModalOnAnswer(ev, id, failed) {
     if (!ev.detail.successful) { if (window.celerpToast) celerpToast(failed, 'error'); return; }
     if (ev.detail.xhr.getResponseHeader('HX-Reswap') !== 'none') celerpShowModal(id);
@@ -203,95 +209,125 @@
     setTimeout(function () { btn.classList.remove('share-url__copy--done'); }, 1500);
   }
 
-  // A list's column layout (GEN-073): which columns show, their order and widths, for one view
-  // (inventory, customers ...). The server copy, saved for each user with an updated_at stamp, is
-  // the source of truth; localStorage only caches it for the first paint and stands in when the
-  // server copy could not be read. Every list's table and column manager go through this one
-  // helper, never through localStorage directly.
-  var CelerpColumns = (function () {
-    var current = {}, pending = {}, queue = {};
-    function keys(view) {
-      return {visible: 'celerp_cols_' + view, order: 'celerp_col_order_' + view,
-              widths: 'celerp_col_widths_' + view, stamp: 'celerp_col_stamp_' + view};
+  // ---------------------------------------------------------------- column setup
+  // A user's column setup for each table lives on the server, so every device shows the same
+  // columns. The page carries a table's saved layout ({vis, order, widths}); the first script
+  // to name a table seeds it, later scripts and re-rendered fragments read the copy this page
+  // holds, and each change is saved back.
+  var columnLayouts = {};
+  function celerpColumns(table, saved) {
+    if (!(table in columnLayouts)) {
+      columnLayouts[table] = saved || {};
+      importBrowserColumns(table);
     }
-    function read(key) {
-      try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { return null; }
+    function put(part, value) {
+      var entry = {}; entry[part] = value;
+      columnLayouts[table] = Object.assign({}, columnLayouts[table], entry);
+      return entry;
     }
-    function cached(view) {
-      var k = keys(view), visible = read(k.visible), order = read(k.order), widths = read(k.widths);
-      if (!visible && !order && !widths) return null;
-      var stamp = null;
-      try { stamp = localStorage.getItem(k.stamp) || null; } catch (e) {}
-      return {visible: visible || {}, order: order || [], widths: widths || {}, updated_at: stamp};
-    }
-    function cache(view, layout) {
-      var k = keys(view);
-      try {
-        localStorage.setItem(k.visible, JSON.stringify(layout.visible || {}));
-        localStorage.setItem(k.order, JSON.stringify(layout.order || []));
-        localStorage.setItem(k.widths, JSON.stringify(layout.widths || {}));
-        localStorage.setItem(k.stamp, layout.updated_at || '');
-      } catch (e) {}
-    }
-    function copy(layout) {
-      layout = layout || {};
-      var widths = {};
-      Object.keys(layout.widths || {}).forEach(function (k) {
-        var px = Math.round(parseFloat(layout.widths[k]));
-        if (px >= 10 && px <= 9999) widths[k] = px + 'px';  // what the server accepts
+    return {
+      get: function (part) { return columnLayouts[table][part] || null; },
+      // What the page shows until the user changes it: held for the other scripts, not saved.
+      hold: put,
+      // The page shows the whole change; the save leaves out what a setup cannot hold, so one
+      // column with an overlong key does not lose the others their setup (GEN-084).
+      set: function (part, value) {
+        put(part, value);
+        var change = {}, kept = {}; kept[part] = columnParts[part](value); change[table] = kept;
+        saveColumns(change);
+      }
+    };
+  }
+  // Every column setup write of this page (a change, a reset, the move of a browser copy) goes
+  // through one queue: each is sent once the one before it has answered or failed, so the
+  // server applies them in the order the user made them and the newest always lands last.
+  var columnWrites = Promise.resolve();
+  function postColumns(change, keepSaved) {
+    var sent = columnWrites.then(function () {
+      return celerpFetch(keepSaved ? '/column-prefs/keep-saved' : '/column-prefs', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                           body: JSON.stringify(change)});
+    });
+    columnWrites = sent.catch(function () {});
+    return sent;
+  }
+  function saveColumns(change) {
+    return postColumns(change).then(function (r) {
+      if (r.ok) return true;
+      return r.text().then(function (body) {
+        showGlobalUiError(serverErrorText(r.headers.get('Content-Type'), body) || window.__shellI18n.requestFailed);
+        return false;
       });
-      return {visible: Object.assign({}, layout.visible), order: (layout.order || []).slice(), widths: widths};
-    }
-    // The server keeps the layout and answers the copy it keeps; only then is it cached.
-    function send(view, body) {
-      return fetch('/list-columns/' + encodeURIComponent(view), {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
-      }).then(function (r) {
-        if (!r.ok) throw new Error('layout not saved');
-        return r.json();
-      }).then(function (d) { cache(view, d.layout); return d.layout; });
-    }
-    // On load. ``server`` is the copy the page was rendered with, ``known`` false when the server
-    // could not be read. The server copy wins over the cache, unless the cache holds a newer copy
-    // the server answered (a save that landed after this page was rendered). With no server copy,
-    // the browser's own copy moves to the server once, and never replaces one it already has.
-    function init(view, server, known) {
-      if (pending[view]) return current[view];
-      var local = cached(view);
-      if (server) {
-        var stale = local && local.updated_at && server.updated_at && server.updated_at < local.updated_at;
-        current[view] = copy(stale ? local : server);
-        if (!stale) cache(view, server);
-        return current[view];
-      }
-      current[view] = copy(local);
-      if (known && local) {
-        var body = copy(local);
-        body.if_absent = true;
-        send(view, body).then(function (kept) { if (!pending[view]) current[view] = copy(kept); })
-          .catch(function () {});
-      }
-      return current[view];
-    }
-    function get(view) { return current[view] || init(view, null, false); }
-    // On change: the page shows it at once, the server takes it, then the cache. Saves of one view
-    // go one after another, so the last change is the one kept.
-    function save(view, change) {
-      var next = Object.assign(copy(get(view)), change || {});
-      current[view] = copy(next);
-      pending[view] = (pending[view] || 0) + 1;
-      queue[view] = (queue[view] || Promise.resolve()).then(function () {
-        return send(view, copy(next));
-      }).catch(function () {}).then(function () { pending[view] -= 1; });
-      return queue[view];
-    }
-    function reset(view) { return save(view, {visible: {}, order: [], widths: {}}); }
-    return {init: init, get: get, save: save, reset: reset};
-  })();
+    }).catch(function () { showGlobalUiError(window.__shellI18n.networkError); return false; });
+  }
 
-  // Put a list's columns back to the defaults, for this user on every device, then reload.
-  function celerpResetColumns(view) {
-    CelerpColumns.reset(view).then(function () { location.reload(); });
+  // Before the setup lived on the server each browser kept its own copy. The first page that
+  // names a table moves this browser's copy into the user's setup, filling only the parts the
+  // user has not saved: the server judges that under its lock, so a part saved since (on this
+  // device or another) is never replaced by the older copy. Each part is first cut down to the
+  // values a setup can hold (a part with none left is not a setup and is cleared), then sent on
+  // its own, and its copy is cleared once the server has answered it. A part the server refuses,
+  // or that got no answer, stays for the next load.
+  var columnKey = function (k) { return k.length > 0 && k.length <= 100; };
+  var columnParts = {
+    vis: function (v) {
+      var out = {};
+      Object.keys(v).slice(0, 200).forEach(function (k) { if (columnKey(k) && typeof v[k] === 'boolean') out[k] = v[k]; });
+      return out;
+    },
+    order: function (v) {
+      return Array.isArray(v) ? v.filter(function (k) { return typeof k === 'string' && columnKey(k); }).slice(0, 200) : [];
+    },
+    widths: function (v) {
+      var out = {};
+      Object.keys(v).slice(0, 200).forEach(function (k) {
+        var w = v[k];
+        if (columnKey(k) && ((typeof w === 'string' && w.length <= 20) || (typeof w === 'number' && isFinite(w)))) out[k] = w;
+      });
+      return out;
+    }
+  };
+  function browserColumnKeys(table) {
+    return table.indexOf('doc_lines_') === 0 ? {widths: 'celerp_dline_wpct_' + table.slice(10) + '_v2'}
+      : {vis: 'celerp_cols_' + table, order: 'celerp_col_order_' + table, widths: 'celerp_col_widths_' + table};
+  }
+  function importBrowserColumns(table) {
+    var keys = browserColumnKeys(table);
+    var found = {};
+    try {
+      Object.keys(keys).forEach(function (part) {
+        var raw = localStorage.getItem(keys[part]), value = null;
+        if (raw === null) return;
+        try { value = JSON.parse(raw); } catch (e) { /* not a setup */ }
+        value = value && typeof value === 'object' ? columnParts[part](value) : null;
+        if (value && Object.keys(value).length) found[part] = value;
+        else localStorage.removeItem(keys[part]);
+      });
+    } catch (e) { return; }  // this browser keeps no storage
+    if (!Object.keys(found).length) return;
+    columnLayouts[table] = Object.assign({}, found, columnLayouts[table]);
+    Object.keys(found).forEach(function (part) {
+      var entry = {}, change = {}; entry[part] = found[part]; change[table] = entry;
+      postColumns(change, true).then(function (r) { if (r.ok) localStorage.removeItem(keys[part]); }).catch(function () {});
+    });
+  }
+
+  // Forget the saved column setup of the given tables, then reload to show the defaults. A
+  // reset the server kept also clears this browser's old copy of those tables, which a move
+  // that failed or got no answer left behind and the next load would otherwise bring back.
+  // A save that failed changed nothing, so the page stays and keeps its error on screen.
+  function celerpResetColumns(tables) {
+    var change = {};
+    tables.forEach(function (t) { change[t] = null; });
+    saveColumns(change).then(function (saved) {
+      if (!saved) return;
+      try {
+        tables.forEach(function (t) {
+          var keys = browserColumnKeys(t);
+          Object.keys(keys).forEach(function (part) { localStorage.removeItem(keys[part]); });
+        });
+      } catch (e) { /* this browser keeps no storage */ }
+      location.reload();
+    });
   }
 
   // An inline panel's Cancel, or Escape on it (given ev), removes the element it sits in.
@@ -322,11 +358,12 @@
   window.celerpConfirmDelete = celerpConfirmDelete;
   window.celerpPost = celerpPost;
   window.celerpSubmitWithout = celerpSubmitWithout;
+  window.celerpDismissHint = celerpDismissHint;
   window.celerpShowModalOnAnswer = celerpShowModalOnAnswer;
   window.celerpToastWhenReady = celerpToastWhenReady;
   window.celerpCopyField = celerpCopyField;
+  window.celerpColumns = celerpColumns;
   window.celerpResetColumns = celerpResetColumns;
-  window.CelerpColumns = CelerpColumns;
   window.celerpRemoveClosest = celerpRemoveClosest;
 })();
 
@@ -395,7 +432,7 @@
     if (!list && key) show(root, key);
     document.querySelectorAll('.detail-view-toggle').forEach(function (b) {
       var t = list ? b.dataset.titleTabs : b.dataset.titleList;
-      b.title = t; b.setAttribute('aria-label', t); b.setAttribute('aria-pressed', list ? 'true' : 'false');
+      b.dataset.tip = t; b.setAttribute('aria-label', t); b.setAttribute('aria-pressed', list ? 'true' : 'false');
     });
     if (keepPlace && list && key) {
       var pane = root.querySelector('#dv-pane-' + key);
@@ -445,9 +482,12 @@
   }
   function initAll() {
     document.querySelectorAll('[data-detail-views]').forEach(init);
-    if (location.hash) openTarget(location.hash.slice(1));
   }
-  document.addEventListener('DOMContentLoaded', initAll);
+  // The address's target opens once, as the page loads: a later swap leaves the reader where they are.
+  document.addEventListener('DOMContentLoaded', function () {
+    initAll();
+    if (location.hash) openTarget(location.hash.slice(1));
+  });
   document.addEventListener('htmx:afterSettle', function (ev) {
     initAll();
     // A lazy pane fills its tab's count once its content arrives.
@@ -477,6 +517,9 @@
     document.querySelectorAll('[data-list-fill]').forEach(function (root) {
       var wrap = root.querySelector('.table-scroll-wrap');
       if (!wrap) return;
+      // Measuring uncaps the box, which drops its scroll; a refit (a resize, a banner opening
+      // above, a swap) puts it back, so the reader stays on the rows they were looking at.
+      var scrolled = wrap.scrollTop;
       wrap.classList.remove('rows-scroll');
       wrap.style.removeProperty('--rows-h');
       if (!roomy || !roomy.matches) return;
@@ -488,16 +531,40 @@
       if (h < MIN_ROWS_H || h >= box.height) return;
       wrap.style.setProperty('--rows-h', h + 'px');
       wrap.classList.add('rows-scroll');
+      wrap.scrollTop = scrolled;
     });
+  }
+  // The journal entry just posted (ACC-013) can sit deep in its page, or be its very last row when
+  // a back-dated entry widened the range. Its fragment scrolls the window before the box is
+  // capped, and never the box itself. Keeping the box's scroll keeps its top edge, not the row:
+  // a shrink can cut the row off, and a window too short for the box hands the scrolling back to
+  // the page. So after every refit, bring the row into view in whichever of them scrolls now,
+  // until the reader scrolls themselves. Only their own input lets it go: a scroll event cannot
+  // tell theirs from one the resize or the refit caused.
+  var anchored = true;
+  ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach(function (type) {
+    window.addEventListener(type, function () { anchored = false; }, {capture: true, passive: true});
+  });
+  function showPosted() {
+    if (!anchored) return;
+    var row = document.getElementById('journal-posted-entry');
+    if (row) row.scrollIntoView({block: 'center'});
   }
   var queued = false;
   function later() {
     if (queued) return;
     queued = true;
-    requestAnimationFrame(function () { queued = false; fit(); });
+    requestAnimationFrame(function () { queued = false; fit(); showPosted(); });
   }
   document.addEventListener('DOMContentLoaded', later);
   window.addEventListener('resize', later);
+  // A search's results start at their first row, also where the box outlives the swap (the
+  // planning board and the work orders swap the table inside it).
+  document.addEventListener('htmx:afterSwap', function (ev) {
+    var by = ev.detail.requestConfig && ev.detail.requestConfig.elt;
+    if (!by || !by.matches('.search-input')) return;
+    document.querySelectorAll('[data-list-fill] .table-scroll-wrap').forEach(function (w) { w.scrollTop = 0; });
+  });
   document.addEventListener('htmx:afterSettle', later);
   if (roomy && roomy.addEventListener) roomy.addEventListener('change', later);
 
@@ -511,12 +578,12 @@
   function amount(n) { return (Math.round(n * 1000) / 1000).toLocaleString('en-US'); }
   function entries(root) {
     // The inventory keeps its selection across pages (CelerpSelection); other lists select
-    // the rows on the page.
+    // the rows on the page, ticked by their own box or by a bulk toolbar's (.bulk-select).
     if (root.querySelector('.row-select') && window.CelerpSelection) {
       var all = window.CelerpSelection.all();
       return Object.keys(all).map(function (k) { return all[k] || {}; });
     }
-    return Array.prototype.map.call(root.querySelectorAll('[data-list-row]:checked'), function (cb) {
+    return Array.prototype.map.call(root.querySelectorAll('[data-list-row]:checked, tr:not(.dp-row-hidden) .bulk-select:checked'), function (cb) {
       return cb.dataset;
     });
   }
@@ -541,6 +608,8 @@
         parts.push(label + ': ' + (s.money ? money(by[unit], sel) : amount(by[unit])));
       });
     });
+    var unvalued = rows.filter(function (r) { return r.unvalued; }).length;
+    if (unvalued && sel.dataset.unvalued) parts.push(sel.dataset.unvalued.replace('{n}', unvalued));
     sel.replaceChildren.apply(sel, parts.map(function (p) {
       var s = document.createElement('span'); s.className = 'doc-summary-item'; s.textContent = p; return s;
     }));
@@ -558,6 +627,43 @@
   // without a change event.
   document.addEventListener('celerpSelectionClear', function () { setTimeout(refresh, 0); });
   document.addEventListener('click', function (ev) {
-    if (ev.target.closest && ev.target.closest('#bulk-clear-btn')) setTimeout(refresh, 0);
+    if (ev.target.closest && ev.target.closest('#bulk-clear-btn, .bulk-clear')) setTimeout(refresh, 0);
+  });
+})();
+
+// ---------------------------------------------------------------- document More menu (GEN-064)
+// The header's More (<details class="doc-more">): one open at a time, closed by a click outside it
+// or by Escape (which hands focus back to its button). On open, a menu that would run past the
+// window's right edge lines up with the button's right edge instead.
+(function () {
+  function close(d, focus) {
+    d.open = false;
+    // A step opened inside the menu (Void, Delete) folds with it: reopened, More lists its actions.
+    d.querySelectorAll('details[open]').forEach(function (n) { n.open = false; });
+    var s = focus && d.querySelector(':scope > summary');
+    if (s) s.focus();
+  }
+  // toggle does not bubble: listen in the capture phase.
+  document.addEventListener('toggle', function (ev) {
+    var d = ev.target;
+    if (!d.classList || !d.classList.contains('doc-more') || !d.open) return;
+    document.querySelectorAll('.doc-more[open]').forEach(function (o) { if (o !== d) close(o); });
+    var menu = d.querySelector(':scope > .doc-more-menu');
+    if (!menu) return;
+    menu.classList.remove('doc-more-menu--end');
+    if (menu.getBoundingClientRect().right > document.documentElement.clientWidth) menu.classList.add('doc-more-menu--end');
+  }, true);
+  document.addEventListener('click', function (ev) {
+    // The path as it was when clicked: the click may have redrawn its own button. Answering a
+    // dialog the menu opened leaves the menu as it is.
+    if (ev.target.closest && ev.target.closest('dialog')) return;
+    var path = ev.composedPath();
+    document.querySelectorAll('.doc-more[open]').forEach(function (d) { if (!path.includes(d)) close(d); });
+  });
+  document.addEventListener('keydown', function (ev) {
+    // A dialog opened from the menu takes Escape first, and so does a field that handles it
+    // itself (a reason field backs out of its own step only).
+    if (ev.key !== 'Escape' || ev.defaultPrevented || document.querySelector('dialog[open]')) return;
+    document.querySelectorAll('.doc-more[open]').forEach(function (d) { close(d, true); });
   });
 })();

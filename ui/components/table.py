@@ -8,8 +8,9 @@ import math
 import re
 
 from fasthtml.common import *
-from ui.i18n import t, t_or, field_label
+from ui.i18n import sentence, t, t_or, field_label
 from ui.components.encode import call, EVENT, html_response, js_value, safe_url, THIS
+from ui.components.attrs import tip_attrs
 from ui.components.icons import icon
 from celerp.services.field_schema import MIXED_VALUE
 from celerp.services.line_measures import splitting_allowed
@@ -20,6 +21,7 @@ from celerp.services.units import plain_number
 from celerp.output.doc_print import (  # noqa: F401
     CURRENCY_SYMBOLS, EMPTY, currency_symbol, fmt_money, fmt_rate, unwrap_address,
 )
+from celerp.services.money import to_float
 
 # Statuses that dim a row to indicate it is not actively available for sale/use.
 # Allowlist: adding a new status requires an explicit decision (mirrors fulfillment guard pattern).
@@ -30,6 +32,15 @@ def empty_mark() -> FT:
 
 
 INACTIVE_ITEM_STATUSES: frozenset[str] = frozenset({"archived", "expired", "sold", "memo_out", "disposed"})
+
+
+def shows_empty(cell) -> bool:
+    """Whether a value cell shows nothing but the empty mark; a picture is a value."""
+    def text(el) -> str:
+        if getattr(el, "tag", "") == "img":
+            return "img"
+        return el if isinstance(el, str) else "".join(text(c) for c in getattr(el, "children", ()) or ())
+    return text(cell).strip() in ("", EMPTY)
 
 
 def display_enum(raw_value, domain: str | None = None) -> str:
@@ -63,17 +74,19 @@ def display_unit(name, fallback: str | None = None) -> str:
     return fallback if fallback is not None else raw
 
 
-def doc_href(doc_id) -> str:
-    """The page of a document or list, from its id."""
+def doc_href(doc_id, kind: str | None = None) -> str:
+    """The page of a document or list: by its kind ("list" or a document type) when the
+    caller holds it, as an imported list keeps the id it came with; else by its id."""
     did = str(doc_id or "")
-    return f"/lists/{did}" if did.startswith("list:") else f"/docs/{did}"
+    is_list = kind == "list" if kind else did.startswith("list:")
+    return f"/lists/{did}" if is_list else f"/docs/{did}"
 
 
 # Default column widths for fixed-layout tables.
 # Keys are schema field keys; "_attr_default" applies to any column not listed here.
 _DEFAULT_COL_WIDTHS: dict[str, int] = {  # px
     "sku": 110,
-    "name": 200,
+    "name": 190,
     "barcode": 130,
     "category": 130,
     "quantity": 110,
@@ -81,7 +94,7 @@ _DEFAULT_COL_WIDTHS: dict[str, int] = {  # px
     "weight": 100,
     "weight_unit": 80,
     "sell_by": 90,
-    "location_name": 140,
+    "location_name": 110,
     "pieces": 80,
     "created_at": 120,
     "updated_at": 120,
@@ -100,17 +113,17 @@ def doc_status_shown(doc_type: str | None, status: str | None) -> str:
     return _DOC_STATUS_SHOWN_AS.get((doc_type or "", status or ""), status or "")
 
 
-def doc_status_badge(doc_type: str | None, status: str | None) -> str | FT:
-    """A document's status badge, in the user's language."""
-    return format_value(doc_status_shown(doc_type, status), "badge", domain="doc_status")
+def doc_status_badge(doc_type: str | None, status: str | None, overdue: bool = False) -> str | FT:
+    """A document's status badge, in the user's language. ``overdue`` as in status_chip."""
+    return format_value("overdue" if overdue else doc_status_shown(doc_type, status), "badge", domain="doc_status")
 
 
 # The tone of a status chip, by what the status means for the reader: not live (gray), live and
-# waiting (blue), part done (amber), done (green), late (red). Any other status reads blue.
+# waiting (blue), owed or part done (amber), done (green), late (red). Any other status reads blue.
 _CHIP_TONES = {
     "gray": {"draft", "pro_forma", "void", "cancelled", "converted", "archived", "disposed", "deleted", "merged"},
-    "amber": {"partial", "partially_received", "partial_returned", "partially_returned", "partially_applied"},
-    "green": {"paid", "closed", "received", "returned", "applied", "accepted", "completed", "fulfilled"},
+    "amber": {"awaiting_payment", "partial", "partially_received", "partial_returned", "partially_returned", "partially_applied", "memo_out"},
+    "green": {"available", "paid", "closed", "received", "returned", "applied", "accepted", "completed", "fulfilled"},
     "red": {"overdue", "expired"},
 }
 
@@ -138,7 +151,7 @@ def format_value(v, fmt: str = "text", currency: str | None = None, domain: str 
         return EMPTY
     if fmt == "money":
         try:
-            return fmt_money(float(v), currency)
+            return fmt_money(v, currency)
         except (ValueError, TypeError):
             return EMPTY
     if fmt == "rate":
@@ -153,7 +166,7 @@ def format_value(v, fmt: str = "text", currency: str | None = None, domain: str 
         return s or EMPTY
     if fmt == "number":
         try:
-            n = float(v)
+            n = to_float(v)
             return str(int(n)) if n == int(n) else f"{n:g}"
         except (ValueError, TypeError):
             return str(v)
@@ -166,7 +179,7 @@ def format_value(v, fmt: str = "text", currency: str | None = None, domain: str 
 _SEARCHABLE_THRESHOLD = 10
 
 # Colors supported by status_cards (maps to CSS modifier class)
-_STATUS_CARD_COLORS = {"green", "yellow", "red", "blue", "gray"}
+_STATUS_CARD_COLORS = {"green", "green-dark", "yellow", "red", "blue", "gray"}
 
 def status_cards(cards: list[dict], base_url: str, active_status: str | None = None, total_override: int | None = None, currency: str | None = None, show_all_card: bool = True, all_label: str | None = None) -> FT:
     """Clickable status filter cards at top of list pages.
@@ -178,6 +191,8 @@ def status_cards(cards: list[dict], base_url: str, active_status: str | None = N
     "All" card (status=None/"") is prepended unless show_all_card=False.
     total_override: if provided, the "All" card shows this count instead of summing cards.
     """
+    any_total = any(c.get("total") is not None for c in cards)
+
     def _card(label: str, count: int, total: float | None, status: str | None, color: str, href_override: str | None = None, active_key: str | None = None, title: str | None = None) -> FT:
         _cmp = active_key if active_key is not None else (status or "")
         is_active = (active_status or "") == _cmp
@@ -195,7 +210,9 @@ def status_cards(cards: list[dict], base_url: str, active_status: str | None = N
         ]
         if total is not None:
             inner.append(Span(fmt_money(total, currency), cls="status-card-total"))
-        card = A(*inner, href=safe_url(href), cls=cls, **({"title": title} if title else {}))
+        elif any_total:  # an empty line keeps the row's counts level
+            inner.append(Span("\u00a0", cls="status-card-total", aria_hidden="true"))
+        card = A(*inner, href=safe_url(href), cls=cls, **({"data_tip": title} if title else {}))
         if is_active:
             # Set after the class so the card's markup still opens href, class (pages and tests read it so).
             card.attrs["aria-current"] = "true"
@@ -316,7 +333,7 @@ BULK_TOOLBAR_JS = """
 def select_all_th(lang: str | None = None) -> FT:
     """The header cell that ticks or clears every visible `.bulk-select` row of its table
     (rows are `tr.data-row`), named for screen readers and hover, with the script that runs it."""
-    return Th(Input(type="checkbox", cls="bulk-select-all", title=t("label.select_all", lang)),
+    return Th(Input(type="checkbox", cls="bulk-select-all", aria_label=t("label.select_all", lang)),
               Script(BULK_TOOLBAR_JS), cls="col-checkbox")
 
 
@@ -370,7 +387,7 @@ def filter_th(label: str, col: int, *, center: bool = False, sortable: bool = Fa
     excludes Completed/Cancelled until the user re-checks them."""
     filter_label = t("label.filter_by", label=label)
     attrs = {
-        "data-col": str(col), "aria-label": filter_label,
+        "data-col": str(col),
         "data-i18n-select-all": t("table.select_all_option"),
         "data-i18n-clear-filter": t("table.clear_filter_btn"),
         "data-i18n-blank": t("table.blank_value"),
@@ -379,7 +396,7 @@ def filter_th(label: str, col: int, *, center: bool = False, sortable: bool = Fa
     if default_exclude:
         attrs["data-filter-exclude"] = "␟".join(default_exclude)  # unit-separator: values may contain commas
     inner = [Span(label)] + ([Span(cls="sort-ind")] if sortable else [])
-    inner.append(Button("▾", type="button", cls="colfilter", title=filter_label, **attrs))
+    inner.append(Button("▾", type="button", cls="colfilter", **tip_attrs(filter_label, label=True), **attrs))
     cls = ("colfilter-th" + (" sortable-th" if sortable else "")
            + (" cell--center" if center else "") + (" cell--number" if right else ""))
     return Th(*inner, cls=cls, **({"data-sort": str(col)} if sortable else {}))
@@ -401,7 +418,13 @@ def date_range_filter(table_id: str, col: int, label: str) -> FT:
 # there while it is open (followAnchor in the shell's client bundle).
 _FILTER_POP_JS = """
   function placeFilterPop(pop,btn){var br=btn.getBoundingClientRect();
-    pop.style.top=(br.bottom+2)+'px';pop.style.left=Math.max(8,Math.min(br.left,window.innerWidth-8-pop.offsetWidth))+'px';}
+    var below=Math.max(0,window.innerHeight-br.bottom-10),above=Math.max(0,br.top-10);
+    pop.style.maxHeight='';
+    var flip=pop.offsetHeight>below && above>below;
+    pop.style.maxHeight=(flip?above:below)+'px';
+    pop.style.overflowY='auto';
+    pop.style.top=Math.max(8,flip?br.top-2-pop.offsetHeight:br.bottom+2)+'px';
+    pop.style.left=Math.max(8,Math.min(br.left,window.innerWidth-8-pop.offsetWidth))+'px';}
   function openFilterPop(pop,btn){pop.style.position='fixed';document.body.appendChild(pop);
     placeFilterPop(pop,btn);followAnchor(pop,btn,function(){placeFilterPop(pop,btn);});}
 """
@@ -500,7 +523,7 @@ COLUMN_FILTER_JS = """
   document.addEventListener('click',function(e){
     var btn=e.target.closest&&e.target.closest('.colfilter');
     if(btn){e.preventDefault();e.stopPropagation();
-      var wasOpen=!!document.querySelector('.colfilter-pop[data-col="'+btn.getAttribute('data-col')+'"]');
+      var wasOpen=!!document.querySelector('.colfilter-pop[data-col="'+CSS.escape(btn.getAttribute('data-col'))+'"]');
       closeAll();if(!wasOpen)open(btn);return;}
     if(!(e.target.closest&&e.target.closest('.colfilter-pop')))closeAll();
   });
@@ -547,11 +570,10 @@ def _filter_funnel_btn(param: str, options: list, selected, label: str = "") -> 
     filter_label = t("label.filter_by", label=label) if label else t("table.filter_generic")
     return Button(
         "▾", type="button", cls="colfilter" + (" colfilter--active" if sel else ""),
-        title=filter_label,
+        **tip_attrs(filter_label, label=True),
         **{"data-param": param,
            "data-options": _json.dumps([[str(v), (lbl if lbl is not None else str(v))] for v, lbl in options]),
            "data-selected": _json.dumps(sel),
-           "aria-label": filter_label,
            "data-i18n-select-all": t("table.select_all_option"),
            "data-i18n-search": t("table.search_ellipsis"),
            "data-i18n-apply": t("btn.apply"),
@@ -620,7 +642,7 @@ SERVER_FILTER_JS = """
   document.addEventListener('click',function(e){
     var btn=e.target.closest&&e.target.closest('.colfilter[data-param]');
     if(btn){e.preventDefault();e.stopPropagation();
-      var open=!!document.querySelector('.colfilter-pop[data-param="'+btn.getAttribute('data-param')+'"]');
+      var open=!!document.querySelector('.colfilter-pop[data-param="'+CSS.escape(btn.getAttribute('data-param'))+'"]');
       closeAll();if(!open)build(btn);return;}
     if(!(e.target.closest&&e.target.closest('.colfilter-pop')))closeAll();
   });
@@ -689,7 +711,7 @@ ENHANCED_TABLE_JS = """
     var tb=t.querySelector('tbody');
     dataRows(t).sort(function(a,b){return cmp(a,b,col,dir);}).forEach(function(r){tb.appendChild(r);});
     t.querySelectorAll('thead th[data-sort]').forEach(function(th){th.classList.remove('sort-asc','sort-desc');});
-    var th=t.querySelector('thead th[data-sort="'+col+'"]');if(th)th.classList.add(dir==='asc'?'sort-asc':'sort-desc');
+    var th=t.querySelector('thead th[data-sort="'+CSS.escape(col)+'"]');if(th)th.classList.add(dir==='asc'?'sort-asc':'sort-desc');
     paginate(t);
   }
   window.celerpTableEnhance=function(t){ if(t){paginate(t);return;} document.querySelectorAll('table.js-table').forEach(paginate); };
@@ -733,7 +755,8 @@ def empty_state_cta(
         elif action_url:
             inner.append(A(*label, href=safe_url(action_url), cls="empty-state-cta-btn"))
     if more:
-        inner.append(Div(inner.pop(), *more, cls="empty-state-cta-actions"))
+        button = (inner.pop(),) if action_label and action_url else ()
+        inner.append(Div(*button, *more, cls="empty-state-cta-actions"))
     return Div(*inner, cls="empty-state-cta")
 
 
@@ -743,7 +766,7 @@ def period_empty_text(period: tuple[str, str, str] | None, lang: str | None = No
     view is not windowed, so the caller's own first-run message stands."""
     if not period or not (period[0] or period[1]):
         return ""
-    return t("filter.empty_period", lang, date_from=period[0] or EMPTY, date_to=period[1] or EMPTY)
+    return sentence("filter.empty_period", lang, date_from=period[0] or EMPTY, date_to=period[1] or EMPTY)
 
 
 def period_all_time_link(period: tuple[str, str, str], lang: str | None = None, cls: str | None = None) -> FT:
@@ -794,6 +817,7 @@ def searchable_select(
     aria_label: str = "",
     autofocus: bool = False,
     record_type: str = "",
+    *, input_id: str | None = None,
     **htmx_attrs,
 ) -> FT:
     """
@@ -872,7 +896,7 @@ def searchable_select(
         selected_record = bool(value and not value.startswith("__"))
         jump = A(icon("eye"), href=safe_url(record_prefix + quote(value, safe="")) if selected_record else None,
                  hidden=not selected_record, cls="combobox-record-link", target="_blank", rel="noopener",
-                 title=t("documents.view_item_details") if record_type == "item" else t("ai.open_record"))
+                 **tip_attrs(t("documents.view_item_details") if record_type == "item" else t("ai.open_record"), label=True))
     wrap_attrs: dict = {"cls": "combobox-wrap"}
     if record_prefix:
         wrap_attrs["data_record_prefix"] = record_prefix
@@ -892,7 +916,7 @@ def searchable_select(
         wrap_attrs["hx_swap"] = "innerHTML"
         wrap_attrs["hx_include"] = "find .combobox-input"
 
-    text_input_extra: dict = {}
+    text_input_extra: dict = {"id": input_id} if input_id else {}
     if search_url:
         text_input_extra["name"] = "q"
     # The visible input is the control a screen reader lands on, so the accessible
@@ -976,7 +1000,6 @@ def paired_display_cell(
         Span(
             pri_disp,
             cls="paired-primary",
-            title=t("label.dblclick_to_edit"),
             hx_get=pri_edit,
             hx_target="closest td",
             hx_swap="outerHTML",
@@ -991,7 +1014,6 @@ def paired_display_cell(
         Span(
             sec_disp,
             cls="paired-secondary",
-            title=t("label.dblclick_to_edit"),
             hx_get=sec_edit,
             hx_target="closest td",
             hx_swap="outerHTML",
@@ -1028,7 +1050,6 @@ def purchase_display_cell(
     pu_span = Span(
         pu_disp,
         cls="paired-primary",
-        title=t("label.dblclick_to_edit"),
         hx_get=pu_edit,
         hx_target="closest td",
         hx_swap="outerHTML",
@@ -1037,11 +1058,10 @@ def purchase_display_cell(
     # No purchase unit: nothing converts yet, so one mark that opens the unit editor, not "-- → 1 --".
     parts = (pu_span,) if pu_val in (None, "") else (
         pu_span,
-        Span(" → ", cls="paired-sep", title=t("table.purchase_unit_conversion_hint")),
+        Span(" → ", cls="paired-sep", data_tip=t("table.purchase_unit_conversion_hint")),
         Span(
             cf_disp,
             cls="paired-secondary",
-            title=t("label.dblclick_to_edit"),
             hx_get=cf_edit,
             hx_target="closest td",
             hx_swap="outerHTML",
@@ -1094,6 +1114,7 @@ def editable_cell(
     searchable: bool = False,
     opened: str | None = None,
     opened_version: int | None = None,
+    extra_vals: dict | None = None,
 ) -> FT:
     """Table cell in edit mode. Fires HTMX PATCH on blur/change, swaps itself back to display_cell.
     label_map: optional {slug: display_name} - if set, select renders option labels from map.
@@ -1109,7 +1130,8 @@ def editable_cell(
     opened:    the text the editor opened with, sent back beside the value (a cost cell's save is
                read against it).
     opened_version: the item version the editor opened on, sent back beside ``opened`` (a cost
-               cell's save is refused once the item has moved)."""
+               cell's save is refused once the item has moved).
+    extra_vals: fields saved together with the value (the sell unit a quantity is given in)."""
     # Grey hint for empty inputs (e.g. a reorder suggestion). Kept separate from `value`
     # so it can never be saved: HTML placeholder is shown only while the input is empty and
     # is never part of the submitted form data.
@@ -1124,10 +1146,11 @@ def editable_cell(
     # ESC restores from the same field route it saves to, so pointing the cell at another
     # REST surface moves both halves together instead of leaving the restore on core's.
     restore_url = restore_url or f"{patch_url}/display"
+    vals = {**({} if opened is None else {"opened": opened}),
+            **({} if opened is None or opened_version is None else {"opened_version": opened_version}),
+            **(extra_vals or {})}
     swap = dict(hx_patch=patch_url, hx_target="closest td", hx_swap="outerHTML", hx_include="this",
-                **({"hx_vals": json.dumps({"opened": opened, **({} if opened_version is None
-                                                                 else {"opened_version": opened_version})})}
-                   if opened is not None else {}))
+                **({"hx_vals": json.dumps(vals)} if vals else {}))
     # Apply label_map to options for selects; a (value, label) option already has its label.
     if options is not None and label_map:
         options = [(o, label_map.get(o, o)) if isinstance(o, str) else o for o in options]
@@ -1252,7 +1275,7 @@ def _normalize_number_str(s: str) -> str:
     every digit of a real number, so an editor opened on a value holds exactly that value.
     Text that is not a finite number (a refused entry such as "inf" or "1e309") stays as typed."""
     try:
-        n = float(s)
+        n = to_float(s)
     except (ValueError, TypeError):
         return s
     return plain_number(n) if math.isfinite(n) else s
@@ -1301,7 +1324,7 @@ def _display_val(value, cell_type: str, currency: str | None = None,
     if cell_type == "image":
         if s:
             return Img(src=safe_url(s), cls="cell-thumbnail", loading="lazy", alt="")
-        return Span("＋", cls="cell-image-empty", title=t("table.drop_image_upload_hint"))
+        return Span("＋", cls="cell-image-empty", data_tip=t("table.drop_image_upload_hint"))
     if cell_type == "textarea":
         # Multi-line text: preserve line breaks on display (CSS white-space: pre-wrap).
         return Span(s, cls="cell-textarea") if s else empty_mark()
@@ -1348,7 +1371,7 @@ def display_cell(
     # edit trigger below is unchanged, so the cell stays fully editable.
     if placeholder not in (None, "") and (value is None or str(value).strip() in ("", EMPTY)):
         inner = Span(str(placeholder), cls="cell-suggestion", style="color:#9aa0a6;",
-                     title=t("table.suggested_value_hint"))
+                     data_tip=t("table.suggested_value_hint"))
     _edit = edit_url or f"/api/items/{entity_id}/field/{field}/edit"
     _safe_id = entity_id.replace(":", "-")
     _safe_field = re.sub(r"[^A-Za-z0-9_-]", "_", field)
@@ -1381,14 +1404,13 @@ def display_cell(
             cls=f"cell cell--image cell--droppable{_x}",
             data_entity_id=entity_id,
             data_col=field,
-            title=t("table.drag_drop_image_upload_hint"),
+            data_tip=t("table.drag_drop_image_upload_hint"),
         )
 
     if link_href and value is not None and str(value).strip() and str(value).strip() != EMPTY:
         return Td(
             A(inner, href=safe_url(link_href), cls="table-link"),
             id=_cell_id,
-            title=t("label.dblclick_to_edit"),
             hx_get=_edit,
             hx_target="this",
             hx_swap="outerHTML",
@@ -1401,7 +1423,6 @@ def display_cell(
         return Td(
             A(inner, href=f"/inventory/{entity_id}", cls="table-link"),
             id=_cell_id,
-            title=t("label.dblclick_to_edit"),
             hx_get=_edit,
             hx_target="this",
             hx_swap="outerHTML",
@@ -1413,12 +1434,29 @@ def display_cell(
     return Td(
         inner,
         id=_cell_id,
-        title=t("label.dblclick_to_edit"),
         hx_get=_edit,
         hx_target="this",
         hx_swap="outerHTML",
         hx_trigger="dblclick",
         cls=f"cell cell--{cell_type} cell--clickable{_x}",
+        data_col=field,
+    )
+
+
+def not_applicable_cell(entity_id: str, field: str, message: FT | str = "") -> FT:
+    """The cell of an attribute the row's category does not define (field_schema.
+    out_of_category_keys): a not-applicable mark that, opened like any cell, shows
+    ``message``, the refusal a value there would get, instead of an editor."""
+    _cell_id = f"cell-{entity_id.replace(':', '-')}-{re.sub(r'[^A-Za-z0-9_-]', '_', field)}"
+    return Td(
+        message or Span(t("table.not_applicable"), cls="cell-na"),
+        id=_cell_id,
+        data_tip=t("table.not_applicable_hint"),
+        hx_get=f"/api/items/{entity_id}/field/{field}/edit",
+        hx_target="this",
+        hx_swap="outerHTML",
+        hx_trigger="dblclick",
+        cls="cell cell--clickable cell--na",
         data_col=field,
     )
 
@@ -1557,11 +1595,15 @@ def data_row(
     # that render click-to-edit even when the schema marked them read-only
     # (used for draft items, whose amount fields stay authorable until commit).
     row_editable = set(row.get("_row_editable_keys") or ())
+    # An attribute the row's category does not define shows a not-applicable mark
+    # (_not_applicable_keys, set by the inventory list from field_schema.out_of_category_keys).
+    not_applicable = set(row.get("_not_applicable_keys") or ())
     return Tr(
         *checkbox_td,
         *match_td,
         *[
-            cell_renderers[f["key"]](entity_id, row) if cell_renderers and f["key"] in cell_renderers
+            not_applicable_cell(entity_id, f["key"]) if f["key"] in not_applicable
+            else cell_renderers[f["key"]](entity_id, row) if cell_renderers and f["key"] in cell_renderers
             else display_cell(
                 entity_id=entity_id,
                 field=f["key"],
@@ -1583,21 +1625,9 @@ def data_row(
 
 
 # Cell types that hold figures: their cells and headers sit right, so a header stays over its numbers.
+# The class of a cell holding a number, right-aligned.
+NUM = "cell--number"
 NUMERIC_CELL_TYPES = frozenset({"number", "money", "rate", "weight"})
-
-
-def _layout_cfg(state: dict | None, columns: set[str]) -> dict:
-    """The saved layout a list's script starts from, keeping only the columns this table draws:
-    a layout never brings back a column the schema left out for this role (cost, price)."""
-    layout = (state or {}).get("layout")
-    if layout:
-        layout = {
-            "visible": {k: v for k, v in (layout.get("visible") or {}).items() if k in columns},
-            "order": [k for k in layout.get("order") or [] if k in columns],
-            "widths": {k: v for k, v in (layout.get("widths") or {}).items() if k in columns},
-            "updated_at": layout.get("updated_at"),
-        }
-    return {"layout": layout or None, "layoutKnown": bool((state or {}).get("known"))}
 
 
 def data_table(
@@ -1605,6 +1635,7 @@ def data_table(
     rows: list[dict],
     entity_type: str = "item",
     show_cols: list[str] | None = None,
+    layout: dict | None = None,
     sort_key: str = "",
     sort_dir: str = "desc",
     sort_url: str = "",
@@ -1623,7 +1654,6 @@ def data_table(
     hidden_fields: set | None = None,
     column_filters: dict | None = None,
     match_labels: dict[str, str] | None = None,
-    column_layout: dict | None = None,
 ) -> FT:
     """
     Dynamic spreadsheet table. Headers from schema (never hardcoded), rows from API.
@@ -1636,6 +1666,7 @@ def data_table(
     link_fn: dict mapping field keys to URL templates with ``{id}`` placeholder
              (e.g. ``{"name": "/contacts/{id}"}``). Matched cells render as hyperlinks.
     auto_hide_empty: auto-hide columns where >80% of cells are empty (default True).
+    layout: the signed-in user's saved column setup for this table ({vis, order, widths}).
                      Set False when schema already defines the right visible set.
     edit_url_tpl: URL template for cell editing, with ``{id}`` and ``{field}`` placeholders
                   (e.g. ``"/contacts/{id}/field/{field}/edit"``). Overrides the default
@@ -1645,9 +1676,6 @@ def data_table(
     match_labels: display labels by field key for a searched list; when given, a leading
                   column after the checkbox holds each row's "?" match reason
                   (``match_reason_text``).
-    column_layout: the user's saved column layout for this list as ``column_layout_state``
-                   reads it (GEN-073). The server copy wins over the browser's cache; without
-                   it the table shows the cached copy and moves nothing to the server.
     """
     visible = table_columns(schema, show_cols, hidden_fields)
     if not rows:
@@ -1689,13 +1717,13 @@ def data_table(
                   cls="sort-link"),
                 funnel,
                 cls=th_cls, data_key=key, draggable="true",
-                title=t("table.drag_to_reorder_columns"),
+                data_tip=t("table.drag_to_reorder_columns"),
                 style=th_style,
             )
         return Th(field_label(f), funnel, cls=th_cls, data_key=key, draggable="true",
-                   title=t("table.drag_to_reorder_columns"), style=th_style)
+                   data_tip=t("table.drag_to_reorder_columns"), style=th_style)
 
-    checkbox_th = [Th(Input(type="checkbox", id="select-all-rows", title=t("label.select_all")), cls="col-checkbox")] if show_checkboxes else []
+    checkbox_th = [Th(Input(type="checkbox", id="select-all-rows", aria_label=t("label.select_all")), cls="col-checkbox")] if show_checkboxes else []
     header = Thead(Tr(
         *checkbox_th,
         *([] if match_labels is None else [Th("", cls="col-match")]),
@@ -1709,7 +1737,7 @@ def data_table(
                         link_fn=link_fn, edit_url_tpl=edit_url_tpl, delete_url_tpl=delete_url_tpl,
                         cell_renderers=cell_renderers, match_labels=match_labels)
 
-    # JS: smart column defaults + localStorage persistence + drag-to-resize
+    # JS: smart column defaults + the user's saved column setup + drag-to-resize
     import json as _json
     # Default visibility: show_cols if provided (user/saved selection), else schema show_in_table.
     # Columns not in show_cols start hidden but are fully rendered in DOM so JS can toggle them.
@@ -1728,9 +1756,7 @@ def data_table(
     _js = """
 (function(){
   var CFG = JSON.parse(document.currentScript.dataset.cfg);
-  // The layout lives on the server; CelerpColumns (celerp-page.js) caches it in the browser.
-  var VIEW = CFG.view;
-  var LAYOUT = window.CelerpColumns.init(VIEW, CFG.layout, CFG.layoutKnown);
+  var COLS = celerpColumns(CFG.entityType, CFG.layout);
   var SCHEMA_DEFAULTS = CFG.schemaDefaults;
   // Virtual columns that must move with their primary (e.g. cost_price_total follows cost_price)
   var VIRTUAL_FOLLOWERS = CFG.virtualFollowers;
@@ -1759,8 +1785,9 @@ def data_table(
     });
   }
 
-  // The saved layout's visibility, or smart defaults
-  var prefs = Object.keys(LAYOUT.visible).length ? Object.assign({}, LAYOUT.visible) : null;
+  // Load persisted prefs or compute smart defaults
+  var prefs;
+  prefs = COLS.get('vis') && Object.assign({}, COLS.get('vis'));
   if (!prefs) {
     prefs = {};
     ths.forEach(function(th) {
@@ -1790,10 +1817,9 @@ def data_table(
   // Apply visibility — accept optional live table so post-swap calls use the new DOM node
   function applyVis(liveTable) {
     liveTable = liveTable || table;
-    // Re-read the layout so post-swap calls reflect changes made in the column-manager
-    // dropdown, which saves through the same CelerpColumns view.
-    var saved = window.CelerpColumns.get(VIEW).visible;
-    if (Object.keys(saved).length) prefs = Object.assign({}, prefs, saved);
+    // Re-read the page's copy so post-swap calls reflect changes made in the column-manager
+    // dropdown (which does not share the in-memory `prefs` of this closure).
+    prefs = COLS.get('vis') || prefs;
     var liveRows = Array.from(liveTable.querySelectorAll('tbody tr.data-row'));
     var liveThs = Array.from(liveTable.querySelectorAll('thead th[data-key]'));
     liveThs.forEach(function(th) {
@@ -1801,11 +1827,12 @@ def data_table(
       var show = prefs[key] !== false;
       th.style.display = show ? '' : 'none';
       liveRows.forEach(function(tr) {
-        var td = tr.querySelector('[data-col="' + key + '"]');
+        var td = tr.querySelector('[data-col="' + CSS.escape(key) + '"]');
         if (td) td.style.display = show ? '' : 'none';
       });
     });
     window.celerpSyncExportCols(liveTable);
+    COLS.hold('vis', prefs);
   }
   applyVis();
   // Re-apply after HTMX settles so rows added during the swap phase are also covered.
@@ -1825,15 +1852,12 @@ def data_table(
     });
   }
 
-  // Drag-to-resize column headers — widths are part of the saved layout
-  function loadWidths() {
-    var w = window.CelerpColumns.get(VIEW).widths;
-    return Object.keys(w).length ? w : null;
-  }
+  // Drag-to-resize column headers - widths are saved with the user's column setup
+  function loadWidths() { return COLS.get('widths'); }
   function saveWidths() {
     var w = {};
-    ths.forEach(function(th) { if (th.style.width) w[th.dataset.key] = Math.round(parseFloat(th.style.width)) + 'px'; });
-    window.CelerpColumns.save(VIEW, {widths: w});
+    ths.forEach(function(th) { if (th.style.width) w[th.dataset.key] = th.style.width; });
+    COLS.set('widths', w);
   }
   // Restore persisted widths synchronously. A saved width is an explicit px value that needs no
   // committed layout, and applying it before the sticky controller can pin the header is what keeps
@@ -1920,12 +1944,12 @@ def data_table(
       }
       // Move TH (and any virtual followers) before the drop target
       var thead_tr = table.querySelector('thead tr');
-      var srcTh = thead_tr.querySelector('th[data-key="' + effectiveDragKey + '"]');
+      var srcTh = thead_tr.querySelector('th[data-key="' + CSS.escape(effectiveDragKey) + '"]');
       if (!srcTh) return;
       thead_tr.insertBefore(srcTh, th);
       // Place virtual followers immediately after the primary
       (VIRTUAL_FOLLOWERS[effectiveDragKey] || []).forEach(function(vk) {
-        var vth = thead_tr.querySelector('th[data-key="' + vk + '"]');
+        var vth = thead_tr.querySelector('th[data-key="' + CSS.escape(vk) + '"]');
         if (vth) srcTh.insertAdjacentElement('afterend', vth);
       });
       // Re-order body cells to match header
@@ -1953,24 +1977,24 @@ def data_table(
       });
       // Persist new order and notify picker
       var newOrder = Array.from(thead_tr.querySelectorAll('th[data-key]')).map(function(h){return h.dataset.key;});
-      window.CelerpColumns.save(VIEW, {order: newOrder});
+      COLS.set('order', newOrder);
       document.dispatchEvent(new CustomEvent('celerp:col-reorder', {detail: {order: newOrder}}));
       window.celerpSyncExportCols(table);
       dragKey = null;
     });
   });
 
-  // Apply the saved column order on page load
-  var storedOrder = window.CelerpColumns.get(VIEW).order;
+  // Apply persisted column order on page load
+  var storedOrder = COLS.get('order');
   if (storedOrder && storedOrder.length) {
     var thead_tr = table.querySelector('thead tr');
     var actionsTh = thead_tr.querySelector('.col-actions');
     storedOrder.forEach(function(key) {
-      var th2 = thead_tr.querySelector('th[data-key="' + key + '"]');
+      var th2 = thead_tr.querySelector('th[data-key="' + CSS.escape(key) + '"]');
       if (th2 && actionsTh) thead_tr.insertBefore(th2, actionsTh);
       // Place virtual followers immediately after their primary
       (VIRTUAL_FOLLOWERS[key] || []).forEach(function(vk) {
-        var vth = thead_tr.querySelector('th[data-key="' + vk + '"]');
+        var vth = thead_tr.querySelector('th[data-key="' + CSS.escape(vk) + '"]');
         if (vth && actionsTh) thead_tr.insertBefore(vth, actionsTh);
       });
     });
@@ -1992,8 +2016,6 @@ def data_table(
       ordered.forEach(function(td) { tr.appendChild(td); });
     });
   }
-  // Let a column manager put its picker in the saved order (it saves nothing on this).
-  document.dispatchEvent(new CustomEvent('celerp:col-layout', {detail: {view: VIEW, order: storedOrder}}));
 })();
 """
     _bulk_js = r"""var _CELERP_BULK_CFG=JSON.parse(document.currentScript.dataset.cfg);
@@ -2469,7 +2491,7 @@ function sendToTypeChanged(docType, docLabel){
   updateBulkToolbar();
 })();
 """
-    # Phantom top-scrollbar: a zero-height scrollable div that mirrors .table-scroll-wrap.
+    # The top scrollbar mirrors .table-scroll-wrap. A 1px shim provides its scrollable width.
     # Only injected when the table has more than 10 rows, otherwise not needed.
     _top_scroll_js = Script("""
 (function(){
@@ -2478,8 +2500,11 @@ function sendToTypeChanged(docType, docLabel){
   var inner = phantom && phantom.firstElementChild;
   if (!wrap || !phantom || !inner) return;
   // Size the inner spacer to match the scrollable content width
+  // Written only when it changes: an unchanged write is still a DOM change that wakes the
+  // pinned header's observer, which re-pins the header every frame of a sideways scroll.
   function syncWidth() {
-    inner.style.width = wrap.scrollWidth + 'px';
+    var w = wrap.scrollWidth + 'px';
+    if (inner.style.width !== w) inner.style.width = w;
   }
   syncWidth();
   // Bidirectional scroll sync (guard flag prevents infinite loop)
@@ -2495,14 +2520,14 @@ function sendToTypeChanged(docType, docLabel){
     syncing = false;
   });
   // Re-sync width if columns change (e.g. column manager toggle)
-  new MutationObserver(syncWidth).observe(wrap, {childList: true, subtree: true, attributes: true});
+  new MutationObserver(function(records){ if(!celerpScrollCueOnly(records)) syncWidth(); })
+    .observe(wrap, {childList: true, subtree: true, attributes: true});
 })();
 """)
-    top_scroll = Div(Div(style="height:1px"), cls="table-top-scroll") if len(rows) > 10 else None
+    top_scroll = Div(Div(cls="table-scroll-shim"), cls="table-top-scroll") if len(rows) > 10 else None
     scripts = [Script(_js, data_cfg=js_value({
-        "entityType": entity_type, "schemaDefaults": _schema_defaults,
-        "virtualFollowers": _virtual_followers, "autoHide": bool(auto_hide_empty),
-        "view": entity_type, **_layout_cfg(column_layout, {f["key"] for f in schema})}))]
+        "layout": layout or {}, "entityType": entity_type, "schemaDefaults": _schema_defaults,
+        "virtualFollowers": _virtual_followers, "autoHide": bool(auto_hide_empty)}))]
     if show_checkboxes:
         scripts.append(Script(_bulk_js, data_cfg=js_value({
             "confirmMerge": t("table.confirm_merge"),
@@ -2539,17 +2564,18 @@ function sendToTypeChanged(docType, docLabel){
     )
 
 
-def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str] | None = None) -> FT:
-    """Generic column manager dropdown. Toggles column visibility and order, saved as the
-    user's column layout for ``entity_type`` through CelerpColumns (celerp-page.js), the same
-    view ``data_table`` reads, so the manager and the table share one layout (GEN-073).
+def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str] | None = None,
+                   layout: dict | None = None) -> FT:
+    """Generic column manager dropdown. Toggles column visibility and order in the signed-in
+    user's column setup (``layout``, saved on the server under ``entity_type``), the same copy
+    ``data_table`` reads, so the manager UI and the table's own JS share one state.
 
     Features:
     - Checkbox toggle per column with immediate visibility apply
     - Drag-and-drop reordering within the picker (source of truth for column order)
     - Listens for ``celerp:col-reorder`` events fired by data_table header drag, keeping
       the picker in sync when the user drags a table column header directly
-    - Reset to default button (saves the default layout for this user, then reloads)
+    - Reset to default button (forgets the saved setup and reloads)
     """
     selected = set(visible_cols) if visible_cols else {f["key"] for f in schema if f.get("show_in_table", True)}
     col_data = [{"key": f["key"], "label": field_label(f)} for f in schema]
@@ -2569,20 +2595,15 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
     _mgr_js = """
 (function(){
   var CFG = JSON.parse(document.currentScript.dataset.cfg);
-  var VIEW=CFG.view;
+  var COLS=celerpColumns(CFG.table,CFG.layout);
   var ALL=CFG.all;
   var DEFAULTS=CFG.defaults;
   var btn=document.getElementById('col-mgr-btn'),menu=document.getElementById('col-mgr-menu');
   if(!btn||!menu) return;
-  // Which columns show now: the table as drawn (it applied the saved layout), else the defaults.
-  function shown(){
-    var t=document.getElementById('data-table'),p={};
-    ALL.forEach(function(c){
-      var th=t&&t.querySelector('thead th[data-key="'+c.key+'"]');
-      p[c.key]=th?th.style.display!=='none':DEFAULTS.indexOf(c.key)!==-1;
-    });
-    return p;
-  }
+  function loadVis(){return COLS.get('vis')}
+  function saveVis(p){COLS.set('vis',p)}
+  function loadOrder(){return COLS.get('order')}
+  function saveOrder(o){COLS.set('order',o)}
   function applyVis(prefs){
     var t=document.getElementById('data-table');if(!t)return;
     var ths=Array.from(t.querySelectorAll('thead th[data-key]'));
@@ -2590,7 +2611,7 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
     ths.forEach(function(th){
       var k=th.dataset.key,show=prefs[k]!==false;
       th.style.display=show?'':'none';
-      rows.forEach(function(tr){var td=tr.querySelector('[data-col="'+k+'"]');if(td)td.style.display=show?'':'none';});
+      rows.forEach(function(tr){var td=tr.querySelector('[data-col="'+CSS.escape(k)+'"]');if(td)td.style.display=show?'':'none';});
     });
   }
   function applyOrderToTable(order){
@@ -2598,11 +2619,11 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
     var t=document.getElementById('data-table');if(!t)return;
     var htr=t.querySelector('thead tr');if(!htr)return;
     var actTh=htr.querySelector('.col-actions');
-    order.forEach(function(k){var th=htr.querySelector('th[data-key="'+k+'"]');if(th&&actTh)htr.insertBefore(th,actTh);else if(th)htr.appendChild(th);});
+    order.forEach(function(k){var th=htr.querySelector('th[data-key="'+CSS.escape(k)+'"]');if(th&&actTh)htr.insertBefore(th,actTh);else if(th)htr.appendChild(th);});
     var allThs=Array.from(htr.querySelectorAll('th[data-key]'));
     t.querySelectorAll('tbody tr.data-row').forEach(function(tr){
       var cbTd=tr.querySelector('.col-checkbox'),mTd=tr.querySelector('.col-match'),aTd=tr.querySelector('.col-actions');
-      var data=allThs.map(function(h){return tr.querySelector('[data-col="'+h.dataset.key+'"]');}).filter(Boolean);
+      var data=allThs.map(function(h){return tr.querySelector('[data-col="'+CSS.escape(h.dataset.key)+'"]');}).filter(Boolean);
       var out=[];if(cbTd)out.push(cbTd);if(mTd)out.push(mTd);out=out.concat(data);if(aTd)out.push(aTd);
       out.forEach(function(td){tr.appendChild(td);});
     });
@@ -2611,20 +2632,20 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
     if(!order||!order.length)return;
     var labels=menu.querySelectorAll('label[data-col]');if(!labels.length)return;
     var parent=labels[0].parentNode;
-    order.forEach(function(key){var lbl=menu.querySelector('label[data-col="'+key+'"]');if(lbl)parent.appendChild(lbl);});
+    order.forEach(function(key){var lbl=menu.querySelector('label[data-col="'+CSS.escape(key)+'"]');if(lbl)parent.appendChild(lbl);});
   }
   function pickerOrder(){
     return Array.from(menu.querySelectorAll('label[data-col]')).map(function(l){return l.dataset.col;});
   }
-  function syncCB(){var p=shown();menu.querySelectorAll('input[type=checkbox]').forEach(function(c){c.checked=p[c.value]!==false;});}
+  function syncCB(){var p=loadVis()||{};menu.querySelectorAll('input[type=checkbox]').forEach(function(c){if(c.value in p)c.checked=p[c.value]!==false;});}
   btn.addEventListener('click',function(e){e.stopPropagation();var o=menu.style.display!=='none';menu.style.display=o?'none':'';if(!o)syncCB();});
   document.addEventListener('click',function(e){if(!btn.contains(e.target)&&!menu.contains(e.target))menu.style.display='none';});
   menu.addEventListener('change',function(e){
     if(e.target.type!=='checkbox')return;
-    var k=e.target.value,p=shown();
-    p[k]=e.target.checked;applyVis(p);
+    var k=e.target.value,p=Object.assign({},loadVis());
+    if(!Object.keys(p).length)ALL.forEach(function(c){p[c.key]=DEFAULTS.indexOf(c.key)!==-1;});
+    p[k]=e.target.checked;saveVis(p);applyVis(p);
     applyOrderToTable(pickerOrder());
-    window.CelerpColumns.save(VIEW,{visible:p});
   });
   var ds=null;
   menu.querySelectorAll('label[draggable]').forEach(function(l){
@@ -2635,23 +2656,24 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
       e.preventDefault();if(!ds||ds===l)return;
       var par=l.parentNode,sn=ds.nextSibling;par.insertBefore(ds,l);if(sn)par.insertBefore(l,sn);else par.appendChild(l);
       ds.style.opacity='';
-      var no=pickerOrder();applyOrderToTable(no);window.CelerpColumns.save(VIEW,{order:no});
+      var no=pickerOrder();saveOrder(no);applyOrderToTable(no);
     });
   });
-  // Keep the picker in the table's order: on a header drag (data_table saves it) and once the
-  // table has applied the saved layout.
-  ['celerp:col-reorder','celerp:col-layout'].forEach(function(name){
-    document.addEventListener(name,function(e){
-      if(!e.detail||!e.detail.order||(e.detail.view&&e.detail.view!==VIEW))return;
-      applyOrderToPicker(e.detail.order);
-    });
+  // Sync picker when table header is dragged (data_table fires this event)
+  document.addEventListener('celerp:col-reorder',function(e){
+    if(!e.detail||!e.detail.order)return;
+    applyOrderToPicker(e.detail.order);
+    saveOrder(e.detail.order);
   });
+  var sv=loadVis();if(sv)applyVis(sv);
+  var so=loadOrder();
+  if(so){applyOrderToPicker(so);applyOrderToTable(so);}
   menu.style.display='none';
 })();
 """
-    reset_onclick = call("celerpResetColumns", entity_type)
+    reset_onclick = call("celerpResetColumns", [entity_type])
     return Div(
-        Button(t("btn.manage_columns"), id="col-mgr-btn", cls="btn btn--secondary", type="button"),
+        Button(t("btn.columns"), id="col-mgr-btn", cls="btn btn--secondary", type="button"),
         Div(
             *checkboxes,
             Button(
@@ -2660,13 +2682,13 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
                 cls="btn btn--sm btn--ghost col-mgr-reset-btn",
                 type="button",
                 onclick=reset_onclick,
-                title=t("btn.reset_columns_title"),
+                data_tip=t("btn.reset_columns_title"),
             ),
             cls="column-menu",
             id="col-mgr-menu",
             style="display:none",
         ),
-        Script(_mgr_js, data_cfg=js_value({'view': entity_type, 'all': col_data, 'defaults': default_keys})),
+        Script(_mgr_js, data_cfg=js_value({'table': entity_type, 'layout': layout or {}, 'all': col_data, 'defaults': default_keys})),
         cls="column-manager",
     )
 
@@ -2834,7 +2856,7 @@ def search_bar(placeholder: str = "", target: str = "#data-table", url: str = ""
         cls="search-input",
         id="search-input",
         onkeydown=enter_js,
-        title=t("table.search_barcode_hint"),
+        data_tip=t("table.search_barcode_hint"),
     )
     # Wrap only when a help affordance is attached (e.g. search_help from
     # ui.components.shell) so pages without one keep their exact markup.
@@ -2885,21 +2907,20 @@ def breadcrumbs(crumbs: list[tuple[str, str | None]]) -> FT:
     return Div(*parts, cls="breadcrumbs")
 
 
+def bank_account_labels(bank_accounts: list[dict] | None) -> dict[str, str]:
+    """{chart account code: "1110 - Bank name"} for every bank account given. Key names
+    match _bank_to_dict in celerp-accounting: chart_account_code and bank_name."""
+    return {ba.get("chart_account_code", ""): f"{ba.get('chart_account_code', '')} - {ba.get('bank_name', '')}"
+            for ba in (bank_accounts or [])}
+
+
 def bank_account_options(bank_accounts: list[dict] | None, default_code: str | None = None) -> list:
     """Option elements for every active bank account ("1110 - Bank name").
 
-    DRY: doc payment forms, the bulk-pay modal, and the payments settings
-    deposit selector. Key names match _bank_to_dict in celerp-accounting:
-    chart_account_code and bank_name. default_code pre-selects its option.
+    DRY: doc payment forms and the bulk-pay modal. default_code pre-selects its option.
     """
-    return [
-        Option(
-            f"{ba.get('chart_account_code', '')} - {ba.get('bank_name', '')}",
-            value=ba.get("chart_account_code", ""),
-            selected=(ba.get("chart_account_code") == default_code),
-        )
-        for ba in (bank_accounts or [])
-    ]
+    return [Option(label, value=code, selected=(code == default_code))
+            for code, label in bank_account_labels(bank_accounts).items()]
 
 
 def add_new_option(label: str = "", redirect_url: str = "#") -> tuple:
@@ -2935,7 +2956,7 @@ def simple_table(headers: list[str], rows: list[list], id: str = "", cls_extra: 
     )
 
 
-def col_resize_script(table_selector: str, storage_key: str):
+def col_resize_script(table_selector: str, table: str, layout: dict | None):
     """Reusable PROPORTIONAL drag-to-resize for a header's columns.
 
     The table is meant to fill its container (``width:100%; table-layout:fixed``). Every column
@@ -2946,22 +2967,23 @@ def col_resize_script(table_selector: str, storage_key: str):
 
     On first load (no saved prefs) the columns' current rendered proportions are captured as the
     baseline; otherwise the saved percentages are restored. Widths persist to
-    ``localStorage[storage_key]`` keyed by each th's first ``col-*`` class. The column set is
+    the signed-in user's column setup for ``table`` (``layout`` is its saved copy), keyed by each
+    th's first ``col-*`` class. The column set is
     fixed — this only resizes, never adds/removes/reorders. The last column has no handle (it is
     pinned to the right edge; resize it by dragging its left neighbour's handle).
     """
     # MIN = floor width per column, in %
     resize_js = (
         "(function(){var CFG=JSON.parse(document.currentScript.dataset.cfg);"
-        "var SEL=CFG.sel,KEY=CFG.key,MIN=3;function ck(h){var m=(h.className||'').match(/col-[a-z-]+/);"
+        "var SEL=CFG.sel,COLS=celerpColumns(CFG.table,CFG.layout),MIN=3;function ck(h){var m=(h.className||'').match(/col-[a-z-]+/);"
             "return m?m[0]:'';}document.querySelectorAll(SEL).forEach(function(t){"
             "if(t.dataset.colResize)return;t.dataset.colResize='1';var ths=Array.from(t.querySelectorAll('thead th')).filter(function(h){"
             "return getComputedStyle(h).display!=='none';});if(!ths.length)return;function tw(){"
             'return t.offsetWidth||1;}function pct(h){return h.offsetWidth/tw()*100;'
             '}function save(){var w={};ths.forEach(function(h){var k=ck(h);if(k)w[k]=parseFloat(h.style.width)||pct(h);'
-            '});try{localStorage.setItem(KEY,JSON.stringify(w));}catch(e){}}requestAnimationFrame(function(){'
-            "var sv=null;try{sv=JSON.parse(localStorage.getItem(KEY)||'null');}catch(e){"
-            '}var ws=ths.map(function(h){var k=ck(h);return(sv&&sv[k]!=null)?sv[k]:pct(h);'
+            '});COLS.set(\'widths\',w);}requestAnimationFrame(function(){'
+            "var sv=COLS.get('widths');"
+            'var ws=ths.map(function(h){var k=ck(h);return(sv&&sv[k]!=null)?sv[k]:pct(h);'
             '});var s=ws.reduce(function(a,b){return a+b;},0)||1;ths.forEach(function(h,'
             "i){h.style.width=(ws[i]/s*100)+'%';});});ths.forEach(function(h,idx){"
             "if(idx>=ths.length-1)return;if(h.querySelector('.col-resize-handle'))return;"
@@ -2975,4 +2997,4 @@ def col_resize_script(table_selector: str, storage_key: str):
             "save();}document.addEventListener('mousemove',mv);document.addEventListener('mouseup',"
             'up);e.preventDefault();e.stopPropagation();});});});})();'
     )
-    return Script(resize_js, data_cfg=js_value({"sel": table_selector, "key": storage_key}))
+    return Script(resize_js, data_cfg=js_value({"sel": table_selector, "table": table, "layout": layout or {}}))

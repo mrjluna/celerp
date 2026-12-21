@@ -6,19 +6,21 @@ filters panel with a label above every filter, then the table and pager. The pan
 GET form, so every filter lives in the URL (GDR 2m): selects submit on change, the search stays
 live, and Apply shows only while a custom date range is being typed. Reset is a link to the page.
 
-Every rule these parts need sits under ``.list-page`` in app.css, so a page takes the layout
-only when it wraps itself in ``Div(..., cls="list-page")``."""
+The filter panel and its fields are styled by their own classes in app.css, so they look the
+same on any page. Only the header's summary line and title size need the page to wrap itself in
+``Div(..., cls="list-page")``."""
 
 from __future__ import annotations
 
 import json
 from urllib.parse import parse_qsl
 
-from fasthtml.common import A, Button, Div, Form, Input, Label, Option, Select, Span
+from fasthtml.common import A, Button, Details, Div, Form, Input, Label, Option, Select, Span, Summary
 
 from celerp.services.money import currency_dp
 
 from ui.components.encode import as_js, call, safe_url
+from ui.components.icons import icon
 from ui.components.shell import page_header
 from ui.components.table import currency_symbol
 from ui.i18n import t
@@ -46,9 +48,16 @@ def list_page_header(title: str, *actions, summary="") -> object:
     return page_header(title, *actions, summary=summary)
 
 
+def _holds_id(ft, element_id: str) -> bool:
+    if getattr(ft, "attrs", {}).get("id") == element_id:
+        return True
+    return any(_holds_id(child, element_id) for child in getattr(ft, "children", ()) if hasattr(child, "attrs"))
+
+
 def filter_field(label: str, control, *, field_id: str, wide: bool = False) -> object:
-    """One filter: its label above its control, the label tied to the control by id."""
-    if not control.attrs.get("id"):
+    """One filter: its label above its control, the label tied to the control by id. A control
+    wrapped with extras (a search box with its help button) keeps its own id on the input."""
+    if not control.attrs.get("id") and not _holds_id(control, field_id):
         control.attrs["id"] = field_id
     return Div(
         Label(label, fr=field_id, cls="filter-field-label"),
@@ -74,6 +83,21 @@ def select_field(name: str, label: str, options: list[tuple[str, str]], value: s
     ), field_id=field_id)
 
 
+def more_filters(*fields, applied: int = 0, lang: str | None = None) -> object:
+    """The filters a page needs less often, behind one More filters button that says how many of
+    them are applied. Escape or a click outside closes it (celerp-page.js, .doc-more)."""
+    return Details(
+        Summary(t("filter.more", lang), Span(str(applied), cls="filter-count") if applied else None,
+                icon("chevron-down"), cls="btn btn--secondary"),
+        Div(*fields, cls="doc-more-menu"), cls="doc-more filter-more",
+    )
+
+
+def list_toolbar(filters, columns="") -> object:
+    """The one row above a list's table (GEN-069): its filters form, then Columns."""
+    return Div(filters, Div(columns, cls="column-manager-row") if columns else "", cls="list-toolbar")
+
+
 def period_fields(date_from: str, date_to: str, preset: str, *, lang: str | None = None) -> tuple:
     """(Period, From, To) for a filter panel. From and To show only for Custom."""
     is_custom = preset == "custom"
@@ -96,19 +120,25 @@ def period_fields(date_from: str, date_to: str, preset: str, *, lang: str | None
     return period, date_from_field, date_to_field
 
 
-def filter_panel(action: str, *fields, hidden: dict[str, str] | None = None, reset_href: str,
-                 show_apply: bool = False, lang: str | None = None, panel_id: str | None = None) -> object:
+def filter_panel(action: str, *fields, hidden: dict[str, str] | None = None, reset_href: str | None,
+                 show_apply: bool = False, lang: str | None = None, panel_id: str | None = None,
+                 submit_label: str | None = None) -> object:
     """The page's one filters form. hidden carries the state no field shows (sort, per page, a
     type fixed by the menu); empty values are dropped. Apply submits typed dates, so it shows
-    with the custom range (show_apply, then toggled by the Period select)."""
+    with the custom range (show_apply, then toggled by the Period select). A panel whose fields
+    do not submit on their own (typed text and dates only) passes submit_label for an
+    always-visible primary submit in Apply's place."""
     hidden_inputs = [Input(type="hidden", name=k, value=v) for k, v in (hidden or {}).items() if v]
+    submit = (Button(submit_label, type="submit", cls="btn btn--primary btn--sm") if submit_label else
+              Button(t("btn.apply", lang), type="submit", cls="btn btn--secondary btn--sm period-custom",
+                     hidden=not show_apply))
     return Form(
         *hidden_inputs,
         *fields,
         Div(
-            Button(t("btn.apply", lang), type="submit", cls="btn btn--secondary btn--sm period-custom",
-                   hidden=not show_apply),
-            A(t("btn.reset", lang), href=safe_url(reset_href), cls="btn btn--ghost btn--sm filter-reset"),
+            submit,
+            A(t("acct.filter_clear", lang), href=safe_url(reset_href), cls="btn btn--ghost btn--sm filter-reset")
+            if reset_href is not None else None,
             cls="filter-actions",
         ),
         action=safe_url(action), method="get", cls="list-filters", **({"id": panel_id} if panel_id else {}),
@@ -150,6 +180,20 @@ def date_range_select(base_url: str, date_from: str, date_to: str, preset: str,
     )
 
 
+def list_footer_totals(totals, *, id: str | None = None, oob: bool = False) -> object:
+    """The list footer's first row (GEN-069): the figures of every match, such as their count.
+    ``id`` and ``oob`` let a live search send it again with the rows it found."""
+    return Div(totals, cls="doc-summary list-footer-totals", id=id, **({"hx_swap_oob": "true"} if oob else {}))
+
+
+def list_footer(totals, pager="", *, selection=None, totals_id: str | None = None) -> object:
+    """The pinned footer of a list page (GEN-069): the figures of every match, or "N selected"
+    with the selected rows' own figures while rows are ticked, over the rows per page, the range
+    and the pager. The page wraps its table and this footer in ``data_list_fill="1"``."""
+    return Div(list_footer_totals(totals, id=totals_id),
+               list_selection_line([]) if selection is None else selection, pager, cls="list-footer")
+
+
 def list_selection_line(sums: list[tuple], *, money: bool = False, currency: str | None = None,
                         units: dict[str, str] | None = None, lang: str | None = None) -> object:
     """The list footer's "N selected" line (GEN-069), hidden until rows are selected; then it
@@ -160,6 +204,7 @@ def list_selection_line(sums: list[tuple], *, money: bool = False, currency: str
     spec = [{"field": s[0], "label": s[1], **({"unit": s[2], "units": units or {}} if len(s) > 2 else {}),
              **({"money": True} if money else {})} for s in sums]
     # Money is shown as fmt_money shows it: the currency's symbol and decimal places.
-    money_fmt = {"data_symbol": currency_symbol(currency), "data_dp": str(currency_dp(currency or "USD"))} if money else {}
+    money_fmt = {"data_symbol": currency_symbol(currency), "data_dp": str(currency_dp(currency or "USD")),
+                 "data_unvalued": t("chip.not_in_totals", lang)} if money else {}
     return Span(hidden=True, cls="doc-summary list-footer-selected", aria_live="polite",
                 data_n=t("label.n_selected", lang), data_sums=json.dumps(spec), **money_fmt)
