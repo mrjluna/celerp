@@ -110,7 +110,7 @@ from celerp.services.record_quantities import FULFILLABLE_STATUSES, QUOTATION_SP
 from celerp.services.doc_balance import DOC_FIELD_FALLBACKS, MEMO_DRAW_STATUSES, doc_value, is_awaiting_payment, is_open_credit, is_overdue_document, is_owed, is_paid_document, outstanding_balance
 from celerp.services.list_behavior import (
     DRAFT, FINALIZED, CLOSED, VOID, DEFAULT_LIST_TYPE, LIST_TYPES, SCAN_RUNS_FIELD, SUPPLIER_DOC_TYPES, ScanBehavior,
-    behavior, list_fact, scan_behavior, status_key, terminal_action, is_money_list,
+    STOCK_LIST_TYPES, behavior, list_fact, scan_behavior, status_key, stock_list_places, terminal_action, is_money_list,
 )
 from celerp.services.shipping import (
     INCOTERMS_2020, ITEM_AT_ISSUE, REASONS_FOR_EXPORT, customs_backfill, issued_item, item_at_issue)
@@ -9406,6 +9406,25 @@ class ListIndexFilters:
     converted_to_type: str | None = None
 
 
+def _list_milestone_key():
+    """The status a finalized list shows (status_key): accepted, else sent, else issued."""
+    return _sa.case((Projection.state["accepted_at"].as_string().isnot(None), "accepted"),
+                    (Projection.state["sent_at"].as_string().isnot(None), "sent"), else_="issued")
+
+
+# The statuses status_key reads from a finalized list's milestones; a filter by one of them
+# opens the lists that show it.
+_FINALIZED_STATUS_KEYS = ("issued", "sent", "accepted")
+
+
+def _list_status_where(status: str) -> list:
+    """The WHERE of a status filter: a stored status, or one a finalized list shows."""
+    stored = Projection.state["status"].as_string()
+    if status not in _FINALIZED_STATUS_KEYS:
+        return [stored == status]
+    return [stored == FINALIZED, _list_milestone_key() == status]
+
+
 def _list_index_where(company_id, f: ListIndexFilters, sort_date) -> list:
     """The index's full WHERE for ``f`` (company scope included); ``sort_date`` is the
     ``_list_sort_date`` expression the caller also orders by."""
@@ -9416,7 +9435,7 @@ def _list_index_where(company_id, f: ListIndexFilters, sort_date) -> list:
     if f.all_issued:
         base_where.append(Projection.state["status"].as_string().notin_((DRAFT, VOID)))
     elif f.status:
-        base_where.append(Projection.state["status"].as_string() == f.status)
+        base_where.extend(_list_status_where(f.status))
     if f.exclude_status:
         base_where.append(Projection.state["status"].as_string() != f.exclude_status)
     if f.converted_to_type:
@@ -9479,12 +9498,49 @@ def _list_weight(lines: list, state: dict, items: dict, unit_map: dict) -> dict:
             "has_weight": any(w not in (None, 0) for w, _ in measures)}
 
 
-@lists_router.get("", dependencies=[require_permission("view_documents")], openapi_extra={"x-celerp-agent": True}, summary="Find lists, such as stock transfers, audits, write-offs and pick lists, by type, status, text or date.")
+async def _stock_list_facts(session: AsyncSession, company_id, rows: list, items: dict, currency: str,
+                            show_cost: bool) -> dict:
+    """Each stock list row's places and value, by list id: ``locations`` (where its goods are, or
+    leave from) and ``to_location`` (where a transfer moved them) by name, and, for a role that may
+    see costs, ``cost_value``: what its goods are worth at cost, each line's quantity (a write-off's
+    quantity out) at its item's unit cost, unknown (None) when any line's cost is."""
+    from celerp_inventory.services import shown_cost
+    stock = [r for r in rows if r.list_type in STOCK_LIST_TYPES]
+    if not stock:
+        return {}
+    names = {str(loc.id): loc.name for loc in (await session.execute(
+        select(Location).where(Location.company_id == company_id))).scalars()}
+    out: dict = {}
+    for r in stock:
+        state = {"list_type": r.list_type, "status": r.status, "customs_saved": r.customs_saved,
+                 "location_id": r.location_id, "moved_to_location_id": r.moved_to_location_id,
+                 "moved_from_location_ids": r.moved_from_location_ids}
+        lines = [line for line, _ in (r.weight_lines or [])]
+        here, to = stock_list_places(state, ((items.get(line.get("item_id")) or {}).get("location_id") for line in lines))
+        facts = {"locations": [names[loc] for loc in here if loc in names], "to_location": names.get(str(to or ""))}
+        if show_cost:
+            values = []
+            for line, count in (r.weight_lines or []):
+                item = issued_item(line, state) or items.get(line.get("item_id"))
+                unit = shown_cost(item)[1] if item else None
+                qty = line.get("qty_out") if r.list_type == "writeoff" else line.get("quantity")
+                if unit is None:
+                    values = None
+                    break
+                values.append(to_decimal(unit) * to_decimal(qty or 0) * count)
+            facts["cost_value"] = money_text(money_total(values), currency) if values is not None else None
+        out[r.id] = facts
+    return out
+
+
+@lists_router.get("", dependencies=[require_permission("view_documents")], openapi_extra={"x-celerp-agent": True, "x-celerp-agent-result-permissions": ["view_inventory_costs"]}, summary="Find lists, such as stock transfers, audits, write-offs and pick lists, by type, status, text or date.")
 async def list_lists(
     filters: ListIndexFilters = Depends(),
     limit: int | None = None,
     offset: int = 0,
     company_id: str = Depends(get_current_company_id),
+    role: str = Depends(get_current_role),
+    settings: dict = Depends(get_current_company_settings),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     sort_date = _list_sort_date(await _company_tz(session, company_id))
@@ -9502,7 +9558,7 @@ async def list_lists(
         "(SELECT json_agg(json_build_array(lw.line, lw.n)) FROM ("
         "SELECT jsonb_build_object('item_id', COALESCE(elem ->> 'item_id', elem ->> 'entity_id'), "
         "'quantity', elem -> 'quantity', 'unit', elem -> 'unit', 'sell_by', elem -> 'sell_by', "
-        "'weight', elem -> 'weight', 'weight_unit', elem -> 'weight_unit', "
+        "'weight', elem -> 'weight', 'weight_unit', elem -> 'weight_unit', 'qty_out', elem -> 'qty_out', "
         f"'{ITEM_AT_ISSUE}', elem -> '{ITEM_AT_ISSUE}') AS line, COUNT(*) AS n "
         "FROM json_array_elements(projections.state -> 'line_items') AS elem GROUP BY 1) AS lw)",
         type_=_sa.JSON,
@@ -9514,6 +9570,10 @@ async def list_lists(
             item_count.label("item_count"),
             weight_lines.label("weight_lines"),
             Projection.state["customs_saved"].as_boolean().label("customs_saved"),
+            # Where a stock list's goods are (_stock_list_facts).
+            Projection.state["location_id"].as_string().label("location_id"),
+            Projection.state["moved_to_location_id"].as_string().label("moved_to_location_id"),
+            Projection.state["moved_from_location_ids"].label("moved_from_location_ids"),
             # What status_key reads beyond the columns above; only the page's rows carry them, the CSV never does.
             *(Projection.state[key].as_string().label(key) for key in _LIST_STATUS_KEY_FIELDS),
         )
@@ -9529,6 +9589,8 @@ async def list_lists(
     lines = [line for r in rows for line, _ in (r.weight_lines or [])]
     items = await _page_item_meta(session, company_id, lines) if lines else {}
     unit_map = build_unit_map(await read_company_units(session, company_id)) if items else {}
+    stock = await _stock_list_facts(session, company_id, rows, items, books_currency(settings),
+                                    role_has_permission(settings, role, "view_inventory_costs"))
 
     out = [{
         **{name: getattr(r, name) for name in columns},
@@ -9539,6 +9601,7 @@ async def list_lists(
         # lifecycle value the filters and status cards use.
         "status_label": status_key({"status": r.status, "list_type": r.list_type,
                                     **{key: getattr(r, key) for key in _LIST_STATUS_KEY_FIELDS}}),
+        **stock.get(r.id, {}),
     } for r in rows]
     return {"items": out, "total": total}
 
@@ -9562,8 +9625,9 @@ async def get_list_summary(
     """Status counts and values for the lists page, over the same type, search and date window as
     list_lists so the cards count the rows the page shows. The status filters are ignored: the
     cards split the filtered set by status. draft_count (and draft_total) is never date-windowed,
-    because the drafts view the card opens is not. Values are in the company currency; a list in
-    another currency is counted in unvalued_count and left out of every value."""
+    because the drafts view the card opens is not. count_by_status_key and total_by_status_key split
+    the finalized lists by the status they show (issued, sent, accepted). Values are in the company
+    currency; a list in another currency is counted in unvalued_count and left out of every value."""
     from celerp.services import auto_je
 
     sort_date = _list_sort_date(await _company_tz(session, company_id))
@@ -9617,6 +9681,13 @@ async def get_list_summary(
         .group_by(ctt_expr)
     )).all()
     converted_by_type = {ctt: (n, value) for ctt, n, value in converted_rows}
+    # Finalized lists by the status they show (a quotation issued, sent or accepted).
+    milestone = _list_milestone_key()
+    shown_rows = (await session.execute(
+        select(milestone, _func.count(), valued_sum)
+        .where(*base_where, Projection.state["status"].as_string() == FINALIZED)
+        .group_by(milestone)
+    )).all()
     return {
         "total_count": total_count,
         "draft_count": draft_count,
@@ -9631,6 +9702,8 @@ async def get_list_summary(
         "converted_to_memo_total": money_text(converted_by_type.get("memo", (0, 0))[1], base_currency),
         "converted_to_invoice_total": money_text(converted_by_type.get("invoice", (0, 0))[1], base_currency),
         "unvalued_count": unvalued_count,
+        "count_by_status_key": {key: n for key, n, _value in shown_rows},
+        "total_by_status_key": {key: money_text(value, base_currency) for key, _n, value in shown_rows},
         "currencies": await _currencies_used(
             session, company_id, *_list_index_where(company_id, ListIndexFilters(list_type=filters.list_type), sort_date)),
     }
@@ -15497,6 +15570,9 @@ def _stated_measures(weight: float | None, pieces: float | None) -> dict:
 
 class WriteoffCreateBody(BaseModel):
     entity_ids: list[str] = Field(default_factory=list)
+    # Seed each line's quantity to write off with the item's on-hand (the page's Write off action), so
+    # the list writes off what it shows; without it the quantities start blank for entry.
+    quantities_from_selection: bool = False
     idempotency_key: str | None = None
 
 
@@ -15521,13 +15597,16 @@ async def _validate_writeoff_account(session, company_id, code: str) -> None:
             code=code, type=account_type))
 
 
-def _writeoff_seed_line(item: Projection, settings: dict) -> dict:
+def _writeoff_seed_line(item: Projection, settings: dict, prefill: bool = False) -> dict:
     """One draft write-off line for an item, seeded with its live on-hand, the company's shrinkage
-    and write-off account (blank when none is set) and blank entry fields."""
+    and write-off account (blank when none is set), a blank comment and a blank quantity to write
+    off, or with ``prefill`` that on-hand as the quantity (none when it holds nothing)."""
     st = item.state
+    quantity = float(st.get("quantity") or 0)
     return {"line_id": uuid.uuid4().hex, "item_id": item.entity_id, "sku": st.get("sku"),
-            "name": st.get("name"), "quantity": float(st.get("quantity") or 0),
-            "qty_out": None, "account": role_map(settings).get(AccountRole.STOCK_SHRINKAGE.value), "comment": ""}
+            "name": st.get("name"), "quantity": quantity,
+            "qty_out": quantity if prefill and quantity > 0 else None,
+            "account": role_map(settings).get(AccountRole.STOCK_SHRINKAGE.value), "comment": ""}
 
 
 @lists_router.post("/writeoff", openapi_extra={"x-celerp-agent": True, "x-celerp-agent-check": "/lists", "x-celerp-agent-key": "idempotency_key"}, summary="Start a draft write-off list from chosen inventory items.")
@@ -15540,7 +15619,7 @@ async def create_writeoff_list(
 ) -> dict:
     """Create a write-off list as a DRAFT seeded from the selected inventory items - the entry point for
     the inventory Write off bulk action. Each seeded line carries the item's on-hand quantity and blank
-    qty_out/account/comment for on-page entry; Finalize locks it, then the Write off stock terminal
+    qty_out/account/comment for on-page entry (quantities_from_selection seeds qty_out with the on-hand); Finalize locks it, then the Write off stock terminal
     removes the stock and posts one JE. Mirrors create_audit_list, but the seed source is the selection,
     not a location scan."""
     if not payload.entity_ids:
@@ -15551,7 +15630,7 @@ async def create_writeoff_list(
         item = await session.get(Projection, {"company_id": company_id, "entity_id": eid})
         if item is None or item.entity_type != "item":
             continue  # non-item ids in the selection are skipped, never seeded as phantom lines
-        lines.append(_writeoff_seed_line(item, company.settings or {}))
+        lines.append(_writeoff_seed_line(item, company.settings or {}, payload.quantities_from_selection))
     if not lines:
         raise HTTPException(status_code=422, detail=t("documents.err_writeoff_no_items"))
     ref_id = await claim_number(session, company, list_sequence_key("writeoff", company.settings))
@@ -15575,7 +15654,7 @@ async def set_writeoff_line(
     the list is a draft. Pass line_id to edit a seeded line, or item_id (no line_id) to add another line
     for an item already selectable on the list - the SAME item can be written off to two accounts
     (spoiled -> wastage, sampled -> marketing). qty_out and account are validated at the function
-    level."""
+    level; a qty_out of 0 clears the quantity, so the write-off skips the line."""
     row = await _get_writeoff(session, company_id, entity_id, for_update=True)
     if row.state.get("status") != DRAFT:
         raise HTTPException(status_code=409, detail=t("documents.err_writeoff_not_draft"))
@@ -15593,10 +15672,12 @@ async def set_writeoff_line(
     else:
         raise HTTPException(status_code=422, detail=t("documents.err_line_id_item_id_required"))
 
-    if payload.qty_out is not None:
+    if payload.qty_out == 0:
+        line["qty_out"] = None  # no quantity: the write-off skips the line and reports it
+    elif payload.qty_out is not None:
         q = float(payload.qty_out)
         on_hand = float(line.get("quantity") or 0)
-        if q <= 0:
+        if q < 0:
             raise HTTPException(status_code=422, detail=t("inv.quantity_must_be_greater_than_0"))
         if q > on_hand:
             raise HTTPException(status_code=422, detail=t("documents.err_writeoff_over_stock", qty=q, on_hand=on_hand))
@@ -15958,6 +16039,16 @@ async def move_transfer(
     if not payload.to_location_id:
         raise HTTPException(status_code=422, detail=t("documents.err_transfer_destination"))
     moved = 0
+    # Where the goods leave from, read before they first move, so the transfer keeps it
+    # (stock_list_places). A repeated move keeps the first record; the destination is never a source.
+    moved_from = row.state.get("moved_from_location_ids")
+    if not moved_from:
+        item_ids = [l.get("item_id") or l.get("entity_id") for l in (row.state.get("line_items") or [])]
+        moved_from = sorted({str(loc) for loc in (await session.execute(
+            select(Projection.state["location_id"].as_string()).where(
+                Projection.company_id == company_id, Projection.entity_type == "item",
+                Projection.entity_id.in_([i for i in item_ids if i])))).scalars()
+            if loc and str(loc) != str(payload.to_location_id)})
     for l in (row.state.get("line_items") or []):
         item_id = l.get("item_id") or l.get("entity_id")
         if not item_id:
@@ -15970,7 +16061,7 @@ async def move_transfer(
         )
         moved += 1
     await _set_list_fields(session, company_id, entity_id, user,
-                           {"moved_to_location_id": payload.to_location_id,
+                           {"moved_to_location_id": payload.to_location_id, "moved_from_location_ids": moved_from,
                             "moved_at": datetime.now(timezone.utc).isoformat()})
     await session.commit()
     return {"moved": moved, "to_location_id": payload.to_location_id}

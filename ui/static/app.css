@@ -432,14 +432,15 @@ a:hover { text-decoration: underline; }
    classes and --scroll-x. */
 .scroll-more-left, .scroll-more-right { position: relative; }
 .scroll-more-left::before, .scroll-more-right::after {
-  content: ""; position: absolute; top: 0; bottom: 0; width: 20px; z-index: 4; pointer-events: none;
+  content: ""; position: absolute; top: 0; bottom: 0; width: 32px; z-index: 4; pointer-events: none;
 }
 /* The offset stops at the box's children, so a scroll restyles the box and its shades, never
    every cell under it. */
-[data-scroll-cue] > * { --scroll-x: 0px; }
-/* Moved by transform, so a scroll repaints two shades instead of laying out the table each frame. */
-.scroll-more-left::before { left: 0; transform: translateX(var(--scroll-x, 0px)); background: linear-gradient(to right, rgba(var(--shadow-rgb), 0.3), transparent); }
-.scroll-more-right::after { right: 0; transform: translateX(var(--scroll-x, 0px)); background: linear-gradient(to left, rgba(var(--shadow-rgb), 0.3), transparent); }
+[data-scroll-cue] > * { --scroll-x: 0px; --scroll-y: 0px; }
+/* Moved by transform (across with the box, and down with rows that scroll under a pinned header),
+   so a scroll repaints two shades instead of laying out the table each frame. */
+.scroll-more-left::before { left: 0; transform: translate(var(--scroll-x, 0px), var(--scroll-y, 0px)); background: linear-gradient(to right, rgba(var(--shadow-rgb), 0.4), transparent); }
+.scroll-more-right::after { right: 0; transform: translate(var(--scroll-x, 0px), var(--scroll-y, 0px)); background: linear-gradient(to left, rgba(var(--shadow-rgb), 0.4), transparent); }
 @media print { .scroll-more-left::before, .scroll-more-right::after { content: none; } }
 /* An empty table's message wraps within the width its scroll box shows, and stays in view,
    rather than running on under the columns scrolled out of sight on a narrow screen. Only an
@@ -523,6 +524,8 @@ a:hover { text-decoration: underline; }
 /* Free text that can run long (an asset's name) wraps at a readable measure instead of
    pushing every column after it out of view. */
 .data-table td.cell--text { white-space: normal; overflow-wrap: break-word; max-width: 32ch; }
+/* A code that names a record (its SKU, barcode) reads whole on one line (INV-035). */
+.data-table td:is([data-col="sku"], [data-col="barcode"]) { white-space: nowrap; }
 /* A sentence (what happened, why, what to do) wraps at a readable measure, breaking a long
    reference or an unspaced script anywhere, so the columns after it stay in view. */
 .data-table td.cell--note { white-space: normal; overflow-wrap: anywhere; max-width: 60ch; }
@@ -649,6 +652,11 @@ input[type="number"] { text-align: right; }
 .cell--mono { font-family: var(--font-mono); font-size: 11px; font-feature-settings: "zero"; }
 /* The "--" empty mark keeps the body font: monospace spaces it out to "- -". */
 .cell-empty { font-family: var(--font); }
+/* A value the user can set and has not reads as a muted "Not set" (GEN-097): the shell puts the
+   word in --not-set, so the mark itself stays "--" for the cell's editor and for copy; where no
+   word is set it shows "--". A "does not apply" mark (plain .cell-empty) keeps its dashes. */
+.cell-unset { font-size: 0; }
+.cell-unset::after { content: var(--not-set, "--"); font-size: 13px; color: var(--c-text2); }
 .cell-money { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .cell-weight { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .cell-actions { display: flex; gap: 4px; align-items: center; }
@@ -671,6 +679,8 @@ input[type="number"] { text-align: right; }
 .badge--inactive, .badge--sold, .badge--expired { background: rgba(139,148,172,0.15); color: var(--c-text2); border: 1px solid rgba(139,148,172,0.3); }
 .badge--not_received { background: rgba(139,148,172,0.10); color: var(--c-text2); border: 1px solid rgba(139,148,172,0.25); font-style: italic; }
 .badge--link { cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+/* A badge beside a field (Fulfilled under a document's status) is as wide as its text, never the column's. */
+.form-group > .badge { align-self: flex-start; }
 /* Doc number inside a status badge (SOLD: INV-xxxx): keep the badge's color, underline marks the link */
 .badge__doc-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .badge__doc-link:hover { color: inherit; }
@@ -749,7 +759,12 @@ input[type="number"] { text-align: right; }
 .page-btn--disabled, .page-btn:disabled { opacity: 0.45; cursor: default; pointer-events: none; }
 .page-gap { font-size: 12px; color: var(--c-text2); padding: 0 2px; }
 .page-count { font-size: 11px; color: var(--c-text2); margin-left: 8px; }
-.pagination .per-page-select { margin-left: auto; font-size: 12px; padding: 2px 6px; }
+/* A server pager (GEN-094): rows per page on the left, the range in the middle, the buttons on
+   the right. The client-side table_pager keeps its one row of Prev, range, Next. */
+.pagination:has(> .page-buttons) { justify-content: space-between; gap: var(--spacing-sm); }
+.pagination > .page-buttons { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.pagination:has(> .page-buttons) > .page-count { margin-left: 0; }
+.pagination .per-page-select { font-size: 12px; padding: 2px 6px; }
 
 /* ─── KPI grid ────────────────────────────────────────────────────────── */
 /* At most three cards a row, so six split 3 + 3 rather than 5 + 1; both KPI groups share
@@ -945,23 +960,33 @@ input[type="number"] { text-align: right; }
 .data-table.doc-lines { table-layout: fixed; width: 100%; min-width: 920px; }
 .doc-lines th, .doc-lines td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .doc-lines th { white-space: normal; text-overflow: clip; vertical-align: bottom; }
-.price-list-bar {
-  display: flex; align-items: center; gap: 0.5rem; justify-content: flex-end;
-  max-width: 250px; margin-left: auto; margin-bottom: 0.5rem; padding-right: var(--spacing-sm);
-}
+/* The price list on the scan bar's row, at its end, its label on one line. */
+.price-list-bar { display: flex; align-items: center; gap: 0.5rem; margin-left: auto; flex-shrink: 0; }
+.price-list-bar .meta-label { white-space: nowrap; margin-bottom: 0; }
+.price-list-bar select { width: auto; min-width: 120px; }
 .doc-lines tbody tr.doc-line--reprice-warning { outline: 2px solid var(--c-amber); outline-offset: -2px; }
 /* Tight cell padding so the full-width inputs nearly fill each cell (dense, spreadsheet-like)
    rather than sitting inside the base table's 10px gutters. Per-column overrides still apply. */
 .doc-lines th, .doc-lines td { padding-left: 4px; padding-right: 4px; }
-/* doc-lines column widths: fixed layout, all px, summing to about the table's 920px min-width */
-.doc-lines th.col-checkbox,    .doc-lines td.col-checkbox    { width: 36px;  padding: 0 4px; text-align: center; }
-.doc-lines th.col-item-status, .doc-lines td.col-item-status { width: 160px; }
+/* doc-lines column widths: fixed layout, each column as wide as its content needs, the same in a
+   draft (edit) and a finished document (view). The description has no width of its own: it takes
+   what the others leave. A user's saved widths (doc_lines_<kind>) override these. */
+.doc-lines th.col-checkbox,    .doc-lines td.col-checkbox    { width: 32px;  padding: 0 4px; text-align: center; }
+/* The select-all box sits level with the header text beside it. */
+.doc-lines th.col-checkbox { vertical-align: middle; }
+.doc-lines th.col-checkbox input { margin: 0; vertical-align: middle; }
+.doc-lines th.col-item-status, .doc-lines td.col-item-status { width: 132px; }
+/* A sales line's status names the document holding it (SOLD: INV-2612-0082): room for it on one line. */
+.doc-lines--invoice th.col-item-status, .doc-lines--invoice td.col-item-status,
+.doc-lines--fin-invoice th.col-item-status, .doc-lines--fin-invoice td.col-item-status { width: 160px; }
 .doc-lines th.col-shipped-label, .doc-lines td.col-shipped-label { width: 120px; }
-.doc-lines th.col-sku,         .doc-lines td.col-sku         { width: 96px;  }
-.doc-lines th.col-desc,        .doc-lines td.col-desc        { width: 257px; }
-.doc-lines th.col-cat,         .doc-lines td.col-cat         { width: 60px;  }
-.doc-lines th.col-type,        .doc-lines td.col-type        { width: 55px;  }
-.doc-lines th.col-qty,         .doc-lines td.col-qty         { width: 80px;  text-align: right; }
+/* Wide enough for a whole SKU such as DEMO-F&B-005 beside its eye, in its input or as text. */
+.doc-lines th.col-sku,         .doc-lines td.col-sku         { width: 150px; }
+.doc-lines th.col-cat,         .doc-lines td.col-cat         { width: 104px; }
+.doc-lines th.col-type,        .doc-lines td.col-type        { width: 76px;  }
+.doc-lines th.col-qty,         .doc-lines td.col-qty         { width: 72px;  text-align: right; }
+/* A weighed quantity (12345.67) shows whole: the quantity field keeps a narrower inner padding. */
+.doc-lines td.col-qty .cell-input[data-name="quantity"] { padding: 0 4px; }
 .doc-lines th.col-pcs,         .doc-lines td.col-pcs         { width: 45px;  text-align: right; }
 .doc-lines th.col-weight,      .doc-lines td.col-weight      { width: 45px;  text-align: right; }
 /* Internal demand docs (production orders) carry no money: hide the price/discount/tax/total
@@ -973,16 +998,21 @@ input[type="number"] { text-align: right; }
 /* Audit lines: the system figure is shown as On hand, so the generic Qty column is redundant —
    hide it (cells remain in the row for alignment, like the money columns above). */
 .doc-lines--audit th.col-qty, .doc-lines--audit td.col-qty { display: none; }
+/* Draft write-off lines: one quantity to enter, Write off qty, stored filled in from the selection
+   (the line's own quantity stays in the hidden Qty cell; In stock repeats it). A line with a
+   quantity and no account is marked where the account goes. */
+.doc-lines--writeoff th.col-qty, .doc-lines--writeoff td.col-qty,
+.doc-lines--writeoff th.col-onhand, .doc-lines--writeoff td.col-onhand { display: none; }
+.doc-lines td.cell--alert[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--c-red); }
 /* Invoice draft: the description cell holds the desc input plus inline editable
    PCS / WEIGHT for the secondary measure; the column is bordered off. */
 .doc-lines--invoice th.col-desc, .doc-lines--invoice td.col-desc {
-    width: 320px; border-left: 1px solid var(--c-border); border-right: 1px solid var(--c-border);
+    border-left: 1px solid var(--c-border); border-right: 1px solid var(--c-border);
 }
 /* Gray body only — the header cell inherits the darker thead gray like every other
    header. The selector gets an opaque bg (the SKU selector's green-over-white color)
    so the gray cell doesn't tint it. */
 .doc-lines--invoice td.col-desc { background: var(--c-bg3); }
-.doc-lines--invoice td.col-desc .catalog-ac-input { background-color: #e2f4ef; }
 /* Audit lines are static text (no desc input), so the editable-cell gray fill above looks out of
    place. Drive the Description cell off a per-row variable instead so it matches the other cells:
    white on a plain row, and the row-state tint on audited/adjusted rows (the .data-row--* td rules
@@ -991,14 +1021,12 @@ input[type="number"] { text-align: right; }
 .doc-lines--audit td.col-desc { background: var(--audit-row-bg, transparent); }
 .doc-lines--audit tr.data-row--audited { --audit-row-bg: rgba(14,165,122,0.14); }
 .doc-lines--audit tr.data-row--adjusted { --audit-row-bg: var(--c-blue-light); }
-.doc-lines--invoice th.col-qty, .doc-lines--invoice td.col-qty { width: 90px; }
+/* Invoice layout, and every issued document: the unit shares the quantity's cell. */
+.doc-lines--invoice th.col-qty, .doc-lines--invoice td.col-qty,
+.doc-lines--issued th.col-qty, .doc-lines--issued td.col-qty { width: 88px; white-space: nowrap; }
+/* An issued line's description is text, not a field: on a narrow table it wraps rather than being cut. */
+.doc-lines--issued td.col-desc { white-space: normal; overflow-wrap: anywhere; }
 .drawn-from { font-size: 11px; line-height: 1.3; }
-/* Draft tables showing the item Status column: the badge column's width comes out of the
-   description column (the flexible one), so every other column keeps its usual width and
-   the proportional column-resize headroom is unchanged. Placed after the --invoice desc
-   rule above so it wins on source order at equal specificity. The status width itself is
-   the base .col-item-status rule: wide enough for STATUS: DOC-NUMBER badges. */
-.doc-lines--status th.col-desc, .doc-lines--status td.col-desc { width: 160px; }
 /* Inside the fixed-width description cell: description is fixed at 70% (no grow,
    no shrink) so every row's description is the same width and they all line up;
    pcs 10%, weight 20% take the rest (and may shrink to absorb the gaps). */
@@ -1027,10 +1055,11 @@ input[type="number"] { text-align: right; }
 .measure-pcs .unit-label, .measure-weight .unit-label { color: var(--c-text-muted, #888); cursor: help; }
 /* Darker gray header; the description column body is the lighter gray (--c-bg3). */
 .doc-lines--invoice thead th { background: var(--c-border); }
-/* Neat number inputs like inventory — strip the spinner arrows. */
-.doc-lines--invoice input[type="number"]::-webkit-inner-spin-button,
-.doc-lines--invoice input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
-.doc-lines--invoice input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+/* Neat number inputs like inventory: no spinner arrows, so the figures never shift when a field
+   is hovered or focused. Every document's lines alike. */
+.doc-lines input[type="number"]::-webkit-inner-spin-button,
+.doc-lines input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
+.doc-lines input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 /* qty cell keeps the merged number + unit label */
 .qty-unit-wrap { display: flex; align-items: center; gap: 2px; }
 .qty-unit-wrap .cell-input { flex: 1 1 auto; min-width: 0; max-width: none; }
@@ -1038,8 +1067,6 @@ input[type="number"] { text-align: right; }
 /* Reserve a fixed slot for the unit so the quantity input is the same width on every row,
    whether or not that row has a unit (empty unit still reserves the slot). */
 .qty-unit-wrap .unit-label { flex: 0 0 2.8em; text-align: left; overflow: hidden; text-overflow: ellipsis; }
-/* Finalized invoices fold the unit into the qty cell ("5 carat"), so widen qty. */
-.doc-lines--fin-invoice th.col-qty, .doc-lines--fin-invoice td.col-qty { width: 75px; white-space: nowrap; }
 /* Pieces / Weight sub-lines under a finalized line's description. */
 .col-desc .li-measure { margin-top: 4px; font-size: 11px; color: var(--c-text); }
 .col-desc .li-measure strong { display: inline-block; color: var(--c-accent); }
@@ -1049,18 +1076,18 @@ input[type="number"] { text-align: right; }
 .col-sku .li-ident-2nd { margin-top: 2px; font-size: 11px; color: var(--c-text2);
                          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .li-deleted-mark { margin-left: 4px; font-size: 11px; color: var(--c-danger, #b42318); white-space: nowrap; }
-.doc-lines th.col-unit,        .doc-lines td.col-unit        { width: 52px;  }
-.doc-lines th.col-unit-price,  .doc-lines td.col-unit-price  { width: 90px;  text-align: right; }
-.doc-lines th.col-disc,        .doc-lines td.col-disc        { width: 60px;  text-align: right; }
+.doc-lines th.col-unit,        .doc-lines td.col-unit        { width: 44px;  }
+.doc-lines th.col-unit-price,  .doc-lines td.col-unit-price  { width: 80px;  text-align: right; }
+.doc-lines th.col-disc,        .doc-lines td.col-disc        { width: 52px;  text-align: right; }
 /* Wide enough for a tax's whole name in its select ("Sin impuestos", "GST 18%"). */
-.doc-lines th.col-tax,         .doc-lines td.col-tax         { width: 110px; text-align: right; }
+.doc-lines th.col-tax,         .doc-lines td.col-tax         { width: 104px; text-align: right; }
 /* An account reads "code name": wide enough for the usual name, and a long one wraps rather than clips. */
-.doc-lines th.col-account,     .doc-lines td.col-account     { width: 160px; }
+.doc-lines th.col-account,     .doc-lines td.col-account     { width: 116px; }
 .doc-lines td.col-account { white-space: normal; overflow-wrap: anywhere; }
 .doc-lines td.col-account select { width: 100%; }
 .doc-lines th.col-fund,        .doc-lines td.col-fund        { width: 180px; }
 .doc-lines td.col-fund { white-space: normal; }
-.doc-lines th.col-total,       .doc-lines td.col-total       { width: 120px; text-align: right; padding-right: 8px; }
+.doc-lines th.col-total,       .doc-lines td.col-total       { width: 88px;  text-align: right; padding-right: 8px; }
 /* A line cell holding badges or links (a line's status, what became of a memo line, the memo an
    invoice line came from) wraps them inside the column, whatever its width, so each shows whole.
    After the column rules so it wins over their nowrap at equal specificity. */
@@ -1074,9 +1101,6 @@ input[type="number"] { text-align: right; }
 .doc-lines th.col-counted,     .doc-lines td.col-counted     { width: 92px;  text-align: right; }
 .doc-lines th.col-qtyout,      .doc-lines td.col-qtyout      { width: 92px;  text-align: right; }
 .doc-lines th.col-comment,     .doc-lines td.col-comment     { width: 180px; }
-/* No-money lists (audit/transfer/production) hide price/disc/tax/total; let the description absorb
-   the freed width so the item name dominates rather than stretching the number columns. */
-.doc-lines--no-money th.col-desc, .doc-lines--no-money td.col-desc { width: 380px; }
 /* Shipping documents (customs lists): value-bearing but non-accounting. Keep the customs value
    and amount columns, drop discount/tax (meaningless on shipment paperwork), and give the
    per-line customs columns their own widths. */
@@ -1084,14 +1108,24 @@ input[type="number"] { text-align: right; }
 .doc-lines--customs th.col-tax,  .doc-lines--customs td.col-tax { display: none; }
 .doc-lines--customs th.col-hs,     .doc-lines--customs td.col-hs     { width: 80px; }
 .doc-lines--customs th.col-origin, .doc-lines--customs td.col-origin { width: 64px; }
-.doc-lines--customs th.col-desc,   .doc-lines--customs td.col-desc   { width: 260px; }
 /* Shipment section: all header fields the two printouts need, one visible grid. */
 .shipment-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.25rem 1.5rem; }
 /* input inside editable total cell — fills cell width */
 .doc-lines td.col-total input.line-total { width: 100%; text-align: right; box-sizing: border-box; }
+.doc-lines td.col-total:has(input.line-total) { padding-right: 4px; }
 /* Every line input fills its (percentage-width) cell — the cell-input--xs 80px cap left wasted
-   space now that columns are proportional. Measure inputs keep their content-based sizing. */
-.doc-lines td .cell-input:not(.cell-input--measure) { width: 100%; max-width: none; box-sizing: border-box; }
+   space now that columns are proportional. Measure inputs keep their content-based sizing.
+   A line's fields look like every other field on the page (.form-input--sm): the same quiet
+   border and height, inside the row rather than taller than the header. */
+.doc-lines td .cell-input:not(.cell-input--measure),
+.doc-lines td .combobox-input {
+  width: 100%; max-width: none; box-sizing: border-box; height: 28px;
+  padding: 0 6px; font-size: 12px;
+  background-color: var(--c-bg3); border: 1px solid var(--c-border); border-radius: var(--radius);
+}
+.doc-lines td .catalog-ac-input, .doc-lines td .combobox-input { padding-right: 18px !important; background-position: right 5px center; }
+.doc-lines td .cell-input:not(.cell-input--measure):focus,
+.doc-lines td .combobox-input:focus { border-color: var(--c-accent); }
 .line-actions { margin-top: 8px; padding: 4px 0 4px 10px; }
 
 /* ─── Reports ─────────────────────────────────────────────────────────── */
@@ -1210,7 +1244,10 @@ input[type="number"] { text-align: right; }
   display: flex;
   flex-direction: column;
   gap: 6px;
+  overflow-y: auto;  /* held to the window by celerpFitMenu (INV-037) */
+  overscroll-behavior: contain;
 }
+.column-menu > * { flex-shrink: 0; }
 .column-option {
   display: flex;
   align-items: center;
@@ -1633,6 +1670,25 @@ option.unit-unknown-option { color: var(--c-red, #ef4444); font-style: italic; }
   display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
   gap: var(--spacing-sm); margin-bottom: var(--spacing-md);
 }
+/* Even rows (GEN-115): status cards and a summary strip's facts carry, per width tier, how many
+   columns give rows of the same size give or take one (ui.components.table.even_rows: at most
+   8 a row above 1280px, 7 up to 1280px, 6 up to 1100px, 4 up to 768px, 2 up to 480px), so 7
+   cards go 4 + 3 and none is left alone on a row. The grid stretches the cards of a row to one
+   height. */
+.status-cards[style*="--cols-wide"], .doc-summary-strip[style*="--cols-wide"] { grid-template-columns: repeat(var(--cols-wide), minmax(0, 1fr)); }
+@media (max-width: 1280px) {
+  .status-cards[style*="--cols-1280"], .doc-summary-strip[style*="--cols-1280"] { grid-template-columns: repeat(var(--cols-1280), minmax(0, 1fr)); }
+}
+@media (max-width: 1100px) {
+  .status-cards[style*="--cols-1100"], .doc-summary-strip[style*="--cols-1100"] { grid-template-columns: repeat(var(--cols-1100), minmax(0, 1fr)); }
+}
+@media (max-width: 768px) {
+  .status-cards[style*="--cols-768"], .doc-summary-strip[style*="--cols-768"] { grid-template-columns: repeat(var(--cols-768), minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .status-cards[style*="--cols-480"], .doc-summary-strip[style*="--cols-480"] { grid-template-columns: repeat(var(--cols-480), minmax(0, 1fr)); }
+  .status-cards > :last-child:nth-child(odd), .doc-summary-strip > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
 .status-card {
   background: var(--c-bg2); border: 1px solid var(--c-border); border-radius: var(--radius);
   padding: var(--card-pad); text-decoration: none; color: var(--c-text); cursor: pointer;
@@ -1648,7 +1704,9 @@ option.unit-unknown-option { color: var(--c-red, #ef4444); font-style: italic; }
 .status-card--red { border-left: 3px solid var(--c-red); }
 .status-card--blue { border-left: 3px solid var(--c-blue); }
 .status-card--gray { border-left: 3px solid var(--c-text2); }
-.status-card-label { overflow-wrap: anywhere; hyphens: auto;
+/* A label wraps between its words, onto a second line where it needs one, and never inside a
+   word (German ZURÜCKGEGEBEN stays whole). */
+.status-card-label { overflow-wrap: normal; word-break: normal; hyphens: manual;
   font-size: 10px; color: var(--c-text2); text-transform: uppercase; letter-spacing: 0.04em;
   display: flex; align-items: center; gap: 6px;
 }
@@ -1734,6 +1792,8 @@ form:has(> #fa-preview:not(:empty)) ~ .empty-state-cta { display: none; }
 /* ─── Breadcrumb navigation ───────────────────────────────────────────── */
 .breadcrumbs { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; font-size: 12px; }
 .breadcrumb-link { color: var(--c-accent); text-decoration: none; }
+/* An icon in a crumb (the gear of a settings page) keeps a space from its words (INV-036). */
+.breadcrumbs svg { margin-inline-end: 4px; vertical-align: -0.125em; }
 .breadcrumb-link:hover { text-decoration: underline; }
 .breadcrumb-sep { color: var(--c-text2); font-size: 10px; }
 .breadcrumb-current { color: var(--c-text); font-weight: 500; }
@@ -1979,6 +2039,14 @@ form:has(> #fa-preview:not(:empty)) ~ .empty-state-cta { display: none; }
 .bulk-count { font-size: 14px; font-weight: 600; color: var(--c-accent); min-width: 72px; }
 /* The action dropdown in a selection bar is as wide as its longest label, never the full bar. */
 .bulk-toolbar > select.form-input { width: auto; min-width: 200px; max-width: 100%; }
+/* A document's line selection bar lies over the table's header, right of the select-all box, so
+   selecting a line never moves the table; what an action opens drops down over the lines. */
+.doc-lines-frame { position: relative; }
+.bulk-toolbar--overlay {
+  position: absolute; top: 0; left: 32px; right: 0; z-index: 6; margin: 0;
+  min-height: 33px; padding: 2px 8px; row-gap: 6px; border-radius: 0 6px 6px 0;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+}
 
 /* ── Upgrade / cloud-gate banner ─────────────────────────────────────── */
 .upgrade-banner {
@@ -2139,6 +2207,26 @@ form:has(> #fa-preview:not(:empty)) ~ .empty-state-cta { display: none; }
 /* Header actions behind a confirm (Close, Revert to Draft, Void) line up with plain buttons. */
 .doc-actions .void-section { margin-top: 0; }
 .doc-inventory-action { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+/* A line action panel (Receive Goods, Return Goods, Invoice selected, a credit memo's returns): a
+   heading, each line on its own row with labelled fields, helper text under a field, and the
+   action's primary button at the end. */
+.receive-return { flex: 1; }
+.line-action-panel { display: flex; flex-direction: column; gap: 12px; flex-basis: 100%; padding: 12px 14px;
+  background: var(--c-bg); border: 1px solid var(--c-border); border-radius: var(--radius); }
+.line-action-panel__title { margin: 0; font-size: 13px; font-weight: 600; color: var(--c-text); }
+.line-action-panel .receive-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px;
+  border: 0; padding: 0; margin: 0; min-width: 0; }
+.line-action-panel .receive-row > :first-child:not(.line-action-field) { flex: 0 0 220px; min-width: 0; }
+.line-action-panel .receive-row__label { padding-top: 25px; font-weight: 500; overflow-wrap: anywhere; }
+.line-action-panel .receive-row > .combobox-wrap { margin-top: 21px; }
+.line-action-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.line-action-field > .form-hint { max-width: 320px; white-space: normal; }
+.line-action-panel .receive-row > .form-hint, .line-action-panel .receive-row > details { flex-basis: 100%; }
+.line-action-panel input[type="number"], .line-action-panel select {
+  height: 32px; padding: 0 8px; font-size: 12px; color: var(--c-text);
+  background: var(--c-bg3); border: 1px solid var(--c-border); border-radius: var(--radius); }
+.line-action-panel input[type="number"]:focus, .line-action-panel select:focus { outline: none; border-color: var(--c-accent); }
+.line-action-panel__actions { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
 
 /* Metadata bar: one row of equal columns at top, however many cells it has */
 .doc-meta-bar { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0; border: 1px solid var(--c-border); border-radius: 6px; overflow: hidden; margin-bottom: 16px; }
@@ -2234,7 +2322,9 @@ form:has(> #fa-preview:not(:empty)) ~ .empty-state-cta { display: none; }
 /* Read-only cell (e.g. provisional draft doc number): show a tooltip cursor,
    no click-to-edit hover affordance. */
 .editable-cell--locked { cursor: help; }
-.editable-cell--locked:hover { background: transparent; border-color: transparent; }
+/* A value that cannot be edited here (a void document's fields): no click-to-edit affordance. */
+.editable-cell--static { cursor: default; }
+.editable-cell--locked:hover, .editable-cell--static:hover { background: transparent; border-color: transparent; }
 /* A turned-off module's records, readable at their own addresses: everything that would
    change them is left out, and click-to-edit cells read as plain text. */
 .records-read-only form:has([hx-post], [hx-patch], [hx-put], [hx-delete]),
@@ -2305,18 +2395,20 @@ form:has(> #fa-preview:not(:empty)) ~ .empty-state-cta { display: none; }
 .balance--positive { color: var(--c-green); }
 .balance--negative { color: var(--c-red); }
 
-/* ── Barcode scan bar (documents + lists) ── */
-.scan-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: rgba(14,165,122,0.06); border: 1px solid rgba(14,165,122,0.3); border-radius: 6px; margin-bottom: 10px; }
-.scan-bar-icon { font-size: 16px; flex-shrink: 0; }
-.scan-bar-input { flex: 1; padding: 6px 10px; font-size: 14px; border: 1px solid var(--c-border-dashed); border-radius: 4px; background: #fff; }
-.scan-bar-input:focus { outline: none; border-color: var(--c-accent); box-shadow: 0 0 0 2px rgba(14,165,122,0.15); }
-.scan-bar-status { font-size: 12px; white-space: nowrap; min-width: 80px; }
-@media (max-width: 768px) {
-  .scan-bar:has(.scan-bar-status) { flex-wrap: wrap; }
-  .scan-bar .scan-bar-input { min-width: 0; }
-  .scan-bar-status { flex-basis: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-  .scan-bar-status:empty { display: none; }
-}
+/* ── Barcode scan bar (documents + lists) ──
+   One row, in a card's border: camera, input, Add, and the price list at the row's end where one
+   prices the lines. The result has a line of its own under the input, always held (one line, a
+   longer result cut short with the whole of it in its tip), so neither the input nor the lines
+   under the bar move whatever the bar says, and the result never covers them. */
+.scan-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 12px; margin-bottom: 10px;
+  background: var(--c-bg2); border: 1px solid var(--c-border); border-radius: 6px; }
+.scan-bar-icon { font-size: 16px; line-height: 1; flex-shrink: 0; }
+.scan-bar-input { flex: 1 1 0; min-width: 0; height: 34px; padding: 0 10px; font-size: 14px; font-family: inherit;
+  color: var(--c-text); background: var(--c-bg2); border: 1px solid var(--c-border); border-radius: 4px; outline: none; }
+.scan-bar-input:focus { border-color: var(--c-accent); box-shadow: 0 0 0 2px rgba(14,165,122,0.15); }
+.scan-bar-status { flex-basis: 100%; min-width: 0; height: 16px; line-height: 16px; padding-left: 24px; font-size: 12px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scan-bar-status .try-again { all: unset; color: var(--c-accent); text-decoration: underline; cursor: pointer; }
 .scan-bar-status--ok { color: var(--c-green-dark); font-weight: 600; }
 .scan-bar-status--err { color: var(--c-red); font-weight: 600; }
 
@@ -2587,9 +2679,12 @@ th.cell--right { text-align: right !important; }
 .total-value--success { color: var(--c-green, #22c55e); font-weight: 600; }
 .total-value--alert { color: var(--c-red, #ef4444); font-weight: 600; }
 .payment-form-section { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--c-border); }
-.payment-form-section .form-row { display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: end; }
-.payment-form-section .form-group { flex: 1; min-width: 140px; max-width: 220px; }
-.payment-form-section .form-card { padding: 0; border: none; background: none; }
+/* A document's payment, credit and refund forms lay their fields out on the page's form grid
+   (as the shipment grid): three columns that fill the card, one on a phone. */
+.payment-form-section .form-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 16px; align-items: end; }
+@media (max-width: 640px) { .payment-form-section .form-row { grid-template-columns: 1fr; } }
+.payment-form-section .form-group { min-width: 0; }
+.payment-form-section .form-card { padding: 0; border: none; background: none; max-width: none; }
 /* A subheading sits a step below the section title it belongs to. */
 .form-subtitle { font-size: 13px; font-weight: 600; margin-bottom: 0.5rem; }
 .payment-voided td { text-decoration: line-through; opacity: 0.6; }
@@ -3187,7 +3282,6 @@ a.notif-item__link:hover .notif-item__title { color: var(--c-accent); }
 .infra-test-result--err { color: var(--c-danger); }
 
 /* ── Line item toolbar (CSV export/import + price list) ── */
-.line-toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; gap: 8px; }
 .btn--ghost { background: transparent; border: 1px solid var(--c-border); color: var(--c-text2); border-radius: 4px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
 .btn--ghost:hover { background: var(--c-bg-hover); color: var(--c-text); border-color: var(--c-text2); }
 .btn--icon { padding: 0.3rem 0.4rem; line-height: 1; }
@@ -3721,12 +3815,6 @@ a.notif-item__link:hover .notif-item__title { color: var(--c-accent); }
 /* --- Inventory audit (scan-first count screen) --- */
 .audit-meta { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin: 0.5rem 0 0.75rem; }
 .audit-meta .hint { margin-top: 0; }
-.scan-bar { display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.75rem; margin-bottom: 0.75rem;
-  background: var(--c-bg2); border: 1px solid var(--c-accent); border-radius: 6px; }
-.scan-bar-icon { font-size: 18px; line-height: 1; }
-.scan-bar-input { flex: 1; height: 34px; padding: 0 10px; font-size: 14px; font-family: inherit;
-  color: var(--c-text); background: var(--c-bg); border: 1px solid var(--c-border); border-radius: 4px; outline: none; }
-.scan-bar-input:focus { border-color: var(--c-accent); }
 .audit-actions { display: flex; gap: 0.5rem; margin-bottom: 0.75rem; }
 .audit-count-input { max-width: 90px; }
 /* Scanned/accounted-for audit row: a clearly visible green tint (the prior near-white was
@@ -3964,7 +4052,12 @@ svg[aria-hidden="true"] { vertical-align: -0.125em; flex-shrink: 0; }
 .doc-section .doc-card-group + .doc-card-group { border-top: 1px solid var(--c-border); }
 .doc-section .empty-state-msg { padding: 10px 14px; margin: 0; }
 .gl-impact-block + .gl-impact-block { border-top: 1px solid var(--c-border); }
-.gl-impact-entry { display: flex; align-items: center; gap: 8px; padding: 8px 14px 4px; font-size: 12px; font-weight: 600; }
+/* The GL impact table fits its card at a laptop width (SAL-024): its words wrap, its amounts,
+   dates and statuses stay on one line, and its entry cell is a table cell like the others. */
+.gl-impact-entry { font-weight: 600; }
+[id^="doc-gl-impact-"] .doc-card-table td { white-space: normal; overflow-wrap: anywhere; }
+[id^="doc-gl-impact-"] .doc-card-table td.cell--number, [id^="doc-gl-impact-"] .doc-card-table td:nth-child(3),
+[id^="doc-gl-impact-"] .doc-card-table td:nth-child(4) { white-space: nowrap; overflow-wrap: normal; }
 .gl-impact-totals td { font-weight: 600; border-top: 1px solid var(--c-border); background: var(--c-bg3); }
 
 /* Voided ledger lines stay readable and separate from the live totals. */
@@ -4107,10 +4200,14 @@ details[open] > .section-header .section-chevron { transform: rotate(0deg); }
 .detail-pane-head[aria-expanded="true"] .section-chevron { transform: rotate(0deg); }
 .detail-views--list > .detail-pane--closed { padding-bottom: 0; }
 .detail-views--list > .detail-pane--closed > :not(.detail-pane-head) { display: none; }
+.detail-views--list .section-header--pane-title { display: none; }
 .detail-view-toggle[aria-pressed="true"] { background: var(--c-bg3); }
 
 /* A void document (GEN-067): its key amount is struck through. */
-.doc-detail--void .doc-summary-fact--key .meta-value { text-decoration: line-through; color: var(--c-text2); }
+.doc-void-reason { margin-inline-start: 8px; }
+/* A void document's amounts no longer stand: its key amount and its total read struck through. */
+.doc-detail--void .doc-summary-fact--key .meta-value,
+.doc-detail--void .doc-summary-fact .meta-value[data-mirror="doc-total"] { text-decoration: line-through; color: var(--c-text2); }
 .gl-impact-none { margin: var(--spacing-sm) 14px; }
 
 /* The item page's action forms, opened from its header, and its folded empty fields. */
@@ -4137,11 +4234,12 @@ details[open] > .section-header .section-chevron { transform: rotate(0deg); }
 .list-page p.form-hint { margin-bottom: var(--spacing-sm); }
 .list-toolbar .btn { height: var(--control-h); white-space: nowrap; }
 .list-toolbar .filter-field { min-width: 0; }
-.list-toolbar .filter-field--wide { flex: 1 1 160px; }
+/* The search grows into the room the row has; its base leaves room for Columns at 1280px (GEN-096). */
+.list-toolbar .filter-field--wide { flex: 1 1 120px; }
 .list-toolbar .page-search-wrap, .list-toolbar .search-input { width: 100%; }
 @media (max-width: 1100px) { .list-toolbar .filter-field--wide { flex-basis: 220px; } }
 @media (max-width: 768px) {
-  .list-toolbar { margin-inline: -15px; }
+  /* The box keeps the page's edges, lined up with the cards above it and the table under it (INV-035). */
   .list-toolbar > .list-filters { flex-basis: 100%; margin-inline: 0; }
   .list-toolbar .filter-field--wide { flex-basis: 100%; }
   /* More filters opens across the row, not off the side of it. */
@@ -4149,7 +4247,7 @@ details[open] > .section-header .section-chevron { transform: rotate(0deg); }
   .filter-more { position: static; }
   .filter-more > .doc-more-menu { left: 0; right: 0; width: auto; max-width: none; top: 100%; }
 }
-.list-toolbar .filter-select { width: 128px; }
+.list-toolbar .filter-select { width: 112px; }
 /* The filters a live search sends again, in the same row as the search box it leaves alone. */
 .filter-group { display: contents; }
 .list-toolbar .combobox-wrap { width: 140px; }
@@ -4163,10 +4261,22 @@ details[open] > .section-header .section-chevron { transform: rotate(0deg); }
 .list-page .doc-more-menu .doc-summary-item::before { content: none; }
 .list-footer { display: flex; flex-direction: column; gap: var(--spacing-xs); margin-top: var(--spacing-sm); }
 .list-footer > * { margin: 0; }
-/* A list page on a tall, wide window (celerp-page.js): only the rows scroll, in a box that ends
-   with the page at the window's bottom, under a header that sticks to the top of the box. */
+/* A list page's table and its footer are one card (GEN-094): the rows' box, then the footer pinned
+   under it with its totals over the paging row, divided by a rule. */
+[data-list-fill] .table-scroll-wrap { background: var(--c-bg2); border: 1px solid var(--c-border); border-radius: var(--radius) var(--radius) 0 0; }
+[data-list-fill] .table-scroll-wrap .table-scroll-wrap { background: none; border: 0; border-radius: 0; }
+[data-list-fill] .table-scroll-wrap > .data-table { border: 0; border-radius: 0; }
+[data-list-fill] .list-footer {
+  margin-top: 0; padding: var(--spacing-sm) 14px; background: var(--c-bg2);
+  border: 1px solid var(--c-border); border-radius: var(--radius);
+}
+[data-list-fill]:has(.table-scroll-wrap) .list-footer { border-top-left-radius: 0; border-top-right-radius: 0; border-top: 0; }
+[data-list-fill] .list-footer > .pagination { margin-top: 0; padding-top: var(--spacing-sm); border-top: 1px solid var(--c-border); }
+/* A list page on a tall, wide window (celerp-page.js): the card fills the window down to the
+   page's own bottom space and only the rows scroll, under a header that sticks to the top of
+   their box. With few rows the box keeps that height, so the footer stays at the card's foot. */
 @media screen {
-  .table-scroll-wrap.rows-scroll { max-height: var(--rows-h); overflow: auto; }
+  .table-scroll-wrap.rows-scroll { height: var(--rows-h); overflow: auto; }
   /* !important: the column resize script sets position: relative inline for its handle, which a
      sticky cell holds just as well. */
   .table-scroll-wrap.rows-scroll > .data-table.sticky-head > thead > tr > th { position: sticky !important; top: 0; z-index: 5; background: var(--c-bg3); }

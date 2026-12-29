@@ -45,7 +45,7 @@ from ui.components.encode import (
     safe_url,
     THIS,
 )
-from ui.components.table import shows_empty, fmt_money, data_table, search_bar, pagination, per_page_value, EMPTY, empty_mark, breadcrumbs, status_cards, empty_state_cta, add_new_option, searchable_select, currency_symbol, SERVER_FILTER_JS, filter_th, sortable_th, table_pager, COLUMN_FILTER_JS, ENHANCED_TABLE_JS, date_range_filter, display_enum, display_unit, doc_href, status_chip
+from ui.components.table import even_rows, shows_empty, fmt_money, data_table, search_bar, pagination, per_page_value, EMPTY, empty_mark, not_set_mark, breadcrumbs, status_cards, empty_state_cta, add_new_option, searchable_select, currency_symbol, SERVER_FILTER_JS, filter_th, sortable_th, table_pager, COLUMN_FILTER_JS, ENHANCED_TABLE_JS, date_range_filter, display_enum, display_unit, doc_href, status_chip
 from ui.config import get_token as _token, get_role as _get_role
 from celerp.services import import_stage
 from celerp.services.ledger_display import run_reference
@@ -65,7 +65,7 @@ from celerp.services.pricing import DEFAULT_PRICE_LIST_NAME, PRICE_LISTS_FALLBAC
 from celerp.events.schemas import _WORKFLOW_TIME_UNITS
 from celerp.importers.tabular import known_headers
 from celerp.services.goods_cost import GOODS_COST_UNKNOWN
-from celerp.services.money import currency_dp, rate_dp, to_decimal, to_float
+from celerp.services.money import currency_dp, money_total, rate_dp, to_decimal, to_float
 from celerp.services.lot_origin import is_draft
 from celerp.output.doc_print import fmt_rate, input_money, input_rate
 from ui.i18n import t, t_or, get_lang, is_rtl, field_label, price_list_label, category_label, category_labels, refusal_text, doc_type_label
@@ -1288,9 +1288,6 @@ async def _inventory_content(
     # Present only under a contact holdings scope: the value of the whole scoped set.
     holdings_total = items_resp.get("value_total")
     holdings_missing = int(items_resp.get("value_total_missing") or 0)
-    # Present only on the sold view: realized value of the whole filtered set.
-    sold_total = items_resp.get("sold_total")
-    sold_total_missing = int(items_resp.get("sold_total_missing") or 0)
     attribute_facets = items_resp.get("attribute_facets", {})
     # Totals of the same filtered set as the rows, refreshed with them.
     aggregates = items_resp.get("aggregates") or {}
@@ -1319,8 +1316,8 @@ async def _inventory_content(
     total_items = valuation.get("item_count", 0)
 
     cards = Div(_inventory_status_cards(count_by_status, p.get("status", ""), vertical, p, lang=lang,
-                                        sold_total=sold_total, sold_total_missing=sold_total_missing,
-                                        currency=currency), id="inventory-cards")
+                                        currency=currency, cost_by_status=valuation.get("cost_by_status")),
+                id="inventory-cards")
     filters = _inventory_filters(p, category_counts, category_label_map, locations, lang)
     columns = Div(_column_manager(eff_schema, active_cat, visible_cols, col_prefs.get("inventory")),
                   id="inventory-columns")
@@ -1508,7 +1505,7 @@ def setup_routes(app):
             help=search_help(lang, panel_id="page-search-help-panel"),
             value=p.get("q", ""),
         )
-        search_label = t(_STATUS_SEARCH_LABELS.get(p.get("status") or "available", "inventory.search_any"), lang)
+        search_label = _search_label(p.get("status") or "", lang)
         # Sold, Archived and Disposed are the same page as Inventory under their own menu entry,
         # and their title is that entry's name (INV-005).
         title_key = _STATUS_VIEW_TITLES.get(p.get("status") or "", "page.inventory")
@@ -5219,6 +5216,8 @@ def _bulk_toolbar(locations: list[dict], p: dict | None = None, total_items: int
             cls="form-input form-input--sm",
             onchange="bulkActionChanged(this.value)",
         ),
+        # Why an action the menu shows is disabled for the selection (INV-031, updateBulkToolbar).
+        Span(id="bulk-action-hint", cls="form-hint bulk-action-hint", hidden=True, aria_live="polite"),
         # Context area - swapped by JS based on action selection
         Div(id="bulk-context", cls="bulk-context"),
         Div(id="bulk-action-result"),
@@ -5437,8 +5436,16 @@ _VERTICAL_STATUS_TABS: dict[str, list[tuple[str, str]]] = {
 # language can word it naturally. Any other status gets the plain "Search inventory".
 _STATUS_SEARCH_LABELS: dict[str, str] = {
     s: f"inventory.search_{s}"
-    for s in ("available", "reserved", "sold", "archived", "all", "expired", "memo_out", "draft", "deleted")
+    for s in ("available", "reserved", "sold", "archived", "disposed", "all", "expired", "memo_out", "draft", "deleted")
 }
+
+
+def _search_label(status: str, lang: str | None = None) -> str:
+    """The search box's label on an inventory view: "Search <view> inventory" (INV-036), or
+    "Search inventory" for a view whose label no catalog has yet (t gives the key back)."""
+    key = _STATUS_SEARCH_LABELS.get(status or "available", "inventory.search_any")
+    label = t(key, lang)
+    return label if label != key else t("inventory.search_any", lang)
 
 _DEFAULT_STATUS_TABS: list[tuple[str, str]] = [
     ("", "chip.available"), ("reserved", "inventory.status_reserved"), ("sold", "chip.sold"),
@@ -5562,14 +5569,15 @@ _STATUS_VIEW_TITLES = {"sold": "nav.sold_inventory", "archived": "nav.archived_i
 
 
 def _inventory_status_cards(count_by_status: dict, active_status: str, vertical: str = "", p: dict | None = None, lang: str = "en",
-                            sold_total: float | None = None, sold_total_missing: int = 0, currency: str | None = None) -> FT:
+                            currency: str | None = None, cost_by_status: dict | None = None) -> FT:
     """Status cards driven by backend count_by_status dict (scoped to active category/status filter).
+    Each card also shows its stock value at cost (GEN-095), from cost_by_status, which the API
+    sends only to a role that may see costs; without it the cards show their counts alone.
 
     When a specific status filter is active (sold/archived/etc.), shows a single
-    'All' card with the total count for that filtered view instead of the
-    available/reserved breakdown (which would all be 0 and is meaningless).
-    On the sold view that card also carries the realized money total of the
-    whole filtered set (sold_total) and says how many rows have no price.
+    Total card with the count and value of that filtered view instead of the
+    available/reserved breakdown (which would all be 0 and is meaningless); Sold,
+    Archived and Disposed read alike (INV-036).
     """
     # Strip skus/q: clicking a status card is a catalog navigation action and should
     # clear any transient item-specific filters (post-split/merge result views etc.)
@@ -5580,23 +5588,22 @@ def _inventory_status_cards(count_by_status: dict, active_status: str, vertical:
     # defs are irrelevant. Show a single total card instead.
     _HIDDEN = {"sold", "archived", "merged", "expired", "disposed"}
     if active_status and active_status not in ("", "all"):
-        total = sum(count_by_status.values())
-        label = t("chip.total", lang)
-        if sold_total is not None and sold_total_missing:
-            label += " (" + t("inventory.sold_without_price", lang, n=sold_total_missing) + ")"
-        card = {"label": label, "count": total, "status": active_status, "color": "gray"}
-        if sold_total is not None:
-            card["total"] = sold_total
+        card = {"label": t("chip.total", lang), "count": sum(count_by_status.values()), "status": active_status,
+                "color": "gray", **({"total": money_total(cost_by_status.values())} if cost_by_status is not None else {})}
         # Its one card, selected: an All card here would count this view yet lead back to the
         # whole inventory.
         return status_cards([card], base_url, active_status, currency=currency, show_all_card=False)
 
     _CARD_DEFS = _vertical_status_card_defs(vertical)
     cards = [
-        {"label": t(label_key, lang), "count": count_by_status.get(key, 0), "status": key, "color": color}
+        {"label": t(label_key, lang), "count": count_by_status.get(key, 0), "status": key, "color": color,
+         **({"total": to_decimal(cost_by_status.get(key))} if cost_by_status is not None else {})}
         for key, label_key, color in _CARD_DEFS
     ]
-    return status_cards(cards, base_url, active_status or None, currency=currency)
+    # The All card counts and values what the cards after it count and value.
+    every = {"label": t("doc.all", lang), "count": sum(c["count"] for c in cards), "status": "", "color": "blue",
+             **({"total": money_total(c["total"] for c in cards)} if cost_by_status is not None else {})}
+    return status_cards([every, *cards], base_url, active_status or None, currency=currency, show_all_card=False)
 
 
 def _inventory_empty_state(p: dict, settings: dict, role: str) -> FT:
@@ -6343,7 +6350,7 @@ def _column_manager(schema: list[dict], active_cat: str = "", visible_cols: list
     e.stopPropagation();
     var isOpen = menu.style.display !== 'none';
     menu.style.display = isOpen ? 'none' : '';
-    if (!isOpen) syncCheckboxes();
+    if (!isOpen) { syncCheckboxes(); celerpFitMenu(menu); }
   });
 
   // Close on outside click
@@ -8038,7 +8045,7 @@ def _item_summary_strip(entity_id: str, item: dict, price_lists: list[dict] | No
     from ui.components.activity import fmt_qty
 
     def fact(label: str, value, key: bool = False) -> FT:
-        return Div(Div(label, cls="meta-label"), Div(EMPTY if value in (None, "") else value, cls="meta-value"),
+        return Div(Div(label, cls="meta-label"), Div(not_set_mark() if value in (None, "") else value, cls="meta-value"),
                    cls="doc-summary-fact" + (" doc-summary-fact--key" if key else ""))
 
     def unit_price(name: str):
@@ -8052,14 +8059,17 @@ def _item_summary_strip(entity_id: str, item: dict, price_lists: list[dict] | No
     cost = next((n for n in names if is_cost_list_name(n)), None)
     sell = next((n for n in names if not is_cost_list_name(n)), None)
     category = item.get("category") or ""
-    return Div(
+    facts = [
         fact(t("field.label.quantity"), measure(item.get("quantity"))),
         fact(t("label.location"), item.get("location_name")),
         fact(t("field.label.category"), category_labels(category_names).get(category, category)),
         fact(t("th.type"), display_enum(item.get("inventory_type") or "stocked", "inventory_type")),
         fact(price_list_label(cost), unit_price(cost)) if cost else fact(t("field.label.reorder_point"), measure(item.get("reorder_point"))),
-        fact(price_list_label(sell), unit_price(sell), key=True) if sell else "",
-        id="item-summary", cls="doc-summary-strip",
+        *([fact(price_list_label(sell), unit_price(sell), key=True)] if sell else []),
+    ]
+    return Div(
+        *facts,
+        id="item-summary", cls="doc-summary-strip", **even_rows(len(facts)),
         hx_get=f"/api/items/{quote(entity_id, safe='')}/summary-strip", hx_swap="outerHTML",
         hx_trigger="htmx:afterRequest[detail.successful&&detail.requestConfig.verb!='get'] from:body delay:150ms",
     )

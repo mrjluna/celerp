@@ -267,7 +267,9 @@
   // values a setup can hold (a part with none left is not a setup and is cleared), then sent on
   // its own, and its copy is cleared once the server has answered it. A part the server refuses,
   // or that got no answer, stays for the next load.
-  var columnKey = function (k) { return k.length > 0 && k.length <= 100; };
+  // The keys a setup holds (celerp/routers/companies.py _ColumnKey): 1 to 100 characters, none
+  // of them a control character. Counted in characters, as the server counts them.
+  var columnKey = function (k) { var n = Array.from(k).length; return n > 0 && n <= 100 && !/[\u0000-\u001f\u007f-\u009f]/.test(k); };
   var columnParts = {
     vis: function (v) {
       var out = {};
@@ -385,9 +387,18 @@
       b.setAttribute('aria-selected', on ? 'true' : 'false');
       b.tabIndex = on ? 0 : -1;
     });
+    // The tab row stays where the reader clicked it (SAL-024): when a shorter pane would end the
+    // page above the window's bottom, pulling the row down, the views keep the height the window
+    // needs and the page keeps its scroll.
+    var bar = root.querySelector('.detail-tabs'), y = window.scrollY, top = bar.getBoundingClientRect().top;
+    root.style.minHeight = '';
     root.querySelectorAll(':scope > .detail-pane').forEach(function (p) {
       p.hidden = p.dataset.pane !== key && !root.classList.contains('detail-views--list');
     });
+    for (var i = 0, shift; i < 3 && (shift = bar.getBoundingClientRect().top - top) > 0.5; i++) {
+      root.style.minHeight = (root.getBoundingClientRect().height + shift) + 'px';
+      window.scrollTo(window.scrollX, y);
+    }
     if (focus) tab.focus();
     store(false, KEY + location.pathname, key);
     return true;
@@ -426,6 +437,7 @@
       key = top || key;
     }
     root.classList.toggle('detail-views--list', list);
+    root.style.minHeight = '';
     root.querySelectorAll(':scope > .detail-pane').forEach(function (p) {
       p.hidden = !list && p.dataset.pane !== key;
     });
@@ -434,11 +446,22 @@
       var t = list ? b.dataset.titleTabs : b.dataset.titleList;
       b.dataset.tip = t; b.setAttribute('aria-label', t); b.setAttribute('aria-pressed', list ? 'true' : 'false');
     });
-    if (keepPlace && list && key) {
-      var pane = root.querySelector('#dv-pane-' + key);
-      setPane(pane, true);
-      pane.scrollIntoView({block: 'start'});
-    }
+    // The reader's tab stays open as a card; the page does not scroll, so the header and this
+    // switch stay where they were (INV-033).
+    if (keepPlace && list && key) setPane(root.querySelector('#dv-pane-' + key), true);
+  }
+  // In list view a card's head names its section, so the section's own header saying the same
+  // (History, Files, Related records, Payments, GL impact, in any case) is marked and shows only in tab view (INV-033). A
+  // header that opens its own card (a summary) stays. Lazy sections are marked as they arrive.
+  function markRepeats(root) {
+    root.querySelectorAll(':scope > .detail-pane').forEach(function (p) {
+      var head = p.querySelector(':scope > .detail-pane-head');
+      var title = head && head.firstChild ? head.firstChild.textContent.trim().toLowerCase() : '';
+      p.querySelectorAll('.section-title').forEach(function (el) {
+        var h = el.closest('.section-header');
+        if (title && h && h.tagName !== 'SUMMARY' && el.textContent.trim().toLowerCase() === title) h.classList.add('section-header--pane-title');
+      });
+    });
   }
   document.addEventListener('click', function (ev) {
     var tog = ev.target.closest && ev.target.closest('.detail-view-toggle');
@@ -481,7 +504,7 @@
     });
   }
   function initAll() {
-    document.querySelectorAll('[data-detail-views]').forEach(init);
+    document.querySelectorAll('[data-detail-views]').forEach(function (root) { init(root); markRepeats(root); });
   }
   // The address's target opens once, as the page loads: a later swap leaves the reader where they are.
   document.addEventListener('DOMContentLoaded', function () {
@@ -506,13 +529,25 @@
 
 // ---------------------------------------------------------------- list pages (GEN-069)
 // On a tall, wide window a list page fills it: its table box ([data-list-fill] .table-scroll-wrap)
-// is capped so the page ends at the window's bottom and only the rows scroll, under a header
+// is sized so the page ends at the window's bottom and only the rows scroll, under a header
 // that sticks to the top of the box (app.css .rows-scroll). A short or narrow window keeps the
 // normal page scroll and its pinned header. The footer's first row shows the totals of every
 // match, or "N selected" with the selection's own totals while rows are selected.
 (function () {
   var MIN_ROWS_H = 240;
   var roomy = window.matchMedia ? window.matchMedia('(min-width: 900px) and (min-height: 760px)') : null;
+  // A short page leaves the main area taller than its content (the shell keeps the page footer at
+  // the window's bottom): that empty space is the room the box grows into.
+  function slack(root) {
+    var main = root.closest('.main-content');
+    if (!main) return 0;
+    // A range over the content measures through wrappers that draw no box (display: contents).
+    var range = document.createRange();
+    range.selectNodeContents(main);
+    var end = range.getBoundingClientRect().bottom;
+    var pad = parseFloat(getComputedStyle(main).paddingBottom) || 0;
+    return Math.max(0, Math.floor(main.getBoundingClientRect().bottom - pad - end));
+  }
   function fit() {
     document.querySelectorAll('[data-list-fill]').forEach(function (root) {
       var wrap = root.querySelector('.table-scroll-wrap');
@@ -527,8 +562,10 @@
       var top = box.top + window.scrollY;
       // Everything after the box (footer, pager, the page's own bottom space) stays as it is.
       var after = document.documentElement.scrollHeight - (box.bottom + window.scrollY);
-      var h = Math.floor(window.innerHeight - top - after);
-      if (h < MIN_ROWS_H || h >= box.height) return;
+      var h = Math.floor(window.innerHeight - top - after + slack(root));
+      // The box takes all of that height, with few rows too, so the card ends at the same place
+      // on every list and its footer is pinned at the card's foot (GEN-094).
+      if (h < MIN_ROWS_H) return;
       wrap.style.setProperty('--rows-h', h + 'px');
       wrap.classList.add('rows-scroll');
       wrap.scrollTop = scrolled;
@@ -634,8 +671,14 @@
 // ---------------------------------------------------------------- document More menu (GEN-064)
 // The header's More (<details class="doc-more">): one open at a time, closed by a click outside it
 // or by Escape (which hands focus back to its button). On open, a menu that would run past the
-// window's right edge lines up with the button's right edge instead.
+// window's right edge lines up with the button's right edge instead. A list's Columns menu
+// (.column-manager: a button and its menu) closes on the same Escape (INV-037).
 (function () {
+  function closeColumns(m) {
+    m.style.display = 'none';
+    var b = m.parentNode.querySelector(':scope > button');
+    if (b) b.focus();
+  }
   function close(d, focus) {
     d.open = false;
     // A step opened inside the menu (Void, Delete) folds with it: reopened, More lists its actions.
@@ -665,5 +708,12 @@
     // itself (a reason field backs out of its own step only).
     if (ev.key !== 'Escape' || ev.defaultPrevented || document.querySelector('dialog[open]')) return;
     document.querySelectorAll('.doc-more[open]').forEach(function (d) { close(d, true); });
+    document.querySelectorAll('.column-manager > .column-menu').forEach(function (m) { if (m.style.display !== 'none') closeColumns(m); });
   });
 })();
+
+// A list's Columns menu, as it opens: its height is held to the room left below it in the window,
+// so a long one scrolls inside instead of running past the bottom edge (INV-037).
+function celerpFitMenu(menu) {
+  menu.style.maxHeight = Math.max(160, document.documentElement.clientHeight - menu.getBoundingClientRect().top - 8) + 'px';
+}
