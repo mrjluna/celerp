@@ -131,6 +131,34 @@ async def test_planning_board_fills_the_window_with_a_footer_count(client, ui):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path, search, label", [
+    ("/manufacturing", "/manufacturing/to-make-search?q=x", "manufacturing.demand_planning"),
+    ("/manufacturing/production", "/manufacturing/search?q=x", "manufacturing.work_in_progress")])
+async def test_a_manufacturing_footer_count_follows_the_column_funnels(client, ui, path, search, label):
+    """Section 3, point 3: a column funnel hides rows with no request, so the footer count leaves
+    its sentence open (data-count) and the funnel's own script restates it from the rows left
+    showing. The swapped count keeps the open sentence, and no page carries a second script."""
+    from ui.components.table import COLUMN_FILTER_JS
+    tok = await register_admin(client)
+    await _run(client, tok, 1)
+    sentence = t("label.list_count", label=t(label), count="{count}")
+    async with ui(tok) as c:
+        page = (await c.get(path)).text
+        box, footer = _fill_box(page)
+        # The script finds the count through the box whose first table is the list (none while it is empty).
+        first = box.select_one("table")
+        assert (first is None and "production" not in path) or first.get("id") == "mfg-table"
+        assert footer.select_one("#mfg-count [data-count]")["data-count"] == sentence
+        assert "__celerpColFilter" in page and page.count("getAttribute('data-count')") == 1
+        swapped = BeautifulSoup((await c.get(search)).text, "html.parser")
+        assert swapped.select_one("#mfg-count [data-count]")["data-count"] == sentence
+    # One place restates it: where the funnel hides the rows.
+    apply = COLUMN_FILTER_JS[COLUMN_FILTER_JS.index("function apply(t){"):COLUMN_FILTER_JS.index("function seedDefaults")]
+    assert "dp-row-hidden" in apply and "[data-list-fill]" in apply and "getAttribute('data-count')" in apply
+    assert "tr.data-row:not(.dp-row-hidden)" in apply
+
+
+@pytest.mark.asyncio
 async def test_lists_fill_the_window_with_their_footer(client, ui):
     tok = await register_admin(client)
     r = await client.post("/lists", json={"list_type": "quotation", "contact_name": "Ann",

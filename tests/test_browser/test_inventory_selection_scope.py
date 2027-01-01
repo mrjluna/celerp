@@ -40,6 +40,15 @@ def _selected(page) -> int:
     return page.evaluate("CelerpSelection.count()")
 
 
+def _first_sku(page) -> str:
+    return page.locator("#data-table td[data-col=sku]").first.inner_text().strip()
+
+
+def _one_hidden(sku: str) -> str:
+    """The bar's count with one selected row on another page: how many, and which."""
+    return f'{t("label.n_selected", n=1)} ({t("label.n_not_shown", n=1, names=sku)})'
+
+
 def test_a_search_starts_with_nothing_selected(page, ui_server, items):
     tag, _ = items
     _open(page, ui_server, f"q=SEL{tag}-0")
@@ -49,6 +58,8 @@ def test_a_search_starts_with_nothing_selected(page, ui_server, items):
     page.wait_for_selector(f'#data-table td[data-col=sku]:has-text("SEL{tag}-1")')
     htmx_idle(page)
     assert _selected(page) == 0
+    # The reader is told their ticks were cleared, and why.
+    expect(page.locator("#toast-container .toast__msg").filter(has_text=t("label.selection_cleared"))).to_be_visible()
     expect(page.locator("#bulk-toolbar")).to_be_hidden()
     assert page.locator("input.row-select:checked").count() == 0
 
@@ -69,13 +80,15 @@ def test_another_view_starts_with_nothing_selected(page, ui_server, items, view)
 def test_paging_keeps_the_selection_and_says_how_many_rows_are_on_other_pages(page, ui_server, items):
     tag, _ = items
     _open(page, ui_server, f"q=SEL{tag}&per_page=1")
+    ticked = _first_sku(page)
+    assert ticked.startswith(f"SEL{tag}-")
     page.locator("input.row-select").first.check()
     assert page.locator("#bulk-count").inner_text() == t("label.n_selected", n=1)
     page.goto(f"{ui_server}/inventory?q=SEL{tag}&per_page=1&page=2", wait_until="load")
     htmx_idle(page)
     assert _selected(page) == 1 and page.locator("input.row-select:checked").count() == 0
     expect(page.locator("#bulk-toolbar")).to_be_visible()
-    assert page.locator("#bulk-count").inner_text() == t("label.n_selected_hidden", n=1, hidden=1)
+    assert page.locator("#bulk-count").inner_text() == _one_hidden(ticked)
     expect(page.locator("#bulk-clear-btn")).to_be_visible()
     # A sort is the same rows in another order: the selection stays.
     page.goto(f"{ui_server}/inventory?q=SEL{tag}&per_page=1&sort=sku&dir=asc", wait_until="load")
@@ -102,12 +115,14 @@ def test_the_pager_and_a_sort_header_keep_the_selection(page, ui_server, items):
     """The links the page itself offers, which carry the column setup and the order with them."""
     tag, _ = items
     _open(page, ui_server, f"q=SEL{tag}&per_page=1")
+    ticked = _first_sku(page)
+    assert ticked.startswith(f"SEL{tag}-")
     page.locator("input.row-select").first.check()
     page.locator("a.page-btn", has_text="2").first.click()
     page.wait_for_url("**page=2**")
     htmx_idle(page)
     assert _selected(page) == 1, page.url
-    assert page.locator("#bulk-count").inner_text() == t("label.n_selected_hidden", n=1, hidden=1)
+    assert page.locator("#bulk-count").inner_text() == _one_hidden(ticked)
     page.locator("#data-table a.sort-link").first.click()
     htmx_idle(page)
     assert _selected(page) == 1, page.url

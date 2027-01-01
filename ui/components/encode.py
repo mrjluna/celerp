@@ -11,11 +11,8 @@ FastHTML elements. ``scripts/sink_check.py`` refuses the raw primitives everywhe
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from functools import lru_cache
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastcore.xml import to_xml
@@ -23,22 +20,6 @@ from markdown_it import MarkdownIt
 from starlette.responses import HTMLResponse
 
 from celerp.services.app_paths import is_app_local_path
-
-# ---------------------------------------------------------------- static files
-_STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
-
-
-@lru_cache(maxsize=None)
-def _static_version(name: str) -> str:
-    return hashlib.md5((_STATIC_DIR / name).read_bytes()).hexdigest()[:8]
-
-
-def static_url(name: str) -> str:
-    """The address of a file under ui/static, with a version taken from the file's content
-    (GEN-117): the address changes whenever the file does, so a browser never keeps the old
-    copy after an update. Every script and stylesheet is linked through this."""
-    return f"/static/{name}?v={_static_version(name)}"
-
 
 # ---------------------------------------------------------------- script
 # A script never holds a value written into its source by a template. A handler or a one-line
@@ -158,6 +139,14 @@ def to_markup(node) -> Admitted:
     if isinstance(node, (str, bytes)):
         raise TypeError("only a FastHTML node renders to markup")
     return Admitted(to_xml(node))
+
+
+def kept_markup(markup: str) -> Admitted:
+    """Markup ``to_markup`` rendered earlier and the server kept in its own private file (the
+    result page of an import that went on in the background), admitted as it was."""
+    if not isinstance(markup, str):
+        raise TypeError("kept_markup takes the markup that was kept")
+    return Admitted(markup)
 
 
 class _Markdown(MarkdownIt):

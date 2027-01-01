@@ -13,13 +13,43 @@ from ui.routes import documents as docs
 from ui.routes import inventory as inv
 
 
-@pytest.mark.parametrize("doc_type", ["bill", "memo", "consignment_in", "credit_note", "debit_note"])
+_OPENS_ON_ALL_ISSUED = ["invoice", "bill", "memo", "consignment_in", "credit_note"]
+
+
+@pytest.mark.parametrize("doc_type", [*_OPENS_ON_ALL_ISSUED, "debit_note"])
 def test_the_all_card_is_the_list_it_opens(doc_type):
-    """All counts every issued and void document, so its list asks for exactly those."""
+    """Merge decision F. All counts every issued and void document, so its list asks for exactly
+    those: drafts left out, voids kept. A supplier credit list opens on it. Every other list here
+    opens on All issued, drafts and voids left out, and reaches All through the card's own link;
+    an explicit filter is kept as it is."""
+    opens_issued = doc_type in _OPENS_ON_ALL_ISSUED
     state = {"type": doc_type}
-    assert docs._doc_card_active(state, doc_type) == "all"
+    assert docs._doc_card_active(state, doc_type) == ("all_issued" if opens_issued else "all")
     params = docs._doc_api_params(state, "", "", limit=None)
-    assert params["exclude_status"] == "draft" and "all_issued" not in params
+    if opens_issued:
+        assert params["all_issued"] == "1" and "exclude_status" not in params
+    else:
+        assert params["exclude_status"] == "draft" and "all_issued" not in params
+
+    kinds = docs._DOC_CARDS[doc_type][0]
+    assert "all_issued" in kinds
+    if "all" in kinds:
+        # The All card's own link, on the page: its query is the card's set and it is the active card.
+        html = to_xml(docs._doc_status_cards({}, doc_type, state, currency="USD"))
+        [href] = re.findall(r'<a href="([^"]*)" class="status-card[^"]*"[^>]*>\s*<span class="status-card-label">All<', html)
+        chosen = dict(p.split("=", 1) for p in href.replace("&amp;", "&").split("?", 1)[1].split("&"))
+        assert docs._doc_card_active(chosen, doc_type) == "all"
+        params = docs._doc_api_params(chosen, "", "", limit=None)
+        assert params["exclude_status"] == "draft" and "all_issued" not in params and "status" not in params
+    else:
+        assert doc_type == "invoice"
+
+    chosen = {"type": doc_type, "all_issued": "1"}
+    assert docs._doc_card_active(chosen, doc_type) == "all_issued"
+    assert docs._doc_api_params(chosen, "", "", limit=None)["all_issued"] == "1"
+    for explicit in ({"status": "void"}, {"status": "draft"}, {"overdue_only": "1"}):
+        params = docs._doc_api_params({"type": doc_type, **explicit}, "", "", limit=None)
+        assert "all_issued" not in params and {k: params[k] for k in explicit} == explicit
 
 
 def test_the_invoice_list_still_opens_on_all_issued():

@@ -6,7 +6,7 @@
   "routes": ["/doctor"],
   "permission": "manage_company_settings",
   "order": 1,
-  "checked": "f0b613504eb615f4b5a294b1e236564e203902e224d7708a5ce9af177d639f38",
+  "checked": "0d2a964e34c018e5567eab2181226e33f7ba5c4a9e00890c90ec46fb57d928b4",
   "steps": [
     {
       "text": "Open {doctor} from the sidebar. It never changes anything: everything here is a read-only report.",

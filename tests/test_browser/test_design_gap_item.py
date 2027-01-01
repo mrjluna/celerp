@@ -7,6 +7,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from playwright.sync_api import expect
 
 from .conftest import answer_in_app
 from .inline_edit import set_cell
@@ -73,7 +74,7 @@ def test_each_menu_opens_alone_and_stays_inside_the_window(page, ui_server, item
         assert box["x"] >= 240 and box["x"] + box["width"] <= 1280, (name, box)
         page.keyboard.press("Escape")
         menu.locator(".doc-more-menu").wait_for(state="hidden")
-        assert page.evaluate("document.activeElement.tagName") == "SUMMARY"
+        expect(page.locator("summary:focus")).to_have_count(1)
 
 
 def test_nothing_but_dispose_and_delete_is_red(page, ui_server, item):

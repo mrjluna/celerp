@@ -43,9 +43,16 @@ def test_the_card_counts_only_the_bills_still_owed():
     """The live case: three bills, two of them partially returned with nothing left to pay."""
     bills = [_doc("bill", "partial_returned", 120.0, 0), _doc("bill", "partial_returned", 80.0, 0),
              _doc("bill", "awaiting_payment", 50.0, 50.0)]
-    summary = _doc_summary(bills, TODAY, "USD")
+    summary = _doc_summary(bills, TODAY, "USD", "bill")
     assert summary["awaiting_payment_count"] == 1
     assert summary["count_by_status"] == {"partial_returned": 2, "awaiting_payment": 1}
+    # A list of bills totals what its bills owe; nothing of it is a receivable.
+    assert (summary["awaiting_payment_total"], summary["all_issued_total"]) == ("50.00", "250.00")
+    assert (summary["ar_total"], summary["ar_paid"], summary["ar_outstanding"]) == ("0.00", "0.00", "0.00")
+    # On any other list the owed figures are the invoices', so the bills add nothing to them.
+    other = _doc_summary(bills, TODAY, "USD", "invoice")
+    assert other["awaiting_payment_count"] == 1
+    assert (other["awaiting_payment_total"], other["all_issued_total"]) == ("0.00", "0.00")
 
 
 def test_the_list_reads_what_the_rule_needs():
@@ -54,5 +61,13 @@ def test_the_list_reads_what_the_rule_needs():
 
 
 def test_an_invoice_with_an_unreadable_amount_stays_in_the_count_and_is_named_unvalued():
-    summary = _doc_summary([_doc("invoice", "sent", "N/A", None)], TODAY, "USD")
+    summary = _doc_summary([_doc("invoice", "sent", "N/A", None)], TODAY, "USD", "invoice")
     assert summary["awaiting_payment_count"] == 1 and summary["awaiting_unvalued_count"] == 1
+
+
+def test_the_unvalued_awaiting_figure_counts_the_documents_the_list_totals():
+    """A list of bills names its own bills it cannot value, never an invoice, and the reverse."""
+    docs = [_doc("bill", "awaiting_payment", "N/A", None), _doc("invoice", "sent", "N/A", None),
+            _doc("invoice", "sent", "N/A", None)]
+    assert _doc_summary(docs, TODAY, "USD", "bill")["awaiting_unvalued_count"] == 1
+    assert _doc_summary(docs, TODAY, "USD", "invoice")["awaiting_unvalued_count"] == 2

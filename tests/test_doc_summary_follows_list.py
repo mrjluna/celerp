@@ -92,6 +92,7 @@ def _filters(made: dict) -> dict[str, dict]:
         "unfulfilled_only": {"unfulfilled_only": "1"},
         "not_restocked": {"not_restocked": "1"},
         "not_stocked": {"not_stocked": "1"},
+        "credit_status": {"credit_status": "applied"},
         "converted_to_type": {"converted_to_type": "invoice"},
         "accounting_sync": {"accounting_sync": "excluded"},
         "fund_choice": {"fund_choice": "needed"},
@@ -136,6 +137,8 @@ def _cases(made: dict) -> list[tuple[str, dict]]:
         ("doc_type+overdue_only", {"doc_type": "invoice", "all_issued": "1", "overdue_only": "1"}),
         ("doc_type+unfulfilled_only", {"doc_type": "invoice", "exclude_status": "draft", "unfulfilled_only": "1"}),
         ("doc_type+status", {"doc_type": "invoice", "status": "paid", "q": made["contact"]["name"]}),
+        # The currency and the due dates together: the one EUR invoice, due five days ago.
+        ("currency+due", {"currency": "EUR", "due_from": _day(6), "due_to": _day(4)}),
     ]
 
 
@@ -163,7 +166,7 @@ async def test_the_summary_counts_the_rows_the_list_shows_for_every_filter(owner
 # The page parameter for each list filter. The rest are API-only: no page sets them, so no card
 # link carries them.
 _PAGE_KEYS = {"doc_type": "type", "date_from": "from", "date_to": "to"}
-_API_ONLY = {"exclude_status", "due_from", "due_to", "currency"}
+_API_ONLY = {"exclude_status"}
 # A quotation is a list: /docs?type=quotation opens the Quotations list (GEN-095), which has its own cards.
 _TYPES = ("invoice", "credit_note", "bill", "memo")
 
@@ -173,9 +176,10 @@ def _row_ids(html: str) -> set[str]:
 
 
 def _status_cards(html: str) -> list[tuple[str, int, str]]:
-    """(label, count, link) for each status card on a document list."""
+    """(label, count, link) for each status card on a document list, the active one included."""
     return [(label, int(count), href.replace("&amp;", "&")) for href, label, count in re.findall(
-        r'<a href="(/docs\?[^"]*)" class="status-card[^"]*">\s*<span class="status-card-label">([^<]+)</span>\s*'
+        r'<a href="(/docs\?[^"]*)" class="status-card[^"]*"(?: aria-current="true")?>\s*'
+        r'<span class="status-card-label">([^<]+)</span>\s*'
         r'<span class="status-card-count">(\d+)</span>', html)]
 
 
@@ -197,10 +201,20 @@ async def test_every_status_card_counts_the_rows_its_link_opens(owner_ui, monkey
         assert r.status_code == 200, (name, r.status_code)
         cards = _status_cards(r.text)
         assert cards, name
+        # The active card is read too: every card the page draws is in the list.
+        assert len(cards) == len(re.findall(r'class="status-card-label"', r.text)), name
         for label, count, href in cards:
+            # A card keeps the page's narrowing filters: the currency and the due dates travel with it.
+            carried = dict(p.split("=", 1) for p in href.split("?", 1)[1].split("&") if "=" in p)
+            for key in ("currency", "due_from", "due_to"):
+                assert carried.get(key) == query.get(key), (name, label, key, href)
             landing = await owner_ui.get(href + "&per_page=500", follow_redirects=True)
             assert landing.status_code == 200, (name, href)
             assert count == len(_row_ids(landing.text)), (name, label, count, href)
+            for link in re.findall(r'href="(/docs\?[^"]*\bpage=\d+[^"]*)"', landing.text):
+                paged = dict(p.split("=", 1) for p in link.replace("&amp;", "&").split("?", 1)[1].split("&") if "=" in p)
+                for key in ("currency", "due_from", "due_to"):
+                    assert paged.get(key) == query.get(key), (name, label, key, link)
             checked += 1
     assert checked > len(cases)
 

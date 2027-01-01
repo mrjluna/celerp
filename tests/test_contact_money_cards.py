@@ -157,7 +157,8 @@ def _card_links(html: str) -> dict[str, str]:
 def _list_cards(html: str) -> dict[str, str]:
     """Each status card on a document list to the total it shows, in figures only."""
     return {label.strip(): re.sub(r"[^\d.,-]", "", total) for label, total in re.findall(
-        r'class="status-card-label">([^<]+)</span>.*?class="status-card-total">([^<]*)<', html, re.S)}
+        r'class="status-card-label">([^<]+)</span>(?:(?!status-card-label).)*?class="status-card-total">([^<]*)<',
+        html, re.S)}
 
 
 async def test_each_contact_money_card_shows_the_figure_of_the_list_it_opens(owner_ui, monkeypatch):
@@ -387,3 +388,111 @@ async def test_money_headers_sit_over_their_figures(owner_ui, monkeypatch):
         assert r.status_code == 200, r.text
         for label in labels:
             assert re.search(rf'<th[^>]*class="cell--number"[^>]*>\s*(?:<a [^>]*>\s*)?{label}\b', r.text), (url, label)
+
+
+async def _bill(api, contact: dict, total: float, *, paid: float = 0.0) -> str:
+    """An issued bill from ``contact``, dated today, with ``paid`` of it paid."""
+    today = _day()
+    doc = await _ok(await api.post("/docs", json={
+        "doc_type": "bill", "contact_id": contact["id"], "contact_name": contact["name"],
+        "date": today, "issue_date": today, "due_date": today,
+        "line_items": [{"name": "Service", "quantity": 1, "unit_price": total, "line_total": total}],
+        "total": total}))
+    await _ok(await api.post(f"/docs/{doc['id']}/finalize", json={}))
+    if paid:
+        await _pay(api, doc["id"], paid, today)
+    return doc["id"]
+
+
+async def _typed_contact(owner_ui, monkeypatch, contact_type: str) -> dict:
+    await _demo_contact(owner_ui, monkeypatch)
+    name = f"Card {contact_type}"
+    made = await _ok(await owner_ui.api.post("/crm/contacts", json={"name": name, "contact_type": contact_type}))
+    return {"id": made["id"], "name": name}
+
+
+async def test_a_vendor_s_cards_show_what_the_company_owes_it(owner_ui, monkeypatch):
+    contact = await _typed_contact(owner_ui, monkeypatch, "vendor")
+    await _bill(owner_ui.api, contact, 1000.0, paid=300.0)
+    await _bill(owner_ui.api, contact, 200.0, paid=200.0)
+
+    r = await owner_ui.get(f"/contacts/{contact['id']}")
+    cards, links = _cards(r.text), _card_links(r.text)
+    assert cards["Total Billed"] == fmt_money(1200.0, None), cards
+    assert cards["Paid to Vendor"] == fmt_money(500.0, None), cards
+    assert cards["Owed to Vendor"] == fmt_money(700.0, None), cards
+    assert cards["Avg Days to Pay Vendor"] == "0d", cards
+    assert "Consignment" in cards
+    # Nothing was sold to this vendor, so no customer figure stands on its page.
+    assert not {"Total Invoiced", "Total Paid", "Outstanding", "Avg Days to Pay", "On Memo"} & cards.keys(), cards
+    # Each card opens the bills it counts, and the bill list's own cards state the same totals.
+    for card, list_card in (("Total Billed", "All Issued"), ("Owed to Vendor", "Awaiting Payment")):
+        page = await owner_ui.get(links[card])
+        assert page.status_code == 200, page.text
+        assert _list_cards(page.text)[list_card] == re.sub(r"[^\d.,-]", "", cards[card]), (card, links[card])
+
+
+async def test_a_customer_s_page_shows_no_vendor_figure(owner_ui, monkeypatch):
+    contact = await _demo_contact(owner_ui, monkeypatch)
+    cards = await _contact_cards(owner_ui, contact)
+    assert "Total Invoiced" in cards and "On Memo" in cards
+    assert not {"Total Billed", "Paid to Vendor", "Owed to Vendor", "Consignment"} & cards.keys(), cards
+
+
+async def test_a_customer_who_is_also_a_vendor_shows_both_sides_apart(owner_ui, monkeypatch):
+    contact = await _typed_contact(owner_ui, monkeypatch, "both")
+    await _invoice(owner_ui.api, contact, 900.0)
+    await _bill(owner_ui.api, contact, 400.0)
+    cards = await _contact_cards(owner_ui, contact)
+    assert cards["Outstanding"] == fmt_money(900.0, None), cards
+    assert cards["Owed to Vendor"] == fmt_money(400.0, None), cards
+
+
+async def test_a_bill_summary_leaves_the_receivable_figures_at_zero(owner_ui, monkeypatch):
+    contact = await _typed_contact(owner_ui, monkeypatch, "both")
+    await _invoice(owner_ui.api, contact, 900.0)
+    await _bill(owner_ui.api, contact, 400.0, paid=100.0)
+    scope = {"contact_id": contact["id"]}
+    bills = await _ok(await owner_ui.api.get("/docs/summary", params=scope | {"doc_type": "bill"}))
+    assert [float(bills[k]) for k in ("all_issued_total", "issued_paid_total", "awaiting_payment_total")] == [400, 100, 300]
+    assert [float(bills[k]) for k in ("ar_total", "ar_paid", "ar_outstanding")] == [0, 0, 0]
+    # Without a type the totals are the invoices alone: money owed to us and by us is never added.
+    every = await _ok(await owner_ui.api.get("/docs/summary", params=scope))
+    assert float(every["all_issued_total"]) == float(every["ar_total"]) == 900
+
+
+def _list_row(html: str, contact_id: str) -> tuple[str, str]:
+    """A contact's one row on a contact list, and the tick box in it."""
+    [box] = re.finditer(rf'<input[^>]*name="selected"[^>]*value="{re.escape(contact_id)}"[^>]*>', html)
+    return html[html.rindex("<tr", 0, box.start()):html.index("</tr>", box.end())], box.group()
+
+
+async def test_the_company_s_own_record_is_listed_once_and_protected_on_both_contact_lists(owner_ui, monkeypatch):
+    """The company's own record is on Customers and Vendors, full page and partial alike, once and
+    counted once, with the note that explains it; its row is neither ticked nor edited in place."""
+    contact = await _typed_contact(owner_ui, monkeypatch, "both")
+    api = owner_ui.api
+    everyone = await _ok(await api.get("/crm/contacts", params={"limit": 500, "contact_type": "both"}))
+    own = next(c for c in everyone["items"] if c.get("is_self"))
+    # Asked for by name, the API still leaves the company's own record out.
+    others = await _ok(await api.get("/crm/contacts", params={
+        "limit": 500, "contact_type": "both", "exclude_self": True}))
+    assert others["total"] == everyone["total"] - 1
+    assert own["id"] not in {c["id"] for c in others["items"]}
+    for kind, label in (("customer", "Customers"), ("vendor", "Vendors")):
+        total = (await _ok(await api.get("/crm/contacts", params={"limit": 1, "contact_type": kind})))["total"]
+        for url, full_page in ((f"/contacts/{kind}s?per_page=500", True), (f"/contacts/content?type={kind}", False)):
+            r = await owner_ui.get(url)
+            assert r.status_code == 200, r.text
+            row, box = _list_row(r.text, own["id"])
+            assert f'href="/contacts/{own["id"]}"' in row, url
+            assert "disabled" in box, f"the company's own row can be ticked on {url}"
+            assert "/field/" not in row, f"the company's own row opens an editor on {url}"
+            assert "Your company's own record" in r.text, url
+            other_row, other_box = _list_row(r.text, contact["id"])
+            assert "disabled" not in other_box and f'/contacts/{contact["id"]}/field/' in other_row, url
+            # Counted once: the footer of the rows shown, and the card over the whole list.
+            assert f"{label}: {total}<" in r.text, url
+            if full_page:
+                assert re.search(rf'status-card-label">{label}</span>\s*<span class="status-card-count">{total}</span>',
+                                 r.text), url

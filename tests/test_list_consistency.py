@@ -159,17 +159,19 @@ async def test_inventory_cards_show_a_count_and_the_stock_value_at_cost(client, 
                                               "sell_by": "piece"}, headers=_h(tok))
         assert r.status_code in (200, 201), r.text
     valuation = (await client.get("/items/valuation", headers=_h(tok))).json()
-    assert valuation["cost_by_status"].get("available") == valuation["cost_total"]
+    assert valuation["card_costs"].get("available") == valuation["card_costs"][""] == valuation["cost_total"]
     async with ui(tok) as c:
         r = await c.get("/inventory")
         assert r.status_code == 200
     cards = {card[0]: card for card in _cards(r.text)}
-    every, available = cards[t("doc.all")], cards[t("chip.available")]
-    assert every[1] == str(valuation["total_scoped_count"])
-    assert available[1] == str(valuation["count_by_status"]["available"])
-    # The All card and Available value the stock at cost; the new items are drafts, not stock yet.
+    every, available = cards[t("inventory.all_but_past")], cards[t("chip.available")]
+    assert every[1] == str(valuation["total_scoped_count"]) == str(valuation["card_counts"][""])
+    assert available[1] == str(valuation["count_by_status"]["available"]) == str(valuation["card_counts"]["available"])
+    # The All card and Available value the stock at cost, and say so; the new items are drafts, not stock yet.
+    at_cost = t("inventory.at_cost")
     assert every[2] == available[2] and valuation["cost_total"] in available[2].replace(",", "")
-    assert cards[t("status.drafts")][1] == "2" and cards[t("status.drafts")][2].endswith("0.00")
+    assert available[2].endswith(at_cost)
+    assert cards[t("status.drafts")][1] == "2" and cards[t("status.drafts")][2].endswith("0.00 " + at_cost)
     # Every card carries a value line, so the counts stay level.
     assert all(card[2] is not None for card in cards.values())
 

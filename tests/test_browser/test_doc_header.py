@@ -8,13 +8,16 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from playwright.sync_api import expect
+
+from .conftest import css_class
 
 pytestmark = pytest.mark.browser
 
 _TYPES = ("quotation", "invoice", "memo", "credit_note", "purchase_order", "bill", "debit_note",
           "consignment_in")
 _FACTS = {"quotation": 6, "invoice": 6, "bill": 6, "memo": 5, "consignment_in": 5,
-          "credit_note": 5, "debit_note": 5, "purchase_order": 5}
+          "credit_note": 6, "debit_note": 6, "purchase_order": 5}
 
 
 def _doc(api, doc_type: str, state: str) -> str:
@@ -45,11 +48,10 @@ def test_header_and_strip(page, ui_server, api, doc_type, state):
     title.wait_for(timeout=10000)
     chip = title.locator(".status-chip")
     assert chip.count() == 1
-    tone = chip.get_attribute("class")
     if state in ("draft", "void"):
-        assert "status-chip--gray" in tone, tone
+        expect(chip).to_have_class(css_class("status-chip--gray"))
     else:
-        assert "status-chip--gray" not in tone, tone
+        expect(chip).not_to_have_class(css_class("status-chip--gray"))
     assert " - " not in title.inner_text()
 
     actions = page.locator(".doc-actions-left")
@@ -64,19 +66,24 @@ def test_header_and_strip(page, ui_server, api, doc_type, state):
         items = menu.locator(".doc-more-menu > *")
         last = items.nth(items.count() - 1)
         if state == "issued" and menu.locator(".doc-more-menu summary.btn--danger").count():
-            assert "btn--danger" in (last.locator("summary").first.get_attribute("class") or "")
+            expect(last.locator("summary").first).to_have_class(css_class("btn--danger"))
 
     strip = page.locator(".doc-summary-strip")
     assert strip.count() == 1
     facts = strip.locator(".doc-summary-fact")
     assert facts.count() == _FACTS[doc_type]
-    assert "doc-summary-fact--key" in facts.nth(facts.count() - 1).get_attribute("class")
+    expect(facts.nth(facts.count() - 1)).to_have_class(css_class("doc-summary-fact--key"))
     assert "--" not in [facts.nth(i).locator(".meta-value").inner_text().strip() for i in range(facts.count())]
 
 
 def _stock_list(api, list_type: str, state: str, line: dict | None = None) -> str:
-    lines = [line] if line else []
-    r = api.post("/lists", json={"list_type": list_type, "status": "draft", "line_items": lines})
+    body = {"list_type": list_type, "status": "draft", "line_items": [line] if line else []}
+    if list_type == "transfer":
+        # A transfer is issued only once it names where the goods go.
+        loc = api.post("/companies/me/locations", json={"name": f"To-{uuid.uuid4().hex[:6]}", "type": "warehouse"})
+        assert loc.status_code in {200, 201}, loc.text
+        body["to_location_id"] = loc.json()["id"]
+    r = api.post("/lists", json=body)
     assert r.status_code in {200, 201}, r.text
     list_id = r.json()["id"]
     if state == "issued":
@@ -100,7 +107,7 @@ def test_a_stock_list_has_the_shared_strip(page, ui_server, api, list_type, stat
     facts = strip.locator(".doc-summary-fact")
     n = facts.count()
     assert n == (6 if list_type == "transfer" else 5)
-    assert "doc-summary-fact--key" in facts.nth(n - 1).get_attribute("class")
+    expect(facts.nth(n - 1)).to_have_class(css_class("doc-summary-fact--key"))
     assert facts.nth(n - 1).locator(".meta-value").inner_text().strip() == "1"
     assert "--" not in [facts.nth(i).locator(".meta-value").inner_text().strip() for i in range(n)]
     labels = page.locator(".doc-summary-strip .meta-label, .doc-meta-bar .meta-label").all_inner_texts()

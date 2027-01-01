@@ -8,8 +8,11 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from playwright.sync_api import expect
 
 from ui.i18n import t
+
+from .conftest import css_class
 
 pytestmark = pytest.mark.browser
 
@@ -153,13 +156,14 @@ def test_a_scan_result_stays_until_the_next_scan_or_edit(page, ui_server, api, d
     status = page.locator("#scan-bar-status")
     page.wait_for_timeout(3600)
     assert "no matching barcode or SKU" in status.inner_text()
-    assert "scan-bar-status--err" in status.get_attribute("class")
+    expect(status).to_have_class(css_class("scan-bar-status--err"))
     assert page.locator("#scan-bar-input").input_value() == unknown
 
     # A good scan's result stays too.
     _scan(page, _item(api, 0 if doc_type == "production_order" else 5))
     page.wait_for_timeout(3600)
-    assert "scan-bar-status--ok" in status.get_attribute("class") and status.inner_text().strip()
+    expect(status).to_have_class(css_class("scan-bar-status--ok"))
+    assert status.inner_text().strip()
 
     page.locator("#scan-bar-input").press_sequentially("X")
     assert status.inner_text().strip() == ""
@@ -198,7 +202,7 @@ def test_a_scan_whose_lines_could_not_be_shown_does_not_say_added(page, ui_serve
     page.evaluate("window._celerpFetchLineBody = async () => null")
     _scan(page, sku)
     status = page.locator("#scan-bar-status")
-    assert "scan-bar-status--err" in status.get_attribute("class")
+    expect(status).to_have_class(css_class("scan-bar-status--err"))
     assert t("documents.scan_reload_needed") in status.inner_text()
     assert page.locator("#scan-bar-status svg[data-status-icon=check]").count() == 0
     assert page.locator("#scan-bar-input").input_value() == ""

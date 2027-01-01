@@ -44,11 +44,19 @@ async def test_the_index_says_where_stock_lists_are_and_their_cost(client, sessi
     assert (row["locations"], row["to_location"]) == (["Front shop"], None)
     assert row["cost_value"] == "20.00"
 
-    assert (await client.post(f"/lists/{transfer}/finalize", headers=h, json={})).status_code == 200
-    r = await client.post(f"/lists/{transfer}/move", headers=h, json={"to_location_id": store})
+    # A transfer names where it takes its goods before it is issued.
+    assert (await client.post(f"/lists/{transfer}/finalize", headers=h, json={})).status_code == 422
+    r = await client.patch(f"/lists/{transfer}", headers=h, json={"fields_changed": {"to_location_id": {"new": store}}})
     assert r.status_code == 200, r.text
     row = await _row(client, h, transfer)
+    assert (row["locations"], row["from_location"], row["to_location"]) == (["Front shop"], "Front shop", "Back store")
+    assert (await client.post(f"/lists/{transfer}/finalize", headers=h, json={})).status_code == 200
+    row = await _row(client, h, transfer)
     assert (row["locations"], row["to_location"]) == (["Front shop"], "Back store")
+    r = await client.post(f"/lists/{transfer}/move", headers=h, json={})
+    assert r.status_code == 200, r.text
+    row = await _row(client, h, transfer)
+    assert (row["locations"], row["from_location"], row["to_location"]) == (["Front shop"], "Front shop", "Back store")
 
     r = await client.post("/lists/audit", headers=h, json={"location_id": store})
     assert r.status_code == 200, r.text
@@ -70,21 +78,34 @@ async def test_the_index_says_where_stock_lists_are_and_their_cost(client, sessi
 
 
 async def test_a_repeated_move_keeps_where_the_goods_first_left_from(client, session, auth):
-    """INV-026 (QA review): a move is repeatable, so a retry to the same place, or a further move,
-    never records where the goods already went as where they left from; and a destination is never
-    its own source, even when some of the goods already sit there."""
+    """INV-026 (QA review): a transfer is received once, so a retry to the same place answers as
+    the first did and records nothing more, a different place is refused, and neither records
+    where the goods already went as where they left from; a destination is never its own source,
+    even when some of the goods already sit there."""
+    from sqlalchemy import func, select
+
+    from celerp.models.ledger import LedgerEntry
     h = auth["headers"]
     shop, store = await _location(client, h, "Front shop"), await _location(client, h, "Back store")
     ring = await _item(client, h, "RT-RING", shop, 4, 40.0)
     bead = await _item(client, h, "RT-BEAD", store, 2, 2.0)
-    r = await client.post("/lists", headers=h, json={"list_type": "transfer", "line_items": [
+    r = await client.post("/lists", headers=h, json={"list_type": "transfer", "to_location_id": store, "line_items": [
         {"item_id": ring, "sku": "RT-RING", "name": "RT-RING", "quantity": 2},
         {"item_id": bead, "sku": "RT-BEAD", "name": "RT-BEAD", "quantity": 1}]})
     assert r.status_code == 200, r.text
     transfer = r.json()["id"]
     assert (await client.post(f"/lists/{transfer}/finalize", headers=h, json={})).status_code == 200
+    answers, ledgers = [], []
     for _ in range(2):
         r = await client.post(f"/lists/{transfer}/move", headers=h, json={"to_location_id": store})
         assert r.status_code == 200, r.text
+        answers.append(r.json())
+        ledgers.append((await session.execute(
+            select(func.count()).select_from(LedgerEntry).where(LedgerEntry.company_id == auth["company_id"]))).scalar_one())
         row = await _row(client, h, transfer)
         assert (row["locations"], row["to_location"]) == (["Front shop"], "Back store")
+    assert answers[0] == answers[1] and ledgers[0] == ledgers[1]
+    r = await client.post(f"/lists/{transfer}/move", headers=h, json={"to_location_id": shop})
+    assert r.status_code == 409, r.text
+    row = await _row(client, h, transfer)
+    assert (row["locations"], row["to_location"]) == (["Front shop"], "Back store")

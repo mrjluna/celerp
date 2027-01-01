@@ -36,6 +36,16 @@ _STABLE_READS = {
     ("test_fixed_assets_journeys.py", "_aligned"):
         "it checks the classes _alignments read for cell--number as a substring, which htmx's transient classes "
         "cannot remove",
+    ("test_doc_line_layout.py", "test_the_line_table_keeps_its_widths_after_another_tab_was_open"):
+        "the class only names each header (its col-* class, written by the server) for the width measured "
+        "beside it, and htmx marks only the top-level nodes it swaps, never the table's header cells",
+    ("test_doc_line_layout.py", "test_an_invoice_line_keeps_its_columns_from_draft_to_issued"):
+        "as above: the widths are keyed by each header's col-* class, which no swap changes",
+    ("test_doc_line_layout.py", "test_a_purchase_line_shows_its_sku_category_and_type_whole"):
+        "as above: the widths are keyed by each header's col-* class, which no swap changes",
+    ("test_manual_journal_entry.py", "test_the_posted_row_is_let_go_once_the_reader_scrolls"):
+        "the class (rows-scroll) only picks the box the posted row is measured against; the check is the "
+        "row's geometry, read after the resize it follows has settled",
     ("test_data_table_match_column.py", "_assert_aligned"):
         "it is given cell classes read after a full page reload and wait_for_selector, and htmx marks only the "
         "top-level nodes it swaps, never the table's cells",

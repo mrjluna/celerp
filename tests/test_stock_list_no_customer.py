@@ -14,7 +14,7 @@ import pytest
 from bs4 import BeautifulSoup
 from fasthtml.common import to_xml
 
-from celerp.services.list_behavior import STOCK_LIST_TYPES, stock_list_places
+from celerp.services.list_behavior import LIST_TYPES_WITHOUT_CUSTOMER, goods_destination, goods_locations
 from ui import i18n
 from ui.i18n import t
 from ui.routes.documents import _doc_detail, _list_columns, _list_table
@@ -23,7 +23,7 @@ _STOCK = ("transfer", "audit", "writeoff")
 
 
 def test_one_named_set_of_stock_list_types():
-    assert STOCK_LIST_TYPES == frozenset(_STOCK)
+    assert LIST_TYPES_WITHOUT_CUSTOMER == frozenset(_STOCK)
 
 
 def _page(list_type: str, status: str = "draft") -> str:
@@ -56,17 +56,36 @@ def test_a_quotation_keeps_its_customer_parts():
 
 
 def test_where_the_goods_of_a_stock_list_are():
+    items = {"i-a": {"location_id": "a"}, "i-b": {"location_id": "b"}, "i-c": {"location_id": "c"}}
+    lines = lambda *ids: [{"item_id": i} for i in ids]
     # A count is at its own location, whatever its items say.
-    assert stock_list_places({"list_type": "audit", "location_id": "a"}, ["b"]) == (("a",), None)
-    # A write-off's goods are where its items are.
-    assert stock_list_places({"list_type": "writeoff"}, ["b", "a", "b", None]) == (("a", "b"), None)
-    # A transfer not moved yet leaves from where its items are; once moved, from where they were.
-    assert stock_list_places({"list_type": "transfer"}, ["a"]) == (("a",), None)
+    assert goods_locations({"list_type": "audit", "location_id": "a"}, lines("i-b"), items) == ["a"]
+    # A write-off's goods are where its items are, each place once.
+    assert goods_locations({"list_type": "writeoff"}, [*lines("i-b", "i-a", "i-b"), {"item_id": "gone"}],
+                           items) == ["b", "a"]
+    # A transfer not moved yet leaves from where its items are, its destination never among them.
+    assert goods_locations({"list_type": "transfer"}, lines("i-a"), items) == ["a"]
+    draft = {"list_type": "transfer", "to_location_id": "c"}
+    assert goods_locations(draft, lines("i-a", "i-c"), items) == ["a"]
+    assert goods_destination(draft) == "c"
+    # The origin recorded on a line outranks where its item is now.
+    issued = {"list_type": "transfer", "to_location_id": "c"}
+    assert goods_locations(issued, [{"item_id": "i-b", "from_location_id": "a"}], items) == ["a"]
+    # Once received, only what the transfer recorded tells where it began: its items are where
+    # they went, so a line with no recorded origin names none.
+    received = {"list_type": "transfer", "to_location_id": "c", "result": "received"}
+    assert goods_locations(received, [{"item_id": "i-a", "from_location_id": "a"}, {"item_id": "i-b"}],
+                           items) == ["a"]
+    assert goods_locations(received, lines("i-c"), items) == []
+    # An older transfer kept where its goods left from and went on the list itself.
     moved = {"list_type": "transfer", "moved_from_location_ids": ["a"], "moved_to_location_id": "c"}
-    assert stock_list_places(moved, ["c"]) == (("a",), "c")
+    assert goods_locations(moved, lines("i-c"), items) == ["a"]
+    assert goods_destination(moved) == "c"
     # Moved before the transfer kept where its goods left from: where they are now is where they
     # went, so no From is shown (QA review).
-    assert stock_list_places({"list_type": "transfer", "moved_to_location_id": "c"}, ["c"]) == ((), "c")
+    legacy = {"list_type": "transfer", "moved_to_location_id": "c"}
+    assert goods_locations(legacy, lines("i-c"), items) == []
+    assert goods_destination(legacy) == "c"
 
 
 def _headers(html: str) -> list[str]:

@@ -11,6 +11,8 @@ import uuid
 import pytest
 from playwright.sync_api import expect
 
+from .conftest import css_class
+
 pytestmark = pytest.mark.browser
 
 
@@ -43,13 +45,13 @@ def test_only_the_rows_scroll_and_the_header_stays(page, ui_server, many_items):
     page.wait_for_timeout(150)
     th = page.locator("#data-table thead th[data-key]").first.bounding_box()
     assert abs(th["y"] - top) <= 2, (th, top)
-    assert not page.evaluate("document.querySelector('#data-table').classList.contains('hdr-pinned')")
+    expect(page.locator("#data-table")).not_to_have_class(css_class("hdr-pinned"))
 
 
 @pytest.mark.parametrize("width, height", [(390, 900), (1440, 700)])
 def test_a_small_window_keeps_the_page_scroll(page, ui_server, many_items, width, height):
     _open(page, ui_server, "/inventory?per_page=50", width, height)
-    expect(page.locator("#inventory-content .table-scroll-wrap")).not_to_have_class(re.compile(r"\brows-scroll\b"))
+    expect(page.locator("#inventory-content .table-scroll-wrap")).not_to_have_class(css_class("rows-scroll"))
     assert page.evaluate("document.documentElement.scrollHeight > innerHeight")
 
 
@@ -127,7 +129,7 @@ def test_contacts_list_fills_the_window_and_only_rows_scroll(page, ui_server, ma
     page.wait_for_timeout(150)
     th = page.locator("#data-table thead th[data-key]").first.bounding_box()
     assert abs(th["y"] - top) <= 2, (th, top)
-    assert not page.evaluate("document.querySelector('#data-table').classList.contains('hdr-pinned')")
+    expect(page.locator("#data-table")).not_to_have_class(css_class("hdr-pinned"))
 
 
 def test_contacts_footer_counts_matches_then_the_selection(page, ui_server, many_contacts):
@@ -154,6 +156,6 @@ def test_contacts_footer_counts_matches_then_the_selection(page, ui_server, many
 @pytest.mark.parametrize("width, height", [(390, 900), (1440, 700)])
 def test_contacts_small_window_keeps_the_page_scroll(page, ui_server, many_contacts, width, height):
     _open(page, ui_server, f"/contacts/customers?per_page=50&q=FillContact+{many_contacts}", width, height)
-    expect(page.locator("#contacts-content .table-scroll-wrap")).not_to_have_class(re.compile(r"\brows-scroll\b"))
+    expect(page.locator("#contacts-content .table-scroll-wrap")).not_to_have_class(css_class("rows-scroll"))
     assert page.evaluate("document.documentElement.scrollHeight > innerHeight")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

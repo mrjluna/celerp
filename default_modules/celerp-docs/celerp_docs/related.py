@@ -23,6 +23,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from celerp.models.projections import Projection
+from celerp.services.doc_balance import credit_memo_status
+from celerp.services.list_behavior import status_key
 
 _KINDS = ("doc", "list")
 # The most records the reverse lookup reads; a record has a handful of direct children.
@@ -38,7 +40,9 @@ def _row(state: dict, entity_id: str | None, entity_type: str, *, linked: bool =
         "type": kind,
         "number": state.get("doc_number") or state.get("ref_id") or (entity_id or "").split(":", 1)[-1],
         "date": state.get("issue_date") or state.get("date") or state.get("created_at"),
-        "status": state.get("status"),
+        # As the record's own page reads: a list by its status_key (a converted quotation reads
+        # Converted, not Closed), a credit memo by how its credit stands (credit_memo_status).
+        "status": status_key(state) if entity_type == "list" else credit_memo_status(state) or None,
         "total": state.get("total"),
         "currency": state.get("currency"),
         "linked": linked,
