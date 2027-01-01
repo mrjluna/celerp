@@ -377,7 +377,8 @@ async def test_a_negative_line_in_another_fund_never_writes_a_negative_fund_leg_
     for amount in (33.33, 86.67):
         assert (await _pay(client, auth, doc, amount)).status_code == 200
     assert await open_by_fund() == {}
-    r = await client.get("/accounting/funds/reconciliation?as_of=2026-12-31", headers=auth["headers"])
+    # As of the company's today: the invoice and the voided payment are dated the day they were made.
+    r = await client.get("/accounting/funds/reconciliation", headers=auth["headers"])
     assert r.status_code == 200 and r.json()["balanced"] is True and r.json()["overdrawn"] == [], r.text
 
 

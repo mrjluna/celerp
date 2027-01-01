@@ -286,9 +286,12 @@ async def test_an_ordinary_filing_stays_one_statutory_submission_beside_recordin
 
 async def test_return_file_keeps_later_lock(client, session, zz_modules):
     auth, c = await _ph(client, session)
-    per, earlier = period("zzPH"), period("zzPH", -2)
-    await _issued(client, auth, "invoice", [line(100.0, c["vat"])], day())
-    later = (dt.date.fromisoformat(end()) + dt.timedelta(days=1)).isoformat()
+    # The lock needs a day after the return's quarter and before today, so on a quarter's first day
+    # the return is of the quarter before.
+    back = -2 if TODAY == _quarter(0)[1] else -1
+    per, earlier = period("zzPH", back), period("zzPH", back - 1)
+    await _issued(client, auth, "invoice", [line(100.0, c["vat"])], day(back))
+    later = (dt.date.fromisoformat(end(back)) + dt.timedelta(days=1)).isoformat()
     assert later < TODAY.isoformat()
     ok(await client.post("/accounting/period-lock", headers=auth["headers"], json={"lock_date": later}))
 
