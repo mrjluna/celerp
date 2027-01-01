@@ -17,6 +17,8 @@ from sqlalchemy import update
 
 from celerp.models.projections import Projection
 from test_tax_acceptance_matrix import _demo_company
+from ui.components.table import format_value
+from ui.i18n import t
 
 CREATED = datetime(2026, 3, 10, 5, 0, tzinfo=timezone.utc)
 BUSINESS_DAY = "2026-03-09"
@@ -66,6 +68,41 @@ async def test_dateless_document_uses_the_company_business_day(client, session):
     assert r.status_code == 200, r.text
     exported = {row["entity_id"]: row["issue_date"] for row in csv.DictReader(io.StringIO(r.text))}
     assert exported["doc:IMP-TZ"] == BUSINESS_DAY
+
+    # The document itself gives the date its row and its export give.
+    assert (await client.get("/docs/doc:IMP-TZ", headers=h)).json()["issue_date"] == BUSINESS_DAY
+
+
+@pytest.mark.asyncio
+async def test_a_document_imported_with_older_date_fields_shows_both_dates_on_its_page(client, session):
+    """Review item 16: a batch import carrying ``payment_due_date`` and ``created_at`` read Not set
+    for both dates on its page."""
+    from bs4 import BeautifulSoup
+    from fasthtml.common import to_xml
+
+    from ui.routes.documents import _doc_detail
+
+    h = await _dateless_records(client, session)
+    r = await client.post("/docs/import/batch", headers=h, json={"records": [{
+        "entity_id": "doc:IMP-2F", "event_type": "doc.created", "source": "csv", "idempotency_key": "doc:IMP-2F",
+        "data": {"doc_type": "invoice", "status": "draft", "currency": "USD", "payment_due_date": "2026-04-08",
+                 "created_at": "2026-03-10T05:00:00+00:00",
+                 "line_items": [{"description": "S", "quantity": 1, "unit_price": 5}]}}]})
+    assert r.status_code == 200 and r.json()["created"] == 1, r.text
+    await session.execute(update(Projection).where(Projection.entity_id == "doc:IMP-2F").values(created_at=CREATED))
+    await session.flush()
+
+    doc = (await client.get("/docs/doc:IMP-2F", headers=h)).json()
+    assert doc["issue_date"] == BUSINESS_DAY
+    row = next(d for d in _items((await client.get("/docs?doc_type=invoice&limit=100", headers=h)).json())
+               if d["id"] == "doc:IMP-2F")
+    assert (row["issue_date"], row["due_date"]) == (BUSINESS_DAY, "2026-04-08")
+
+    page = BeautifulSoup(to_xml(_doc_detail(doc)), "html.parser")
+    facts = {f.select_one(".meta-label").get_text(strip=True): f.select_one(".meta-value").get_text(strip=True)
+             for f in page.select(".doc-summary-fact")}
+    assert facts[t("doc.issue_date").rstrip(":")] == format_value(BUSINESS_DAY, "date")
+    assert facts[t("doc.due_date").rstrip(":")] == format_value("2026-04-08", "date")
 
 
 @pytest.mark.asyncio
