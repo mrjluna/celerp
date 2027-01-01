@@ -137,6 +137,30 @@ async def lots_created_by(session, company_id, record_id: str, key: str, after: 
     return {entity_id: data or {} for entity_id, data in rows}
 
 
+async def written_off_costs(session, company_id, list_ids) -> dict[str, list]:
+    """What each write-off in ``list_ids`` took out of stock, as its own ``item.written_off``
+    events recorded it since its last undo (``list.reopened``): list id -> each disposal's
+    ``cost_total`` (None on an event written before it was recorded). A list with no such event
+    is absent. The amounts are the ones the write-off posted, so a reader never works them out
+    again from a quantity and a unit cost."""
+    from celerp.models.ledger import LedgerEntry
+
+    ids = list(list_ids)
+    if not ids:
+        return {}
+    undone = dict((await session.execute(select(LedgerEntry.entity_id, func.max(LedgerEntry.id)).where(
+        LedgerEntry.company_id == company_id, LedgerEntry.entity_id.in_(ids),
+        LedgerEntry.event_type == "list.reopened").group_by(LedgerEntry.entity_id))).all())
+    writeoff = LedgerEntry.metadata_["writeoff_id"].as_string()
+    out: dict[str, list] = {}
+    for row_id, list_id, data in (await session.execute(select(LedgerEntry.id, writeoff, LedgerEntry.data).where(
+            LedgerEntry.company_id == company_id, LedgerEntry.event_type == "item.written_off",
+            writeoff.in_(ids)).order_by(LedgerEntry.id))).all():
+        if row_id > undone.get(list_id, 0):
+            out.setdefault(list_id, []).append((data or {}).get("cost_total"))
+    return out
+
+
 def lot_names(entity_id: str, meta: dict) -> str | None:
     """The lot a ledger entry posts on, as its metadata names it: lot_id, a consigned return's
     item_id, or for a value posting a release recorded without lot_id, its whole entry id shape."""

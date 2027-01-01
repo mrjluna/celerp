@@ -10018,14 +10018,25 @@ def _list_weight(lines: list, state: dict, items: dict, unit_map: dict) -> dict:
             "has_weight": any(w not in (None, 0) for w, _ in measures)}
 
 
-def _stock_list_facts(rows: list, items: dict, currency: str) -> dict:
+def _written_off(r) -> bool:
+    """Whether a lists index row is a completed write-off: its goods have left stock."""
+    return r.list_type == "writeoff" and r.status == CLOSED and r.result == "written_off"
+
+
+def _stock_list_facts(rows: list, items: dict, currency: str, written_off: dict) -> dict:
     """Each stock list row's ``cost_value`` by list id, for a role that may see costs: what its
     goods are worth at cost, each line's quantity (a write-off's quantity out) at its item's unit
-    cost, unknown (None) when any line's cost is."""
+    cost, unknown (None) when any line's cost is. A completed write-off gives what it took out of
+    stock and posted (``written_off``: ledger_sources.written_off_costs), never a figure worked
+    out again, which can differ from the books by a cent."""
     from celerp_inventory.services import shown_cost
     out: dict = {}
     for r in rows:
         if r.list_type not in LIST_TYPES_WITHOUT_CUSTOMER:
+            continue
+        recorded = written_off.get(r.id) if _written_off(r) else None
+        if recorded and None not in recorded:
+            out[r.id] = {"cost_value": money_text(money_total(to_decimal(v) for v in recorded), currency)}
             continue
         state = {"list_type": r.list_type, "status": r.status, "customs_saved": r.customs_saved}
         values = []
@@ -10097,8 +10108,11 @@ async def list_lists(
     lines = [line for r in rows for line, _ in (r.weight_lines or [])]
     items = await _page_item_meta(session, company_id, lines) if lines else {}
     unit_map = build_unit_map(await read_company_units(session, company_id)) if items else {}
-    stock = (_stock_list_facts(rows, items, books_currency(settings))
-             if role_has_permission(settings, role, "view_inventory_costs") else {})
+    stock = {}
+    if role_has_permission(settings, role, "view_inventory_costs"):
+        from celerp.services.ledger_sources import written_off_costs
+        stock = _stock_list_facts(rows, items, books_currency(settings), await written_off_costs(
+            session, company_id, [r.id for r in rows if _written_off(r)]))
 
     stock_rows = any(r.list_type in LIST_TYPES_WITHOUT_CUSTOMER for r in rows)
     names = await _location_names(session, company_id) if stock_rows else {}
