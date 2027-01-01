@@ -220,6 +220,29 @@ def outstanding_balance(state: dict) -> Decimal | None:
     return amount if amount.is_finite() else None
 
 
+def resolved_balance(state: dict) -> Decimal | None:
+    """The balance a document's page gives, in its header and its totals alike: its recorded
+    balance (a recorded 0 is a value), else what its total owes less its payments, credits and
+    returns (``payment_balances``). The paid amount is the recorded ``amount_paid``, else what
+    is left of its active payments. None when the balance cannot be established (no total
+    recorded, or an amount that is not a number), where ``outstanding_balance`` counts the
+    full amount due."""
+    balance = doc_value(state, "amount_outstanding")
+    if balance not in (None, ""):
+        return to_decimal(balance, tolerant=True)
+    if doc_value(state, "total") in (None, ""):
+        return None
+    try:
+        paid = state.get("amount_paid")
+        if paid in (None, ""):
+            paid = sum((money_net(p.get("amount"), p.get("refunded")) for p in state.get("payments") or []
+                        if p.get("status", "active") == "active"), Decimal(0))
+        amount = payment_balances(state, paid)[1]
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+    return amount if amount.is_finite() else None
+
+
 def is_owed(state: dict) -> bool:
     """Whether a document's balance is above zero at its currency's precision, the rule the
     payment projection marks a document paid by."""

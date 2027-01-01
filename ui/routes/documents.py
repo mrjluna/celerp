@@ -45,7 +45,7 @@ from celerp.services.payments import STRIPE, VOIDED, refundable
 from celerp.services.record_quantities import TEMPLATE_DOC_TYPES
 from celerp.services.document_lines import line_item_id
 from celerp.services.business_time import business_today
-from celerp.services.doc_balance import MEMO_DRAW_STATUSES, doc_tax, doc_value, is_awaiting_payment, is_overdue_document, is_owed, outstanding_balance, sent_unissued
+from celerp.services.doc_balance import MEMO_DRAW_STATUSES, doc_tax, doc_value, is_awaiting_payment, is_overdue_document, is_owed, outstanding_balance, resolved_balance, sent_unissued
 from celerp.services.record_quantities import FULFILLABLE_STATUSES, RECEIVABLE_STATUSES, bill_not_issued, receivable
 from celerp.services.money import (allocate_pro_rata, books_currency, checked_exchange_rate, currency_dp, doc_rate, document_line_amount, money_net, money_text, money_total, own_currency, rate_dp, require_line_amount, round_money,
                                    round_rate, to_decimal, to_float, to_stored_float)
@@ -8952,7 +8952,8 @@ def _doc_detail(doc: dict, locations: list | None = None, ledger: list | None = 
     due_date_value = _pick("due_date", "payment_due_date")
     total_value = doc_value(doc, "total")
     tax_value = doc_tax(doc)
-    outstanding_value = doc_value(doc, "amount_outstanding")
+    # One balance for the header strip and the totals; None (Not set in both) when it cannot be established.
+    outstanding_value = resolved_balance(doc)
     subtotal_value = _pick("subtotal")
     discount_value = _pick("discount_amount") or 0
     currency = doc.get("currency") or "USD"
@@ -12789,7 +12790,8 @@ async function celerpCsvImport(input, entityId) {
         *([Div(Span(t("label.paid"), cls="total-label"),
                Span(fmt_money(doc.get("amount_paid") or 0, currency), cls="total-value"), cls="total-row"),
            Div(Span(t("doc.balance_due"), cls="total-label total-label--final"),
-               Span(fmt_money(outstanding_value or 0, currency), cls="total-value total-value--final"),
+               Span(fmt_money(outstanding_value, currency) if outstanding_value is not None
+                    else Span(t("doc.not_set"), cls="text-muted"), cls="total-value total-value--final"),
                cls="total-row total-row--balance")]
           if doc_type in ("invoice", "bill") and not is_draft and status != "void" else []),
         # Conversion note: shown only when doc currency differs from company base currency
