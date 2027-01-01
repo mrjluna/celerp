@@ -82,7 +82,7 @@ def _projection_model():
 class _Reads:
     """What one request reads to number its entries: the ledger rows the numbering turns into
     a source (each passes through source_meta) and the statements it sends, both counted only
-    while the numbering (_je_ordinals) runs. The source-doc refs read beside it are not counted."""
+    while the numbering (_je_numbers) runs. The source-doc refs read beside it are not counted."""
 
     def __init__(self, monkeypatch, session):
         import celerp_accounting.routes as routes
@@ -90,7 +90,7 @@ class _Reads:
         self.statements = 0
         self.seconds = 0.0
         self._numbering = False
-        real_meta, real_ordinals = routes.source_meta, routes._je_ordinals
+        real_meta, real_numbers = routes.source_meta, routes._je_numbers
 
         def counted(entity_id, meta):
             self.rows += self._numbering
@@ -100,13 +100,13 @@ class _Reads:
             self._numbering = True
             started = time.perf_counter()
             try:
-                return await real_ordinals(*args, **kwargs)
+                return await real_numbers(*args, **kwargs)
             finally:
                 self._numbering = False
                 self.seconds += time.perf_counter() - started
 
         monkeypatch.setattr(routes, "source_meta", counted)
-        monkeypatch.setattr(routes, "_je_ordinals", numbering)
+        monkeypatch.setattr(routes, "_je_numbers", numbering)
         self._engine = session.bind.sync_engine if hasattr(session.bind, "sync_engine") else session.bind
 
         def before(conn, cursor, statement, params, context, many):

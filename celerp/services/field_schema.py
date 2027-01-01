@@ -157,6 +157,20 @@ _BASE_FIELDS: list[dict] = [
     {"key": "updated_at",        "label": "Updated",           "type": "date",   "editable": False, "required": False, "options": [],                                            "visible_to_roles": [],               "position": 108, "show_in_table": False, "label_key": "field.label.updated_at"},
 ]
 
+# The company setting that marks a company made since the compact column set above. One without
+# it (made earlier, or restored from such a backup) opens with the columns it always had: these
+# too, every price list and the cost total. Either way a saved choice wins.
+COMPACT_ITEM_COLUMNS = "inventory_compact_columns"
+_OLDER_DEFAULT_COLUMNS = frozenset({"weight", "pieces", "barcode", "purchase_unit"})
+
+
+def _default_fields(settings: dict) -> list[dict]:
+    """The built-in fields with the columns this company opens with."""
+    if settings.get(COMPACT_ITEM_COLUMNS):
+        return _BASE_FIELDS
+    return [{**f, "show_in_table": True} if f["key"] in _OLDER_DEFAULT_COLUMNS else f for f in _BASE_FIELDS]
+
+
 # Built-in fields keyed for O(1) lookup when rehydrating stripped metadata.
 _BASE_FIELD_BY_KEY: dict[str, dict] = {f["key"]: f for f in _BASE_FIELDS}
 
@@ -206,12 +220,13 @@ def _rehydrate_category_label_keys(fields: list[dict]) -> list[dict]:
     return out
 
 
-def _inject_price_columns(base: list[dict], price_lists: list[dict]) -> list[dict]:
+def _inject_price_columns(base: list[dict], price_lists: list[dict], *, compact: bool = True) -> list[dict]:
     """Insert a money column for each price list after position 5 (location).
 
     For every cost-type price list (e.g. "Cost"), a paired virtual column
     ``<key>_total`` is injected immediately after it (position + 0.01).
-    This column displays ``unit_price × quantity`` and is never stored.
+    This column displays ``unit_price × quantity`` and is never stored. ``compact``: only the
+    main sell price opens in the table, else every price column does (COMPACT_ITEM_COLUMNS).
     """
     existing_keys = {f["key"] for f in base}
     # The list opens with the main sell price; the other price lists are in Columns.
@@ -234,7 +249,7 @@ def _inject_price_columns(base: list[dict], price_lists: list[dict]) -> list[dic
             "options": [],
             "visible_to_roles": ["admin", "manager"] if restricted else [],
             "position": pos,
-            "show_in_table": name == main,
+            "show_in_table": not compact or name == main,
         })
         if restricted:
             # Virtual total column: always paired with the cost price column
@@ -247,7 +262,7 @@ def _inject_price_columns(base: list[dict], price_lists: list[dict]) -> list[dic
                 "options": [],
                 "visible_to_roles": ["admin", "manager"],
                 "position": pos + 0.01,
-                "show_in_table": False,
+                "show_in_table": not compact,
                 "virtual": True,           # never stored; computed at render time
                 "paired_with": key,        # always moves with this field
             })
@@ -379,11 +394,13 @@ def effective_field_schema(settings: dict, category: str | None = None, entity: 
     if entity != "item":
         return _pack_schema_fields(settings, entity, 0)
     # Build base schema: stored fields + any missing _BASE_FIELDS defaults
-    stored: list[dict] = settings.get("item_schema") or _BASE_FIELDS
+    defaults = _default_fields(settings)
+    compact = bool(settings.get(COMPACT_ITEM_COLUMNS))
+    stored: list[dict] = settings.get("item_schema") or defaults
     price_lists = price_lists_in(settings)
     # Inject price columns (idempotent - skips already-present keys)
-    stored_with_prices = _inject_price_columns(stored, price_lists)
-    full_defaults = _inject_price_columns(_BASE_FIELDS, price_lists)
+    stored_with_prices = _inject_price_columns(stored, price_lists, compact=compact)
+    full_defaults = _inject_price_columns(defaults, price_lists, compact=compact)
     base_schema = _with_missing_defaults(stored_with_prices, full_defaults)
 
     # Price-column editability is config-driven only: a derived list's column is read-only,

@@ -183,8 +183,13 @@ async def test_quotation_cards_follow_the_standard_set(client, ui):
     issued = await _quotation(client, tok)
     sent = await _quotation(client, tok)
     void = await _quotation(client, tok)
-    for eid in (issued, sent, void):
+    to_invoice = await _quotation(client, tok)
+    to_memo = await _quotation(client, tok)
+    for eid in (issued, sent, void, to_invoice, to_memo):
         assert (await client.post(f"/lists/{eid}/finalize", headers=_h(tok))).status_code == 200
+    for eid, target in ((to_invoice, "invoice"), (to_memo, "memo")):
+        r = await client.post(f"/lists/{eid}/convert", json={"target_type": target}, headers=_h(tok))
+        assert r.status_code == 200, r.text
     assert (await client.post(f"/lists/{sent}/send", json={"idempotency_key": "q-send"}, headers=_h(tok))).status_code == 200
     assert (await client.post(f"/lists/{void}/void", json={"idempotency_key": "q-void"}, headers=_h(tok))).status_code == 200
     async with ui(tok) as c:
@@ -193,9 +198,11 @@ async def test_quotation_cards_follow_the_standard_set(client, ui):
         cards = _cards(r.text)
         assert [card[0] for card in cards] == [t("doc.all"), t("status.draft"), t("enum.doc_status.issued"),
                                                t("enum.doc_status.sent"), t("enum.doc_status.accepted"),
-                                               t("enum.doc_status.expired"), t("enum.doc_status.void")]
+                                               t("enum.doc_status.expired"), t("status.converted_to_invoice"),
+                                               t("status.converted_to_memo"), t("enum.doc_status.void")]
         counts = {card[0]: card[1] for card in cards}
-        assert counts[t("doc.all")] == "2"
+        assert counts[t("doc.all")] == "4"
+        assert counts[t("status.converted_to_invoice")] == counts[t("status.converted_to_memo")] == "1"
         assert counts[t("status.draft")] == "1"
         assert counts[t("enum.doc_status.issued")] == "1"
         assert counts[t("enum.doc_status.sent")] == "1"
@@ -214,6 +221,103 @@ async def test_quotation_cards_follow_the_standard_set(client, ui):
                     if a.select_one(".status-card-label").get_text(strip=True) == t("enum.doc_status.issued"))
         r = await c.get(link["href"])
         assert len(_soup(r.text).select("#list-table tbody tr.data-row")) == 1
+        # Each converted view opens, by the address it always had, the quotation that became that document.
+        for key, target, eid in (("status.converted_to_invoice", "invoice", to_invoice),
+                                 ("status.converted_to_memo", "memo", to_memo)):
+            link = next(a for a in soup.select("a.status-card")
+                        if a.select_one(".status-card-label").get_text(strip=True) == t(key))
+            assert f"converted_to_type={target}" in link["href"].split("?", 1)[1].split("&")
+            opened = _soup((await c.get(link["href"])).text)
+            assert [a["href"] for a in opened.select("#list-table tbody tr.data-row a.table-link")] == [f"/lists/{eid}"]
+            [active] = opened.select('a.status-card[aria-current="true"]')
+            assert active.select_one(".status-card-label").get_text(strip=True) == t(key)
+
+
+def _card_link(soup: BeautifulSoup, label: str):
+    return next(a for a in soup.select("a.status-card") if a.select_one(".status-card-label").get_text(strip=True) == label)
+
+
+async def _opened(c, link) -> tuple[list[str], list[str]]:
+    """(the list ids, the status each row shows) of the page a card's link opens."""
+    soup = _soup((await c.get(link["href"] + "&per_page=500")).text)
+    rows = soup.select("#list-table tbody tr.data-row")
+    return ([r.select_one("a.table-link")["href"].removeprefix("/lists/") for r in rows],
+            [r.select_one('td[data-col="status"]').get_text(strip=True) for r in rows])
+
+
+@pytest.mark.asyncio
+async def test_expired_and_accepted_quotation_cards_open_the_quotations_they_count(client, ui, session):
+    """A quotation past its valid-until date is on the Expired card, with its value, and on no
+    other status card; one the customer accepted stays on Accepted however old its date."""
+    import uuid
+
+    from celerp.events.engine import emit_event
+    tok = await register_admin(client)
+
+    async def quote(total: float, valid_until: str, send: bool = False) -> str:
+        eid = await _quotation(client, tok, total=total, line_items=[
+            {"name": "Ring", "quantity": 1, "unit_price": total, "line_total": total}])
+        r = await client.patch(f"/lists/{eid}", json={"fields_changed": {"valid_until": {"new": valid_until}}}, headers=_h(tok))
+        assert r.status_code == 200, r.text
+        assert (await client.post(f"/lists/{eid}/finalize", headers=_h(tok))).status_code == 200
+        if send:
+            r = await client.post(f"/lists/{eid}/send", json={"sent_via": "manual"}, headers=_h(tok))
+            assert r.status_code == 200, r.text
+        return eid
+
+    expired, sent_expired = await quote(20, "2020-01-31"), await quote(300, "2020-01-31", send=True)
+    accepted = await quote(4000, "2020-01-31", send=True)
+    valid = await quote(50000, "2999-01-31")
+    company_id = (await client.get("/companies/me", headers=_h(tok))).json()["id"]
+    await emit_event(session, company_id=company_id, entity_id=accepted, entity_type="list", event_type="list.updated",
+                     data={"fields_changed": {"accepted_at": {"new": "2026-10-24T00:00:00+00:00"}}},
+                     actor_id=None, location_id=None, source="api", idempotency_key=uuid.uuid4().hex, metadata_={})
+    await session.commit()
+    async with ui(tok) as c:
+        r = await c.get("/lists?type=quotation&preset=all")
+        assert r.status_code == 200
+        cards = {card[0]: card for card in _cards(r.text)}
+        soup = _soup(r.text)
+        for key, ids, value in (("expired", {expired, sent_expired}, "320.00"), ("accepted", {accepted}, "4,000.00"),
+                                ("issued", {valid}, "50,000.00"), ("sent", set(), "0.00")):
+            label = t(f"enum.doc_status.{key}")
+            assert cards[label][1] == str(len(ids)) and cards[label][2].endswith(value), (key, cards[label])
+            opened, shown = await _opened(c, _card_link(soup, label))
+            assert set(opened) == ids and len(opened) == len(ids), key
+            assert set(shown) <= {label}, (key, shown)
+
+
+@pytest.mark.asyncio
+async def test_the_quotation_draft_card_and_its_warning_count_the_same_drafts(client, ui):
+    """With no dates chosen the Draft card counts every draft, so the warning counts a draft in
+    another currency from before the period too, and the card opens it. Dates the user chose
+    bound the card, its warning and the rows it opens alike."""
+    from datetime import date, timedelta
+    tok = await register_admin(client)
+    currency = (await client.get("/companies/me", headers=_h(tok))).json().get("currency") or "USD"
+    today = date.today()
+    old = await _quotation(client, tok, total=7.0, currency="EUR" if currency != "EUR" else "GBP",
+                           issue_date=(today - timedelta(days=900)).isoformat())
+    recent = await _quotation(client, tok, total=10.0)
+    issued = await _quotation(client, tok)
+    assert (await client.post(f"/lists/{issued}/finalize", headers=_h(tok))).status_code == 200
+    async with ui(tok) as c:
+        r = await c.get("/lists?type=quotation")
+        assert r.status_code == 200
+        draft = {card[0]: card for card in _cards(r.text)}[t("status.draft")]
+        assert draft[1] == "2" and draft[2].endswith("10.00")
+        assert t("chip.not_in_totals", n=1) in _soup(r.text).select_one("#list-cards").get_text()
+        opened, _shown = await _opened(c, _card_link(_soup(r.text), t("status.draft")))
+        assert set(opened) == {old, recent}
+        # Dates that leave the old draft out leave it out of the card, the warning and the rows.
+        chosen = f"/lists?type=quotation&from={(today - timedelta(days=30)).isoformat()}&to={(today + timedelta(days=2)).isoformat()}"
+        r = await c.get(chosen)
+        assert r.status_code == 200
+        draft = {card[0]: card for card in _cards(r.text)}[t("status.draft")]
+        assert draft[1] == "1" and draft[2].endswith("10.00")
+        assert "not in the totals" not in _soup(r.text).select_one("#list-cards").get_text()
+        opened, _shown = await _opened(c, _card_link(_soup(r.text), t("status.draft")))
+        assert opened == [recent]
 
 
 @pytest.mark.asyncio
@@ -230,12 +334,38 @@ async def test_a_quotations_page_has_no_type_dropdown(client, ui):
 
 
 @pytest.mark.asyncio
-async def test_documents_of_type_quotation_open_the_quotations_list(client, ui):
+async def test_both_kinds_of_quotation_are_reachable_from_quotations(client, ui):
+    """A quotation stored as a list and one stored as a document each have a page, and the two
+    pages link to each other with the search and dates of the page they are on."""
     tok = await register_admin(client)
+    in_list = await _quotation(client, tok)
+    r = await client.post("/docs", headers=_h(tok), json={"doc_type": "quotation", "contact_name": "Ann", "line_items": [
+        {"name": "Ring", "quantity": 1, "unit_price": 10.0, "line_total": 10.0}], "total": 10.0})
+    assert r.status_code == 200, r.text
+    as_doc = r.json()["id"]
+    assert (await client.post(f"/docs/{as_doc}/finalize", headers=_h(tok))).status_code == 200
+    assert (await client.post(f"/lists/{in_list}/finalize", headers=_h(tok))).status_code == 200
+
+    def records(html: str) -> set[str]:
+        return {a["href"] for a in _soup(html).select("tr.data-row a.table-link")}
+
     async with ui(tok) as c:
-        r = await c.get("/docs?type=quotation&q=abc", follow_redirects=False)
-    assert r.status_code in (302, 303, 307)
-    assert r.headers["location"] == "/lists?type=quotation&q=abc"
+        documents = await c.get("/docs?type=quotation&preset=all", follow_redirects=False)
+        assert documents.status_code == 200
+        lists = await c.get("/lists?type=quotation&preset=all")
+        assert f"/docs/{as_doc}" in records(documents.text) and f"/lists/{in_list}" not in records(documents.text)
+        assert f"/lists/{in_list}" in records(lists.text) and f"/docs/{as_doc}" not in records(lists.text)
+        for page, other, record in ((documents, "/lists", f"/lists/{in_list}"), (lists, "/docs", f"/docs/{as_doc}")):
+            [link] = _soup(page.text).select(".other-quotations a")
+            assert link["href"] == f"{other}?type=quotation&preset=all"
+            assert record in records((await c.get(link["href"])).text)
+        # The live search sends the link again with the words searched for.
+        for path, other in (("/docs/search", "/lists"), ("/lists/search", "/docs")):
+            [link] = _soup((await c.get(f"{path}?type=quotation&q=Ann&from=2026-01-01&to=2026-12-31")).text).select(
+                ".other-quotations a")
+            assert link["href"] == f"{other}?type=quotation&q=Ann&from=2026-01-01&to=2026-12-31"
+        # No other list has a second page to link to.
+        assert not _soup((await c.get("/docs?type=invoice")).text).select(".other-quotations")
 
 
 @pytest.mark.asyncio

@@ -231,12 +231,14 @@ def terminal_action(list_type: str | None, key: str) -> TerminalAction | None:
     return next((a for a in behavior(list_type).terminal if a.key == key), None)
 
 
-def status_key(state: dict) -> str:
+def status_key(state: dict, today: str | None = None) -> str:
     """The badge status token for a list, from (status, list_type, result, milestones).
 
     Recovers the per-type richness the flattened spine drops: a finalized quotation reads
     "sent" or "accepted", a finalized audit "counting". The UI renders the token through
-    the ``enum.doc_status`` catalog, like a document's status.
+    the ``enum.doc_status`` catalog, like a document's status. Given ``today``, the company's
+    business date (YYYY-MM-DD), a finalized quotation nobody accepted reads "expired" once its
+    valid-until date has passed.
     """
     status = state.get("status") or DRAFT
     if status in (DRAFT, VOID):
@@ -255,5 +257,8 @@ def status_key(state: dict) -> str:
     if lt == "quotation":
         if state.get("accepted_at"):
             return "accepted"
+        valid_until = str(state.get("valid_until") or "")[:10]
+        if today and valid_until and valid_until < today:
+            return "expired"
         return "sent" if state.get("sent_at") else "issued"
     return FINALIZED

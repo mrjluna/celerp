@@ -3199,6 +3199,12 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
             except Exception:
                 paired_td = None
             if paired_td is not None:
+                if not _on_item_page(request):
+                    # The list's tick box holds the row's figures for the selected totals.
+                    flat = _flatten_item_attrs(item)
+                    paired_td.attrs["data-row-figures"] = json.dumps({
+                        "qty": str(flat.get("quantity") or 0), "sellBy": flat.get("sell_by") or "",
+                        "weight": str(flat.get("weight") or ""), "weightUnit": flat.get("weight_unit") or ""})
                 # If quantity changes, any virtual total columns (e.g. cost_price_total) must refresh
                 has_virtual_totals = any(f2.get("virtual") and f2.get("type") == "money" for f2 in schema)
                 if field == "quantity" and has_virtual_totals:

@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 
 from celerp.accounting_roles import refusal
+from celerp.services.field_schema import COMPACT_ITEM_COLUMNS
+from celerp.services.nav_overrides import DEFAULT_APPLIES
 
 SYSTEM = "system"
 
@@ -123,6 +125,8 @@ OWNERS: dict[str, str] = {
     "pay_tip_shown": SYSTEM,
     "erased_connector_items": SYSTEM,
     "localization": SYSTEM,  # the pack Update localization last applied
+    COMPACT_ITEM_COLUMNS: SYSTEM,  # made since the compact inventory columns (field_schema)
+    DEFAULT_APPLIES: SYSTEM,  # whether the business type's menu default applies (nav_overrides)
 }
 
 GENERAL = frozenset(k for k, owner in OWNERS.items() if owner == COMPANY_SETTINGS)

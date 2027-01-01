@@ -549,8 +549,9 @@ th.cell--number { font-family: inherit; }
 .cell--clickable {
   cursor: pointer;
   position: relative;
+  border-bottom: 1px dashed rgba(14,165,122,0.35) !important;
 }
-/* Plain at rest; the tint and the pencil show on the cell under the pointer or the focus. */
+/* Underlined at rest; the tint and the pencil show on the cell under the pointer or the focus. */
 .cell--clickable:is(:hover, :focus-visible) { background: rgba(14,165,122,0.07); }
 
 /* Posting accounts: a status's explanation wraps inside its column. */
@@ -593,9 +594,12 @@ th.cell--number { font-family: inherit; }
 
 /* Paired cells (e.g. Qty + Sell Unit in one column) */
 .cell--paired { white-space: nowrap; }
+/* A cell that opens its first value's editor wherever it is double-clicked. */
+.cell--paired[hx-get] { cursor: pointer; }
 .cell--paired .paired-primary,
 .cell--paired .paired-secondary {
   cursor: pointer;
+  border-bottom: 1px dashed rgba(14,165,122,0.35);
   border-radius: 2px;
   padding: 0 2px;
 }
@@ -609,6 +613,7 @@ th.cell--number { font-family: inherit; }
 .cell--paired .paired-primary--readonly,
 .cell--paired .paired-secondary--readonly {
   cursor: default;
+  border-bottom: none;
 }
 .cell--paired .paired-primary--readonly:hover,
 .cell--paired .paired-secondary--readonly:hover {
@@ -2345,7 +2350,7 @@ form:has(> #fa-preview:not(:empty)) ~ .empty-state-cta { display: none; }
 .records-read-only a.btn:not(.btn--ghost), .records-read-only .file-drop-zone,
 .records-read-only .write-only { display: none; }
 .records-read-only .editable-cell, .records-read-only [hx-get$="/edit"] { pointer-events: none; cursor: default; }
-.records-read-only .cell--clickable { pointer-events: none; cursor: default; }
+.records-read-only .cell--clickable { pointer-events: none; cursor: default; border-bottom: 1px solid var(--c-border) !important; }
 /* The work a module would leave open, listed under its Turn off button. */
 .module-turn-off { margin-top: 6px; max-width: 320px; text-align: left; white-space: normal; }
 .module-turn-off ul { margin: 2px 0 6px; padding-left: 18px; }

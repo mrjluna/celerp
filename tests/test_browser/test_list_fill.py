@@ -12,6 +12,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .conftest import css_class
+from .inline_edit import set_cell
 
 pytestmark = pytest.mark.browser
 
@@ -72,6 +73,34 @@ def test_selected_items_show_their_own_totals(page, ui_server, many_items):
     boxes.nth(1).uncheck()
     expect(selected).to_be_hidden()
     expect(totals).to_be_visible()
+
+
+def test_a_selected_quantity_smaller_than_a_thousandth_is_not_rounded_away(page, ui_server, api):
+    sku = f"TINY-{uuid.uuid4().hex[:5]}"
+    r = api.post("/items", json={"sku": sku, "name": "Tiny", "quantity": 0.0004, "sell_by": "kg"})
+    assert r.status_code in (200, 201), r.text
+    _open(page, ui_server, f"/inventory?q={sku}")
+    page.locator("#data-table tbody .row-select").first.check()
+    selected = page.locator("#inventory-content .list-footer-selected")
+    expect(selected).to_contain_text("1 selected")
+    expect(selected).to_contain_text(re.compile(r"Quantity \(kg\): 0\.0004$"))
+
+
+def test_a_selected_item_edited_in_the_table_shows_its_new_quantity(page, ui_server, api):
+    sku = f"EDIT-{uuid.uuid4().hex[:5]}"
+    r = api.post("/items", json={"sku": sku, "name": "Edited", "quantity": 4, "sell_by": "piece"})
+    assert r.status_code in (200, 201), r.text
+    _open(page, ui_server, f"/inventory?q={sku}")
+    box = page.locator("#data-table tbody .row-select").first
+    box.check()
+    selected = page.locator("#inventory-content .list-footer-selected")
+    expect(selected).to_contain_text("Quantity (piece): 4")
+    set_cell(page, "quantity", 3, scope="#data-table")
+    # No reload: the row stays ticked and the total follows the saved quantity.
+    expect(selected).to_contain_text("Quantity (piece): 3")
+    expect(box).to_be_checked()
+    expect(selected).to_contain_text("1 selected")
+    assert api.get(f"/items/{r.json()['id']}").json()["quantity"] == 3
 
 
 def test_selected_documents_show_their_own_totals(page, ui_server, api):

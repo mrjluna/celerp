@@ -445,7 +445,7 @@
     if (!pane) return;
     var root = pane.closest('.detail-views');
     show(root, pane.dataset.pane);
-    if (root.classList.contains('detail-views--list')) pane.classList.remove('detail-pane--closed');
+    if (root.classList.contains('detail-views--list')) setPane(pane, true);
     el.scrollIntoView({block: 'start'});
   }
   // List view (GEN-066): every pane shows as a card that its own header opens and closes. The
@@ -648,7 +648,8 @@
     var s = Math.abs(n).toLocaleString('en-US', {minimumFractionDigits: dp, maximumFractionDigits: dp});
     return (n < 0 ? '-' : '') + (sel.dataset.symbol || '') + s;
   }
-  function amount(n) { return (Math.round(n * 1000) / 1000).toLocaleString('en-US'); }
+  // Every digit of the sum but the noise of adding floats: 0.0004 stays 0.0004.
+  function amount(n) { return Number(n.toPrecision(12)).toLocaleString('en-US', {maximumFractionDigits: 12}); }
   function entries(root) {
     // The inventory keeps its selection across pages (CelerpSelection); other lists select
     // the rows on the page, ticked by their own box or by a bulk toolbar's (.bulk-select).

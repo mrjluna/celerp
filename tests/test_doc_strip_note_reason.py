@@ -31,6 +31,27 @@ def test_a_credit_memo_strip_gives_its_reason_before_its_amounts(doc_type):
     assert facts[-1][0] == t("doc.unapplied") and facts[-2][0] == t("th.total")
 
 
+@pytest.mark.parametrize("field", ["due_date", "payment_due_date"])
+@pytest.mark.parametrize("doc_type", ["credit_note", "debit_note"])
+def test_a_due_date_given_to_a_credit_memo_is_shown(doc_type, field):
+    """Review item 8: a note rarely has a due date; one that was given shows, the rest unchanged."""
+    facts = _facts({"doc_type": doc_type, "issue_date": "2026-12-01", field: "2026-12-31", "total": 10, "line_items": []})
+    assert len(facts) == 7 and facts[2] == (t("doc.due_date").rstrip(":"), "2026-12-31"), facts
+    assert facts[4][0] == t("label.reason") and facts[-1][0] == t("doc.unapplied")
+
+
+@pytest.mark.parametrize("given", [{"commission_contact_id": "contact:agent", "commission_contact_name": "Agent Ann"},
+                                   {"commission_rate_pct": 5}, {}])
+@pytest.mark.parametrize("doc_type", ["bill", "purchase_order", "consignment_in"])
+def test_a_vendor_document_shows_the_commission_it_carries(doc_type, given):
+    """Review item 8: existing commission details show; without any the section stays away."""
+    from ui.routes.documents import _doc_detail
+
+    html = to_xml(_doc_detail({"entity_id": "doc:v1", "id": "doc:v1", "doc_type": doc_type, "status": "draft",
+                               "currency": "USD", "total": 10, "line_items": [], **given}))
+    assert (t("page.sales_commissions") in html) is bool(given)
+
+
 def test_a_stated_reason_is_shown():
     facts = _facts({"doc_type": "credit_note", "issue_date": "2026-12-01", "total": 10, "line_items": [],
                     "reason": "Damaged in transit"})

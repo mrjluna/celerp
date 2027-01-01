@@ -27,7 +27,7 @@ def _quotations_menu_entry() -> dict:
 def test_a_quotation_sits_under_the_quotations_menu_entry():
     entry = _quotations_menu_entry()
     assert _doc_section_label("quotation") == t(entry["label_key"])
-    assert _doc_section_url("quotation") == entry["href"]
+    assert _doc_section_url("quotation") == "/docs?type=quotation"  # the page that lists it
     assert _doc_nav_key("quotation") == entry["key"]
 
 

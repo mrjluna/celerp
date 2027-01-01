@@ -46,7 +46,7 @@ async def test_parents_and_children_both_ways(client, session):
     h, cid, tag = {"Authorization": f"Bearer {tok}"}, _company_id(tok), uuid.uuid4().hex[:6].upper()
     q, memo, inv, cn, ship = f"list:Q{tag}", f"doc:M{tag}", f"doc:I{tag}", f"doc:C{tag}", f"list:S{tag}"
     _seed(session, cid, "list", q, {"list_type": "quotation", "ref_id": f"QUO-{tag}", "converted_to": inv,
-                                    "status": "converted", "total": 100, "currency": "USD"})
+                                    "status": "closed", "result": "converted", "total": 100, "currency": "USD"})
     _seed(session, cid, "doc", memo, {"doc_type": "memo", "ref_id": f"MEM-{tag}", "converted_to": inv, "status": "converted"})
     _seed(session, cid, "doc", inv, {"doc_type": "invoice", "doc_number": f"INV-{tag}", "source_list_id": q,
                                      "source_memo_id": memo, "status": "awaiting_payment", "total": 100,
@@ -62,6 +62,8 @@ async def test_parents_and_children_both_ways(client, session):
     texts = {(r["type"], r["number"]) for r in got["created_from"] if r["id"] is None}
     assert texts == {("proforma", f"PF-{tag}"), ("purchase_order", f"PO-{tag}")}
     assert all(not r["linked"] for r in got["created_from"] if r["id"] is None)
+    # The quotation reads as its own page does: converted, never the stored "closed".
+    assert next(r for r in got["created_from"] if r["id"] == q)["status"] == "converted"
     assert set(_ids(got["created_to"])) == {cn, ship}
     invoice_row = next(r for r in (await _related(client, h, cn))["created_from"])
     assert (invoice_row["id"], invoice_row["number"], invoice_row["date"], invoice_row["total"]) == (inv, f"INV-{tag}", "2026-10-28", 100)
@@ -127,11 +129,11 @@ async def test_many_children_all_show(client, session):
     h, cid, tag = {"Authorization": f"Bearer {tok}"}, _company_id(tok), uuid.uuid4().hex[:6].upper()
     inv = f"doc:I{tag}"
     _seed(session, cid, "doc", inv, {"doc_type": "invoice", "doc_number": f"INV-{tag}"})
-    notes = [f"doc:C{tag}{i}" for i in range(3)]
+    notes = [f"doc:C{tag}{i:02d}" for i in range(51)]
     for n in notes:
         _seed(session, cid, "doc", n, {"doc_type": "credit_note", "original_doc_id": inv})
     await session.flush()
-    assert sorted(_ids((await _related(client, h, inv))["created_to"])) == sorted(notes)
+    assert _ids((await _related(client, h, inv))["created_to"]) == notes
 
 
 @pytest.mark.asyncio

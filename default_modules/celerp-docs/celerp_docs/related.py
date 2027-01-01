@@ -23,16 +23,15 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from celerp.models.projections import Projection
+from celerp.services.business_time import company_today
 from celerp.services.doc_balance import credit_memo_status
 from celerp.services.list_behavior import status_key
 
 _KINDS = ("doc", "list")
-# The most records the reverse lookup reads; a record has a handful of direct children.
-_REVERSE_LIMIT = 50
 
 
-def _row(state: dict, entity_id: str | None, entity_type: str, *, linked: bool = True) -> dict:
-    """One related record as the card shows it."""
+def _row(state: dict, entity_id: str | None, entity_type: str, today: str, *, linked: bool = True) -> dict:
+    """One related record as the card shows it on the company's business date ``today``."""
     kind = (state.get("list_type") or "quotation") if entity_type == "list" else (state.get("doc_type") or "")
     return {
         "id": entity_id,
@@ -42,7 +41,7 @@ def _row(state: dict, entity_id: str | None, entity_type: str, *, linked: bool =
         "date": state.get("issue_date") or state.get("date") or state.get("created_at"),
         # As the record's own page reads: a list by its status_key (a converted quotation reads
         # Converted, not Closed), a credit memo by how its credit stands (credit_memo_status).
-        "status": status_key(state) if entity_type == "list" else credit_memo_status(state) or None,
+        "status": status_key(state, today) if entity_type == "list" else credit_memo_status(state) or None,
         "total": state.get("total"),
         "currency": state.get("currency"),
         "linked": linked,
@@ -67,8 +66,10 @@ async def related_records(session: AsyncSession, company_id, row: Projection) ->
     child_ids = [state.get("converted_to")] if isinstance(state.get("converted_to"), str) else []
 
     found = await _by_ids(session, company_id, [*parent_ids, *child_ids])
+    today = (await company_today(session, company_id)).isoformat()
 
-    # Reverse links: records that name this one as their source, and the one this was converted from.
+    # Reverse links: records that name this one as their source, and the one this was converted
+    # from. Every one is read: a list cut short would show no sign of the records left out.
     reverse = (await session.execute(select(Projection).where(
         Projection.company_id == company_id, Projection.entity_type.in_(_KINDS), Projection.entity_id != me,
         or_(Projection.state["source_list_id"].as_string() == me,
@@ -76,7 +77,7 @@ async def related_records(session: AsyncSession, company_id, row: Projection) ->
             Projection.state["original_doc_id"].as_string() == me,
             Projection.state["converted_to"].as_string() == me,
             cast(Projection.state["source_docs"], JSONB).contains([me])),
-    ).order_by(Projection.entity_id).limit(_REVERSE_LIMIT))).scalars().all()
+    ).order_by(Projection.entity_id))).scalars().all()
 
     created_from: list[dict] = []
     created_to: list[dict] = []
@@ -86,7 +87,7 @@ async def related_records(session: AsyncSession, company_id, row: Projection) ->
     def add(target: list[dict], seen: set[str], r: Projection) -> None:
         if r.entity_id not in seen:
             seen.add(r.entity_id)
-            target.append(_row(r.state or {}, r.entity_id, r.entity_type))
+            target.append(_row(r.state or {}, r.entity_id, r.entity_type, today))
 
     for pid in parent_ids:
         if pid and pid in found:

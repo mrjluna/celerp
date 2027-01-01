@@ -17,6 +17,7 @@ from ui.components.table import display_enum, match_field_label, match_value
 from ui.config import get_token as _token
 from ui.i18n import t, get_lang
 from celerp.services.app_paths import is_app_local_path
+from celerp.services.business_time import business_today
 from ui.components.encode import safe_url
 from ui.components.shell import menu_pages
 from ui.config import get_role as _get_role
@@ -76,13 +77,14 @@ def _enum_status(domain: str | None):
     return lambda record, status: display_enum(status, domain) if domain else ""
 
 
-def _doc_status(record: dict, status: str) -> str:
+def _doc_status(record: dict, status: str, today: str) -> str:
     """The status a document or List reads as on its own page and in its table, so one state
     carries one label wherever it is listed (an issued quotation reads Issued, an unpaid invoice
-    Awaiting Payment)."""
+    Awaiting Payment, a quotation past its valid-until date Expired). ``today``: the company's
+    business date."""
     from ui.routes.documents import _doc_status_label, _list_status_label
     if record.get("kind") == "list":
-        return _list_status_label(record)
+        return _list_status_label(record, today)
     return _doc_status_label(record) if status else ""
 
 
@@ -96,14 +98,21 @@ def _doc_type_name(record: dict) -> str:
     return doc_type_label(record["doc_type"]) if record.get("doc_type") else ""
 
 
-async def _page_results(request: Request, token: str, q: str, lang: str) -> list[FT]:
+async def _company(token: str) -> dict | None:
+    """The company, or None when it cannot be read: the search still answers without it."""
+    try:
+        return await api.get_company(token)
+    except Exception as e:
+        logger.warning("global search could not read the company: %s", e)
+        return None
+
+
+def _page_results(request: Request, company: dict | None, q: str, lang: str) -> list[FT]:
     """The menu pages whose name in the reader's language holds the search, under a heading.
     Without the company's settings the menu rules are unknown, so no page is offered."""
-    try:
-        settings = (await api.get_company(token)).get("settings") or {}
-    except Exception as e:
-        logger.warning("global search could not read the menu settings: %s", e)
+    if company is None:
         return []
+    settings = company.get("settings") or {}
     found = [
         A(Span(icon("link"), cls="search-result-icon"), " ", name,
           href=safe_url(href), cls="search-result-item search-result-item--page")
@@ -137,7 +146,9 @@ def setup_routes(app):
         if len(q) < 2:
             return Div()
 
-        pages = await _page_results(request, token, q, lang)
+        company = await _company(token)
+        pages = _page_results(request, company, q, lang)
+        today = business_today((company or {}).get("timezone")).isoformat()
         try:
             data = await api.global_search(token, q)
         except APIError as e:
@@ -179,7 +190,7 @@ def setup_routes(app):
              lambda r: f"/{'lists' if r.get('kind') == 'list' else 'docs'}/{r.get('id', '')}",
              _doc_type_name,
              frozenset({"void"}),
-             _doc_status),
+             lambda r, status: _doc_status(r, status, today)),
             ("celerp-manufacturing", "items", "factory",
              lambda r: r.get("description") or r.get("id") or "",
              lambda r: f"/manufacturing/production?q={quote(q)}",

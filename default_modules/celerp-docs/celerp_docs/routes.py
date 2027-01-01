@@ -2027,7 +2027,12 @@ async def _sales_taken_back(session: AsyncSession, company_id, takes: list[dict]
 async def _attach_memo_takes(session: AsyncSession, company_id, doc: dict, state: dict) -> None:
     """Add to a memo response what its draws left: ``memo_fixed_amounts``, and on each memo line
     the invoices holding its drawn units (``invoiced_on``: id, current number and status,
-    quantity), named in its ``shipped_label`` beside On Memo for the units still out."""
+    quantity), named in its ``shipped_label`` beside On Memo for the units still out.
+
+    Each line also says where the goods it sent are, apart from those still out
+    (``out_quantity``): ``invoiced_quantity`` on invoices that hold them, ``returned_quantity``
+    back in stock. A line that never shipped has nothing out and nothing back; a memo converted
+    before draws existed has everything no longer out on its invoice."""
     takes = memo_draws(state)
     current = await _numbers_or_recorded(session, company_id, {t["invoice_id"] for t in takes})
 
@@ -2041,6 +2046,7 @@ async def _attach_memo_takes(session: AsyncSession, company_id, doc: dict, state
     by_id = {t["invoice_id"]: t for t in takes}
     doc["memo_fixed_amounts"] = {**fixed, "takes": [{**t, "doc_number": number(by_id[t["invoice_id"]])}
                                                     for t in fixed["takes"]]}
+    legacy = any(t.get("legacy") for t in takes)
     for i, line in enumerate(lines):
         if not isinstance(line, dict):
             continue
@@ -2048,6 +2054,14 @@ async def _attach_memo_takes(session: AsyncSession, company_id, doc: dict, state
                  "status": current.get(t["invoice_id"], (None, None))[1], "quantity": ln["quantity"],
                  "taken_back": bool(ln.get("lot_ids")) and set(ln["lot_ids"]) <= taken_back.get(t["invoice_id"], set())}
                 for t in takes for ln in t["lines"] if ln["memo_line_id"] == line.get("line_id")]
+        # Of what a shipped line sent, what is neither out nor on an invoice came back. Only a
+        # recorded shipment (its label) says the line sent anything.
+        shipped = line.get("shipped_label") not in (None, "Not shipped")
+        gone = max(Decimal(0), to_decimal(line.get("quantity")) - to_decimal(out.get(line.get("line_id"))))
+        invoiced = (gone if shipped else Decimal(0)) if legacy else sum_quantities(
+            h["quantity"] for h in held if not h["taken_back"])
+        line = lines[i] = {**line, "invoiced_quantity": to_float(invoiced),
+                           "returned_quantity": to_float(max(Decimal(0), gone - invoiced)) if shipped else 0.0}
         if not held:
             continue
         labels = (["On Memo"] if out.get(line.get("line_id")) else []) + [
@@ -9923,28 +9937,33 @@ class ListIndexFilters:
     converted_to_type: str | None = None
 
 
-def _list_milestone_key():
-    """The status a finalized list shows (status_key): accepted, else sent, else issued."""
+def _list_milestone_key(today: str):
+    """The status a finalized list shows (status_key) on the business date ``today``: accepted,
+    else expired for a quotation whose valid-until date has passed, else sent, else issued."""
+    valid_until = _func.nullif(_func.substr(Projection.state["valid_until"].as_string(), 1, 10), "")
+    quotation = _func.coalesce(Projection.state["list_type"].as_string(), DEFAULT_LIST_TYPE) == DEFAULT_LIST_TYPE
     return _sa.case((Projection.state["accepted_at"].as_string().isnot(None), "accepted"),
+                    (_sa.and_(quotation, valid_until < today), "expired"),
                     (Projection.state["sent_at"].as_string().isnot(None), "sent"), else_="issued")
 
 
-# The statuses status_key reads from a finalized list's milestones; a filter by one of them
-# opens the lists that show it.
-_FINALIZED_STATUS_KEYS = ("issued", "sent", "accepted")
+# The statuses status_key reads from a finalized list's milestones and valid-until date; a
+# filter by one of them opens the lists that show it.
+_FINALIZED_STATUS_KEYS = ("issued", "sent", "accepted", "expired")
 
 
-def _list_status_where(status: str) -> list:
-    """The WHERE of a status filter: a stored status, or one a finalized list shows."""
+def _list_status_where(status: str, today: str) -> list:
+    """The WHERE of a status filter: a stored status, or one a finalized list shows on ``today``."""
     stored = Projection.state["status"].as_string()
     if status not in _FINALIZED_STATUS_KEYS:
         return [stored == status]
-    return [stored == FINALIZED, _list_milestone_key() == status]
+    return [stored == FINALIZED, _list_milestone_key(today) == status]
 
 
-def _list_index_where(company_id, f: ListIndexFilters, sort_date) -> list:
+def _list_index_where(company_id, f: ListIndexFilters, sort_date, today: str) -> list:
     """The index's full WHERE for ``f`` (company scope included); ``sort_date`` is the
-    ``_list_sort_date`` expression the caller also orders by."""
+    ``_list_sort_date`` expression the caller also orders by and ``today`` the company's
+    business date, which decides whether a quotation has expired."""
     base_where = _list_base_where(company_id)
     if f.list_type:
         # A list saved without a type is a quotation everywhere else, so the type filter reads it as one.
@@ -9952,7 +9971,7 @@ def _list_index_where(company_id, f: ListIndexFilters, sort_date) -> list:
     if f.all_issued:
         base_where.append(Projection.state["status"].as_string().notin_((DRAFT, VOID)))
     elif f.status:
-        base_where.extend(_list_status_where(f.status))
+        base_where.extend(_list_status_where(f.status, today))
     if f.exclude_status:
         base_where.append(Projection.state["status"].as_string() != f.exclude_status)
     if f.converted_to_type:
@@ -9971,7 +9990,7 @@ def _list_index_where(company_id, f: ListIndexFilters, sort_date) -> list:
 
 
 # The state fields, besides status and list_type, that status_key reads to name a list's status.
-_LIST_STATUS_KEY_FIELDS = ("result", "sent_at", "accepted_at")
+_LIST_STATUS_KEY_FIELDS = ("result", "sent_at", "accepted_at", "valid_until")
 # Where a stock list's goods are and go (goods_locations, goods_destination), beside its result
 # and the ``moved_from_location_ids`` an older transfer kept.
 _LIST_PLACE_FIELDS = ("location_id", "to_location_id", "moved_to_location_id")
@@ -10062,8 +10081,9 @@ async def list_lists(
     settings: dict = Depends(get_current_company_settings),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    sort_date = _list_sort_date(await _company_tz(session, company_id))
-    base_where = _list_index_where(company_id, filters, sort_date)
+    tz = await _company_tz(session, company_id)
+    sort_date, today = _list_sort_date(tz), business_date_of(None, tz)
+    base_where = _list_index_where(company_id, filters, sort_date, today)
 
     total = (await session.execute(
         select(_func.count()).select_from(Projection).where(*base_where))).scalar_one()
@@ -10133,7 +10153,7 @@ async def list_lists(
         # The label the list's page shows (Issued, Sent, In transit, ...); status stays the raw
         # lifecycle value the filters and status cards use.
         "status_label": status_key({"status": r.status, "list_type": r.list_type,
-                                    **{key: getattr(r, key) for key in _LIST_STATUS_KEY_FIELDS}}),
+                                    **{key: getattr(r, key) for key in _LIST_STATUS_KEY_FIELDS}}, today),
         **stock.get(r.id, {}),
     } for r in rows]
     return {"items": out, "total": total}
@@ -10157,15 +10177,18 @@ async def get_list_summary(
 ) -> dict:
     """Status counts and values for the lists page, over the same type, search and date window as
     list_lists so the cards count the rows the page shows. The status filters are ignored: the
-    cards split the filtered set by status. draft_count (and draft_total) is never date-windowed,
-    because the drafts view the card opens is not. count_by_status_key and total_by_status_key split
-    the finalized lists by the status they show (issued, sent, accepted). Values are in the company
-    currency; a list in another currency is counted in unvalued_count and left out of every value."""
+    cards split the filtered set by status. draft_count (with draft_total and draft_unvalued_count)
+    is never date-windowed, because the drafts view the card opens is not. count_by_status_key and
+    total_by_status_key split the finalized lists by the status they show (issued, sent, accepted,
+    or expired for a quotation past its valid-until date). Values are in the company currency; a
+    list in another currency is counted in unvalued_count (by status in unvalued_by_status) and
+    left out of every value."""
     from celerp.services import auto_je
 
-    sort_date = _list_sort_date(await _company_tz(session, company_id))
+    tz = await _company_tz(session, company_id)
+    sort_date, today = _list_sort_date(tz), business_date_of(None, tz)
     unsplit = _dc_replace(filters, status=None, exclude_status=None, all_issued=False, converted_to_type=None)
-    base_where = _list_index_where(company_id, unsplit, sort_date)
+    base_where = _list_index_where(company_id, unsplit, sort_date, today)
     status_expr = _func.coalesce(Projection.state["status"].as_string(), "")
     # One grouped pass over the projection: a bounded histogram (one row per status), with the
     # value sum carried per group so total_value is derived without a second scan. total is text
@@ -10189,20 +10212,21 @@ async def get_list_summary(
     )).all()
     count_by_status: dict[str, int] = {}
     total_by_status: dict[str, str] = {}
+    unvalued_by_status: dict[str, int] = {}
     total_count = 0
     values = []
-    unvalued_count = 0
     for st, n, value_sum, status_valued, status_unvalued in grouped:
         count_by_status[st] = n
         total_by_status[st] = money_text(status_valued, base_currency)
-        unvalued_count += int(status_unvalued or 0)
+        unvalued_by_status[st] = int(status_unvalued or 0)
         total_count += n
         if st != VOID:
             values.append(value_sum)
     all_issued_count = sum(v for k, v in count_by_status.items() if k not in (DRAFT, VOID))
-    draft_count, draft_total = (await session.execute(
-        select(_func.count(), valued_sum).select_from(Projection)
-        .where(*_list_index_where(company_id, _dc_replace(unsplit, status=DRAFT, date_from=None, date_to=None), sort_date))
+    draft_count, draft_total, draft_unvalued = (await session.execute(
+        select(_func.count(), valued_sum, unvalued).select_from(Projection)
+        .where(*_list_index_where(company_id, _dc_replace(unsplit, status=DRAFT, date_from=None, date_to=None),
+                                  sort_date, today))
     )).one()
 
     # Converted outcomes: closed lists whose result is a conversion, split by target type.
@@ -10215,7 +10239,7 @@ async def get_list_summary(
     )).all()
     converted_by_type = {ctt: (n, value) for ctt, n, value in converted_rows}
     # Finalized lists by the status they show (a quotation issued, sent or accepted).
-    milestone = _list_milestone_key()
+    milestone = _list_milestone_key(today)
     shown_rows = (await session.execute(
         select(milestone, _func.count(), valued_sum)
         .where(*base_where, Projection.state["status"].as_string() == FINALIZED)
@@ -10234,11 +10258,13 @@ async def get_list_summary(
         "draft_total": money_text(draft_total, base_currency),
         "converted_to_memo_total": money_text(converted_by_type.get("memo", (0, 0))[1], base_currency),
         "converted_to_invoice_total": money_text(converted_by_type.get("invoice", (0, 0))[1], base_currency),
-        "unvalued_count": unvalued_count,
+        "unvalued_count": sum(unvalued_by_status.values()),
+        "unvalued_by_status": unvalued_by_status,
+        "draft_unvalued_count": int(draft_unvalued or 0),
         "count_by_status_key": {key: n for key, n, _value in shown_rows},
         "total_by_status_key": {key: money_text(value, base_currency) for key, _n, value in shown_rows},
         "currencies": await _currencies_used(
-            session, company_id, *_list_index_where(company_id, ListIndexFilters(list_type=filters.list_type), sort_date)),
+            session, company_id, *_list_index_where(company_id, ListIndexFilters(list_type=filters.list_type), sort_date, today)),
     }
 
 
@@ -10257,8 +10283,9 @@ async def export_lists_csv(
     """The list index as CSV: the index's filters and order, every matching row (no page), and the
     columns the screen asked for via ``cols``."""
     out_cols = resolve_export_cols(cols, _LIST_EXPORT_COLS, _LIST_EXPORT_COLS)
-    sort_date = _list_sort_date(await _company_tz(session, company_id))
-    base_where = _list_index_where(company_id, filters, sort_date)
+    tz = await _company_tz(session, company_id)
+    sort_date, today = _list_sort_date(tz), business_date_of(None, tz)
+    base_where = _list_index_where(company_id, filters, sort_date, today)
     # Select only the exported columns, from the same expressions the index rows use, so a list's
     # whole line_items array is never deserialized just to write its row.
     columns = _list_columns(sort_date)

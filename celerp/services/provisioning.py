@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from celerp.models.accounting import UserCompany
 from celerp.models.company import Company, Location, User
 from celerp.services.auth import hash_password
+from celerp.services.field_schema import COMPACT_ITEM_COLUMNS
 from celerp.services.company_lock import lock_company, locked_company
 from celerp.services.locations import make_default_location
 
@@ -115,7 +116,7 @@ async def provision_registered_company(
     user = await create_install_owner(session, name=owner_name, email=email, password=password)
     company = await _create_company(
         session, owner=user, company_name=company_name,
-        settings={"fiscal_year_start": DEFAULT_FISCAL_YEAR_START},
+        settings={"fiscal_year_start": DEFAULT_FISCAL_YEAR_START, COMPACT_ITEM_COLUMNS: True},
     )
     await _fire_company_created(session, company.id)
     head_office = _default_location(company.id)
@@ -133,7 +134,8 @@ async def provision_additional_company(session: AsyncSession, *, user: User, com
     """Create another company owned by *user*, with its self-contact and default location."""
     from celerp.services import demo
 
-    company = await _create_company(session, owner=user, company_name=company_name, settings={})
+    company = await _create_company(session, owner=user, company_name=company_name,
+                                    settings={COMPACT_ITEM_COLUMNS: True})
     await _fire_company_created(session, company.id)
     await demo.seed_self_contacts(
         session, company_id=company.id, actor_id=user.id, person_name=user.name,
@@ -148,7 +150,8 @@ async def provision_migration_company(session: AsyncSession, *, owner: User, com
                                       settings: dict | None = None) -> Company:
     """Create an inactive, migration-staged company: the owner link and *settings* only, no
     seeds, no hooks."""
-    return await _create_company(session, owner=owner, company_name=company_name, settings=settings or {},
+    return await _create_company(session, owner=owner, company_name=company_name,
+                                 settings={**(settings or {}), COMPACT_ITEM_COLUMNS: True},
                                  staged=True)
 
 

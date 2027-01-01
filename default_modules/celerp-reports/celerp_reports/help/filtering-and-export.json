@@ -6,7 +6,7 @@
   "routes": ["/reports/sales", "/reports/purchases"],
   "permission": "view_financial_reports",
   "order": 2,
-  "checked": "e66126c912e615c5956ff91f7e6465fe2672347e617b68e224c547b086d560e0",
+  "checked": "a79ceb9864120b1439bb03f3c326b8a461b5c5966d63e986e952cda6bb699c9e",
   "steps": [
     {
       "text": "On the sales or purchases report, choose a preset such as {month}. For a custom period, enter the start and end dates and choose {apply}. Aging reports always count from today.",

@@ -609,9 +609,10 @@ from celerp.services.list_behavior import (
 )
 
 
-def _list_status_label(state: dict) -> str:
-    """A list's type-aware status (Sent, In transit, Counting, ...) in the user's language."""
-    return display_enum(_list_status_key(state), "doc_status")
+def _list_status_label(state: dict, today: str | None = None) -> str:
+    """A list's type-aware status (Sent, In transit, Counting, ...) in the user's language, on
+    the company's business date ``today``."""
+    return display_enum(_list_status_key(state, today), "doc_status")
 
 
 def _doc_status_label(doc: dict) -> str:
@@ -894,6 +895,17 @@ def _accounting_sync_warning(state: dict[str, str], lang: str | None = None) -> 
     return P(t("documents.accounting_sync_unknown", lang), cls="flash flash--warning")
 
 
+def _other_quotations_link(base: str, state: dict[str, str]) -> FT:
+    """From one Quotations page to the other, with the search, customer, currency and dates of
+    this one: quotations are lists, and a quotation stored as a document has its own page.
+    ``base``: lists or docs, the page it opens. It sits with the cards, so a live search
+    sends it again with the words searched for."""
+    kept = {k: state[k] for k in ("q", "contact_id", "currency", *_DATE_KEYS) if state.get(k)}
+    return P(A(t("documents.quotations_as_lists" if base == "lists" else "documents.quotations_as_documents"),
+               href=safe_url(f"/{base}?" + urlencode({"type": _QUOTATION, **kept})), cls="table-link"),
+             cls="section-hint other-quotations")
+
+
 def _doc_cards(state: dict[str, str], summary: dict, currency: str | None, lang: str,
                *, oob: bool = False) -> FT:
     """The status widgets for a document list state, counted from the card summary. They sit
@@ -909,6 +921,7 @@ def _doc_cards(state: dict[str, str], summary: dict, currency: str | None, lang:
     cards_base_url = "/docs?" + urlencode({"type": doc_type, **cards_state})
     return Div(
         _doc_status_cards(summary, doc_type, state, currency=currency, lang=lang, base_url=cards_base_url),
+        _other_quotations_link("lists", state) if doc_type == _QUOTATION else "",
         id="doc-cards", **({"hx_swap_oob": "true"} if oob else {}),
     )
 
@@ -1085,6 +1098,7 @@ def _list_cards(state: dict[str, str], summary: dict, *, oob: bool = False, curr
                            base_url="/lists?" + _state_query(state, without=_LIST_STATUS_KEYS),
                            dates_chosen=any(state.get(k) for k in _DATE_KEYS),
                            list_type=state.get("type", ""), currency=currency),
+        _other_quotations_link("docs", state) if state.get("type") == _QUOTATION else "",
         id="list-cards", **({"hx_swap_oob": "true"} if oob else {}),
     )
 
@@ -1329,9 +1343,9 @@ _LINE_BALANCE_KINDS = {"purchase_order": "receipts", "memo": "returns", "consign
 def _line_balance_section(doc: dict) -> FT | str:
     """A memo's, consignment in's or purchase order's goods, line by line: a purchase order what
     each line ordered, received and has left to receive; a consignment in what it received,
-    sent back and still holds; a memo what it sent out, got back and still has out (on memo or
-    sold). Read from the lines the document page already holds, so nothing else is fetched.
-    Empty when no line has moved yet."""
+    sent back and still holds; a memo what it sent out, what was invoiced, what came back and
+    what is still out. Read from the lines the document page already holds, so nothing else is
+    fetched. Empty when no line has moved yet."""
     doc_type = doc.get("doc_type") or ""
     lines = [li for li in doc.get("line_items") or [] if li.get("sku") or li.get("name")]
     if doc_type not in _LINE_BALANCE_KINDS or not lines:
@@ -1351,10 +1365,13 @@ def _line_balance_section(doc: dict) -> FT | str:
         came = num(li.get("quantity_brought_in"))
         return round(num(back) * num(li.get("quantity_received")) / came, 6) if came else num(back)
 
+    def unit_of(li: dict) -> str:
+        return li.get("unit") or li.get("sell_by") or ""
+
     def qty(v: Decimal | None, li: dict) -> FT:
         if v is None:
             return Td(empty_mark(), cls="cell--number")
-        unit = li.get("unit") or li.get("sell_by") or ""
+        unit = unit_of(li)
         return Td(fmt_qty(v) + (f" {display_unit(unit)}" if unit else ""), cls="cell--number")
 
     if doc_type == "purchase_order":
@@ -1372,29 +1389,36 @@ def _line_balance_section(doc: dict) -> FT | str:
         balance = "doc.returns_in_balance"
         empty = "doc.returns_in_empty"
     else:
-        # A memo line's goods that are no longer out came back.
-        heads = (t("th.quantity"), t("documents.line_label_returned"), t("doc.still_out"))
-        figures = [(num(li.get("quantity")),
-                    max(Decimal(0), num(li.get("quantity")) - num(li.get("out_quantity", li.get("quantity")))),
-                    num(li.get("out_quantity", li.get("quantity")))) for li in lines]
-        moved = sum(line_qty[1] for line_qty in figures) if doc.get("status") != "draft" else 0
+        # The memo response says where each line's goods are: goods no longer out were invoiced
+        # or came back, and only it can tell which.
+        heads = (t("th.quantity"), t("doc.invoiced"), t("documents.line_label_returned"), t("doc.still_out"))
+        figures = [(num(li.get("quantity")), num(li.get("invoiced_quantity")), num(li.get("returned_quantity")),
+                    num(li.get("out_quantity"))) for li in lines]
+        moved = sum(line_qty[1] + line_qty[2] for line_qty in figures) if doc.get("status") != "draft" else 0
         balance = "doc.returns_memo_balance"
         empty = "doc.returns_memo_empty"
     if moved <= 1e-9:
         return Div(empty_section(t(empty)), cls="doc-section", id="doc-line-balance")
+    # The goods add up only in one named unit: boxes and kilograms have no total, nor has a line
+    # that names no unit. An expense or asset line (freight) is not goods, so it is in no total.
+    goods = [(li, f) for li, f in zip(lines, figures) if line_receive_kind(li) == "stock"] \
+        if doc_type != "memo" else list(zip(lines, figures))
+    units = {unit_of(li) for li, _ in goods}
+    shared = len(units) == 1 and "" not in units
     # A column holding a figure nobody can trace has no total, and then no balance line either.
-    totals = [None if any(line_qty[i] is None for line_qty in figures) else sum(line_qty[i] for line_qty in figures)
+    totals = [None if any(f[i] is None for _, f in goods) else sum(f[i] for _, f in goods)
               for i in range(len(heads))]
     return Div(
         Table(
             Thead(Tr(Th(t("th.sku")), Th(t("th.description")), *[Th(h, cls="cell--number") for h in heads])),
             Tbody(*[Tr(Td(li.get("sku") or EMPTY, cls="cell--nowrap"), Td(li.get("name") or li.get("description") or EMPTY),
                        *[qty(v, li) for v in f]) for li, f in zip(lines, figures)]),
-            Tfoot(Tr(Td(t("th.total"), colspan="2"), *[Td(empty_mark() if v is None else fmt_qty(v), cls="cell--number") for v in totals])),
+            *([Tfoot(Tr(Td(t("th.total"), colspan="2"),
+                        *[Td(empty_mark() if v is None else fmt_qty(v), cls="cell--number") for v in totals]))] if shared else []),
             cls="data-table",
         ),
         P(t(balance, **{k: fmt_qty(v) for k, v in zip(("a", "b", "c", "d"), totals)}), cls="doc-line-balance")
-        if None not in totals else "",
+        if shared and None not in totals else "",
         cls="doc-section", id="doc-line-balance",
     )
 
@@ -1458,11 +1482,10 @@ _DOC_TYPE_PAGE_LABELS: dict[str, str] = {
     "production_order": "documents.page_stock_orders",
     "subscription_invoice": "documents.page_subscription_templates",
     "subscription_po": "documents.page_subscription_po_templates",
-    # A quotation is a list (GEN-095): its page is the Quotations list, named as the lists page is.
+    # Quotations are lists (GEN-095); one stored as a document has a page of the same name, and
+    # the two pages link to each other (_other_quotations_link).
     _QUOTATION: _list_nav(_QUOTATION)[0],
 }
-# A doc type whose page is not /docs?type=...: a quotation's is the Quotations list.
-_DOC_TYPE_SECTION_URLS: dict[str, str] = {_QUOTATION: f"/lists?type={_QUOTATION}"}
 # The search label per doc-type list, a whole sentence each (same doc types as above).
 _DOC_TYPE_SEARCH_LABELS: dict[str, str] = {
     dt: "documents.search_lists" if dt in ("list", _QUOTATION) else f"documents.search_{dt}" for dt in _DOC_TYPE_PAGE_LABELS
@@ -1921,7 +1944,7 @@ def _doc_section_url(doc_type: str) -> str:
     """URL for the doc type's listing page."""
     if doc_type == "list":
         return "/lists"
-    return _DOC_TYPE_SECTION_URLS.get(doc_type) or (f"/docs?type={doc_type}" if doc_type else "/docs")
+    return f"/docs?type={doc_type}" if doc_type else "/docs"
 
 
 def _doc_singular_label(doc_type: str) -> str:
@@ -2290,9 +2313,6 @@ def setup_routes(app):
         denied = await _check_permission(request, "view_documents", page_view=True)
         if denied:
             return denied
-        if request.query_params.get("type") == "quotation":
-            # A quotation is a list: its page is the Quotations list, never a documents page (GEN-095).
-            return RedirectResponse(f"/lists?{request.url.query}", status_code=302)
         state = _doc_list_state(request)
         q = state.get("q", "")
         doc_type = state.get("type", "")
@@ -5921,7 +5941,7 @@ def setup_routes(app):
         _type_page = (t(_list_nav(_type)[0]), f"/lists?type={_type}") if _type in _LIST_NAV else (t("nav.lists"), "/lists")
         return await base_shell(
             breadcrumbs([(t("nav.dashboard"), "/dashboard"), _type_page, (f"{type_name} {ref}", None)]),
-            page_header(Span(f"{type_name} {ref}", " ", status_chip("list", _list_status_key(lst)))),
+            page_header(Span(f"{type_name} {ref}", " ", status_chip("list", _list_status_key(lst, business_today(tz).isoformat())))),
             *([_total_notice] if _total_notice is not None else []),
             _detail,
             title=f"{type_name} {ref} - Celerp",
@@ -8789,7 +8809,9 @@ def _doc_summary_strip(doc: dict, currency: str, cell, outstanding, original: di
         orig = (A(original.get("ref_id") or original.get("doc_number") or doc.get("original_doc_id"),
                   href=safe_url(doc_href(doc["original_doc_id"])), cls="table-link") if original else None)
         facts = [fact(t("doc.original_label", doc_type=doc_type_label((original or {}).get("doc_type", ""))) if original
-                      else t("doc.original_document"), orig), fact(t("doc.issue_date"), issue), fact(ref_label, ref),
+                      else t("doc.original_document"), orig), fact(t("doc.issue_date"), issue),
+                 # Most notes have no due date; one that was given shows.
+                 *([fact(t("doc.due_date"), due)] if doc_value(doc, "due_date") else []), fact(ref_label, ref),
                  # Why the credit was given; documents carry no reason field yet, so it reads Not set.
                  fact(t("label.reason"), doc.get("reason")),
                  fact(t("th.total"), total, mirror="doc-total"), fact(t("doc.unapplied"), money(outstanding), key=True, mirror="doc-outstanding")]
@@ -12871,7 +12893,7 @@ async function celerpCsvImport(input, entityId) {
     # Lists show the friendly, type-aware lifecycle label (Sent / In transit / Counting / Converted /
     # Adjusted / ...), matching the page title, not the raw spine enum. Status is lifecycle-driven,
     # so it is read-only here for lists.
-    _status_field = Div(status_chip("list", _list_status_key(doc)) if is_list else
+    _status_field = Div(status_chip("list", _list_status_key(doc, business_today(tz).isoformat())) if is_list else
                         doc_status_badge(doc, is_overdue_document(doc, business_today(tz).isoformat())),
                         cls="meta-value")
     _contact_rows.append(Div(Div(t("doc.status"), cls="form-label"), _status_field, *_slot_badges, cls="form-group"))
@@ -13127,7 +13149,8 @@ async function celerpCsvImport(input, entityId) {
                                 Div(Div(t("doc.commission"), cls="form-label"), _cell("commission_rate_pct", doc.get("commission_rate_pct")), cls="form-group"),
                                 cls="detail-grid", style=_not_set_var),
                             cls="doc-section doc-section--half",
-                        ) if not (_is_vendor_doc or is_stock_list) else ""),
+                        ) if not is_stock_list and (not _is_vendor_doc or doc.get("commission_contact_id")
+                                                     or doc.get("commission_rate_pct") not in (None, "")) else ""),
                         cls="doc-row",
                 ),
             )),
@@ -13366,10 +13389,12 @@ _DOC_CARDS: dict[str, tuple[tuple[str, ...], str | None]] = {
     "all": (_ANY_TYPE_CARDS, None),
     "invoice": (("pro_forma", "all_issued", "awaiting_payment", "overdue", "unfulfilled", "paid", "void"), "owed"),
     "bill": (("all", "draft", "all_issued", "not_stocked", "awaiting_payment", "overdue", "paid", "void"), "owed"),
-    "credit_note": (_NOTE_CARDS, "status"),
+    # A customer's credit note takes goods back, so its list keeps the view of those not restocked yet.
+    "credit_note": ((*_NOTE_CARDS[:3], "not_restocked", *_NOTE_CARDS[3:]), "status"),
     "debit_note": (_NOTE_CARDS, "status"),
-    "memo": (("all", "draft", "all_issued", "out", "partial_returned", "overdue", "closed", "void"), "status"),
-    "consignment_in": (("all", "draft", "all_issued", "in", "partial_returned", "closed", "void"), "status"),
+    "memo": (("all", "draft", "all_issued", "out", "partial_returned", "overdue", "converted", "closed", "void"), "status"),
+    "consignment_in": (("all", "draft", "all_issued", "in", "partial_returned", "overdue", "converted", "closed", "void"),
+                       "status"),
     "purchase_order": (("all", "draft", "sent", "partially_received", "received", "partial_returned", "returned", "void"), "status"),
     "production_order": (("all", "draft", "open", "void"), None),
     "typed": (_ANY_TYPE_CARDS, "status"),
@@ -13614,33 +13639,33 @@ def _list_table(lists: list[dict], lang: str = "en", period: tuple[str, str, str
     )
 
 
-def _quotation_status_cards(summary: dict, active_key: str, base_url: str, draft_count: int,
-                            draft_total: Decimal | None, issued_total: Decimal | None,
-                            currency: str | None = None) -> FT:
+def _quotation_cards(summary: dict, base_url: str, draft_count: int, draft_total: Decimal | None,
+                     issued_total: Decimal | None) -> list[dict]:
     """The quotation cards of the design standard (GEN-095): All (every quotation but the drafts
     and the voids, the page's own view), Draft, Issued, Sent, Accepted, Expired and Void, each with
-    its count and the value quoted. Issued, Sent and Accepted are the finalized quotations by the
-    status they show. Nothing records a quotation as accepted or expired yet, so those two read 0."""
+    its count and the value quoted. Issued, Sent, Accepted and Expired are the finalized quotations
+    by the status they show: one the customer accepted is Accepted, one past its valid-until date
+    is Expired. Converted to Invoice and Converted to Memo are the quotations that became one,
+    each view by the filter it always had (converted_to_type)."""
     by_key = summary.get("count_by_status_key") or {}
     key_totals = summary.get("total_by_status_key") or {}
     count_by_status, by_total = summary.get("count_by_status", {}), summary.get("total_by_status") or {}
 
     def card(key: str, label: str, color: str, count: int, total, url: str | None = None) -> dict:
         return {"label": label, "count": count, "total": to_decimal(total), "status": key, "color": color,
-                **({"_url": url, "_active_key": "all_issued"} if url else {})}
+                **({"_url": url, "_active_key": key} if url else {})}
 
-    cards = [
+    return [
         card("all_issued", t("doc.all"), "blue", summary.get("all_issued_count", 0), issued_total,
              f"{base_url}&all_issued=1"),
         card("draft", t("status.draft"), "gray", draft_count, draft_total),
         *[card(key, t(f"enum.doc_status.{key}"), color, by_key.get(key, 0), key_totals.get(key))
-          for key, color in (("issued", "blue"), ("sent", "blue"), ("accepted", "green"))],
-        card("expired", t("enum.doc_status.expired"), "red", 0, 0),
+          for key, color in (("issued", "blue"), ("sent", "blue"), ("accepted", "green"), ("expired", "red"))],
+        *[card(f"converted_to_{target}", t(f"status.converted_to_{target}"), "green",
+               summary.get(f"converted_to_{target}_count", 0), summary.get(f"converted_to_{target}_total"),
+               f"{base_url}&converted_to_type={target}") for target in ("invoice", "memo")],
         card("void", t("enum.doc_status.void"), "gray", count_by_status.get("void", 0), by_total.get("void")),
     ]
-    shown = status_cards(cards, base_url, active_key or None, currency=currency, show_all_card=False)
-    unvalued = int(summary.get("unvalued_count") or 0)
-    return Div(shown, P(t("chip.not_in_totals", n=unvalued), cls="doc-summary-item doc-summary-alert")) if unvalued else shown
 
 
 def _list_status_cards(summary: dict, active_status: str = "", converted_to_type: str = "", base_url: str = "/lists?",
@@ -13648,7 +13673,8 @@ def _list_status_cards(summary: dict, active_status: str = "", converted_to_type
     """base_url carries the filters a card click keeps (search, type, dates); it always holds a query string.
     The Draft card counts every draft, like the drafts view it opens, unless the user chose a date range.
     On quotations each card also shows the value quoted (GEN-070) in the company currency; a quotation
-    in another currency is only counted, and the cards say how many the values leave out."""
+    in another currency is only counted, and the cards say how many the values leave out: those of
+    the period, and with it every such draft while the Draft card counts every draft."""
     from celerp_docs.doc_projections import UNISSUED_STATUSES
     count_by_status = summary.get("count_by_status", {})
     draft_cnt          = count_by_status.get("draft", 0) if dates_chosen else summary.get("draft_count", 0)
@@ -13677,10 +13703,7 @@ def _list_status_cards(summary: dict, active_status: str = "", converted_to_type
     else:
         _active_key = active_status or ""
 
-    if list_type == "quotation":
-        return _quotation_status_cards(summary, _active_key, base_url, draft_cnt, draft_total, issued_total,
-                                       currency=currency)
-    cards = [
+    cards = _quotation_cards(summary, base_url, draft_cnt, draft_total, issued_total) if list_type == "quotation" else [
         {"label": t("status.draft"),                "count": draft_cnt,      "total": draft_total,   "status": "draft",            "color": "gray"},
         {"label": t("status.all_issued"),           "count": all_issued_cnt, "total": issued_total,  "status": "all_issued",       "color": "blue",  "_url": f"{base_url}&all_issued=1",              "_active_key": "all_issued"},
         {"label": t("status.converted_to_memo"),    "count": memo_cnt,       "total": memo_total,    "status": "converted_to_memo","color": "green", "_url": f"{base_url}&converted_to_type=memo",    "_active_key": "converted_to_memo"},
@@ -13692,6 +13715,9 @@ def _list_status_cards(summary: dict, active_status: str = "", converted_to_type
         cards = [c for c in cards if not c["status"].startswith("converted_to_")]
     shown = status_cards(cards, base_url, _active_key or None, currency=currency, show_all_card=False)
     unvalued = int(summary.get("unvalued_count") or 0) if valued else 0
+    if valued and not dates_chosen:
+        # The Draft card's own scope: every draft, not only the period's.
+        unvalued += int(summary.get("draft_unvalued_count") or 0) - int((summary.get("unvalued_by_status") or {}).get("draft") or 0)
     if not unvalued:
         return shown
     return Div(shown, P(t("chip.not_in_totals", n=unvalued), cls="doc-summary-item doc-summary-alert"))

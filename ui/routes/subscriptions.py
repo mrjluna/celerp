@@ -1467,10 +1467,9 @@ def _list_title(state: dict) -> str:
     return t(_LIST_TEXT[state["kind"]].get("title") or f"nav.subscriptions_{side}")
 
 
-def _list_count(state: dict, total: int, *, oob: bool = False) -> FT:
-    """The list footer's count of every agreement the view matches; a live search sends it again."""
-    return list_footer_totals(Span(t("label.list_count", label=_list_title(state), count=total), cls="doc-summary-item"),
-                              id="sub-count", oob=oob)
+def _list_count(state: dict, total: int) -> FT:
+    """The list footer's count of every agreement the view matches."""
+    return Span(t("label.list_count", label=_list_title(state), count=total), cls="doc-summary-item")
 
 
 def _listed(items: list[dict], state: dict) -> list[dict]:
@@ -1950,7 +1949,7 @@ def setup_routes(app) -> None:
         _, table, total = _list_views(items, state)
         params = {k: v for k, v in request.query_params.items() if k != "kind"}
         return search_results(table, _LIST_PATHS[state["kind"]] + "?" + urlencode(params),
-                              _list_count(state, total, oob=True))
+                              list_footer_totals(_list_count(state, total), id="sub-count", oob=True))
 
     # --- Create blank draft → redirect to detail ---
 
