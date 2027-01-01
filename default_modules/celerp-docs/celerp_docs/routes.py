@@ -1194,7 +1194,7 @@ class DocListFilters:
     unfulfilled_only: bool = False
     not_restocked: bool = False
     not_stocked: bool = False
-    credit_status: Literal[*CREDIT_STANDINGS] | None = None
+    credit_status: Literal[CREDIT_STANDINGS] | None = None
     converted_to_type: str | None = None
     accounting_sync: Literal["excluded", "included"] | None = None
     fund_choice: Literal["needed"] | None = None

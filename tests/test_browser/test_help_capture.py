@@ -150,6 +150,8 @@ _SIDE_MENU = "the side menu entry that opens the pictured screen"
 _SETTINGS_MENU = "the Settings entry that opens the pictured screen"
 _BULK_OPTION = "an option of the bulk actions list, which the picture shows closed"
 _NAMED_ELSEWHERE: dict[str, dict[str, str]] = {
+    "core.settings#2": {"ci": "further down the same menu list, below the first screen"},
+    "manufacturing.make-from-recipe#1": {"add": "the menu of an item with no recipe yet; the pictured item has one"},
     "core.imports#3": {"src": "the wizard's step heading, above the form the picture shows whole"},
     "core.web-access#3": {"access": _SETTINGS_MENU},
     "backup.cloud-backup#1": {"access": _SETTINGS_MENU},
@@ -159,13 +161,14 @@ _NAMED_ELSEWHERE: dict[str, dict[str, str]] = {
         "sync_now": "the QuickBooks or Xero page, where the picture shows a store's preview",
         "invoices": "the directions on the QuickBooks or Xero page"},
     "connectors.accountant-access#2": {"grants": "the list under the pictured form, below the first screen"},
-    "accounting.funds#9": {"reports": _SIDE_MENU},
     "accounting.reconcile#1": {"rec": _SIDE_MENU},
     "accounting.reconcile#3": {"another": "the bank's own page, which the preview replaces, holds it"},
     "ai.ask-questions#1": {"ai": _SIDE_MENU},
     "docs.payments#1": {"pay": _SIDE_MENU},
-    "docs.purchasing-documents#1": {"bill": _SIDE_MENU, "scn": _SIDE_MENU, "ci": _SIDE_MENU},
-    "docs.sales-documents#1": {"cn": _SIDE_MENU, "co": _SIDE_MENU},
+    "docs.purchasing-documents#1": {"bill": _SIDE_MENU, "scn": _SIDE_MENU, "ci": _SIDE_MENU,
+                                    "menu": "the menu settings page the step sends the owner to"},
+    "docs.sales-documents#1": {"cn": _SIDE_MENU, "co": _SIDE_MENU,
+                                "menu": "the menu settings page the step sends the owner to"},
     "labels.print-labels#1": {"inv": _SIDE_MENU},
     "subscriptions.overview#1": {"purch": _SIDE_MENU},
     "subscriptions.members#2": {"days": "a field of the agreement, not of the members list"},
@@ -176,7 +179,10 @@ _NAMED_ELSEWHERE: dict[str, dict[str, str]] = {
     "manufacturing.demand-planning#2": {"make": _BULK_OPTION, "finish": _BULK_OPTION},
     "manufacturing.demand-planning#4": {"req": "the bulk action that opens the pictured page"},
     "core.tax-returns#3": {"classify": _BULK_OPTION, "exclude": _BULK_OPTION, "unmark": _BULK_OPTION},
-    "contacts.finance-company-details#2": {"files": "the section under the tax numbers, below the part of the page the picture keeps"},
+    "contacts.finance-company-details#2": {
+        "files": "the section under the tax numbers, below the part of the page the picture keeps",
+        "bill": "the address lists, below the part of the page the picture keeps",
+        "ship": "the address lists, below the part of the page the picture keeps"},
     "core.settings-withholding-corrections#2": {"post": _BULK_OPTION},
     "core.settings-withholding-corrections#3": {"undo": _BULK_OPTION},
 }
@@ -236,13 +242,17 @@ _FREE_EMAIL_QUOTA = 50
 _FONT_PIN = (":root { --font: 'Liberation Sans', 'FreeSans', 'DejaVu Sans', 'Noto Color Emoji', sans-serif;"
              " --font-mono: 'Liberation Mono', 'DejaVu Sans Mono', monospace; }")
 _PINNED_FONTS = frozenset(re.findall(r"'([^']+)'", _FONT_PIN))
+# The app pins its top bar and a record's section tabs while the page scrolls, which would draw
+# them over the top of a pictured element scrolled into view. A picture shows the page's own
+# content, so both scroll with it.
+_UNPINNED_BARS = " .topbar, .detail-tabs { position: static !important; } :root { --topbar-h: 0px !important; }"
 _CAPTURE_PAGE_SCRIPT = """Object.defineProperty(window, "Chart", {configurable: true,
   set(chart) { chart.defaults.animation = false;
                Object.defineProperty(window, "Chart", {value: chart, writable: true, configurable: true}); }});
 window.open = url => { location.assign(url); return null; };
 document.addEventListener("DOMContentLoaded", () => { const pin = document.createElement("style");
   pin.textContent = %s;
-  document.head.append(pin); });""" % json.dumps(_FONT_PIN)
+  document.head.append(pin); });""" % json.dumps(_FONT_PIN + _UNPINNED_BARS)
 # A step on the assistant's screen is taken with the AI subscription; the two that picture what a
 # company without it sees are listed as None.
 _SUBSCRIBED: dict[str, str | None] = {

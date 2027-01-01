@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from .conftest import open_more
+from .conftest import open_more, open_tab
 
 pytestmark = pytest.mark.browser
 
@@ -107,6 +107,7 @@ def test_an_open_invoice_is_credited_and_owes_less(page: Page, ui_server: str, a
     api.post(f"/docs/{inv_id}/finalize")
 
     page.goto(f"{ui_server}/docs/{inv_id}", wait_until="domcontentloaded")
+    open_more(page)
     page.locator("button", has_text="Create Credit Memo").click()
     page.wait_for_url(lambda url: "/docs/" in url and inv_id not in url)
     cn_id = page.url.rsplit("/docs/", 1)[1]
@@ -204,6 +205,7 @@ def test_the_credit_and_refund_forms_read_like_the_payment_form(page: Page, ui_s
     page.goto(f"{ui_server}/docs/{cn_id}", wait_until="domcontentloaded")
     forms = page.locator(".payment-form-section form")
     expect(forms).to_have_count(2)
+    open_tab(page, "type")
     sizes = page.evaluate("""() => {
         const forms = [...document.querySelectorAll('.payment-form-section form')];
         const box = forms[0].querySelector('.combobox-input');

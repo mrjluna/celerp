@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import pytest
+from .inline_edit import open_item_menu
 
 pytestmark = pytest.mark.browser
 
@@ -328,6 +329,7 @@ def test_a_form_opened_before_another_split_takes_only_its_own_pieces(page, ui_s
         form = page.locator("#bulk-split-preview form")
     else:
         page.goto(f"{ui_server}/inventory/{item_id}", wait_until="domcontentloaded")
+        open_item_menu(page, "Split")
         form = page.locator("form[data-validates-split]").first
     form.locator('[name="child_qty"]').fill("3")
     form.locator('[name="child_qty"]').dispatch_event("change")

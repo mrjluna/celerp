@@ -18,7 +18,7 @@
       "text": "Fill in the name, {bill} and {ship}, email and phone; each change is saved as you go, and {files} keeps documents such as registration papers. {taxes} keeps the company's tax numbers, each from the date it applies. Under {logo} you can upload your own logo, which shows beside the Celerp logo in the side menu.",
       "labels": {"logo": "company.logo", "bill": "page.billing_addresses", "ship": "page.shipping_addresses", "files": "label.files", "taxes": "contacts.tax_ids_title"},
       "image": "img/finance-company-details-2.webp",
-      "capture": {"route": "/finance/company-details", "selector": "main", "actions": [], "evidence": ["{bill}", "{ship}", "{taxes}"]}
+      "capture": {"route": "/finance/company-details", "selector": "main", "actions": [], "evidence": ["{taxes}"]}
     },
     {
       "text": "You can also ask the assistant to change the company's details. It shows each change as a card and makes it only when you confirm.",

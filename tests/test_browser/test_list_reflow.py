@@ -129,7 +129,7 @@ def many_wide_items(api):
 
 
 def test_the_shade_stays_in_view_when_the_rows_scroll_down(page, ui_server, many_wide_items):
-    page.set_viewport_size({"width": 1100, "height": 800})
+    page.set_viewport_size({"width": 1100, "height": 1000})
     page.goto(f"{ui_server}/inventory?q=RV{many_wide_items}&per_page=100", wait_until="load")
     box = page.locator("#inventory-content .table-scroll-wrap").first
     expect(box).to_have_class(css_class("rows-scroll"))

@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 
-from .conftest import answer_confirms
+from .conftest import answer_confirms, open_more
 
 pytestmark = pytest.mark.browser
 
@@ -102,6 +102,7 @@ def test_goods_are_received_and_returned_from_buttons_on_the_document(page, ui_s
     receive, back = page.locator("button[data-line-action=li-fulfill]"), page.locator("button[data-line-action=li-revert]")
     assert back.count() == 0, "nothing received, nothing to return"
 
+    open_more(page)
     receive.click()
     assert page.locator("#li-bulk-fulfill-btn fieldset.receive-row:visible input.li-qty-input").input_value() == "10"
     with page.expect_navigation():
@@ -109,6 +110,7 @@ def test_goods_are_received_and_returned_from_buttons_on_the_document(page, ui_s
     assert api.get(f"/docs/{doc_id}").json()["status"] == "received"
     assert receive.count() == 0, "everything is received"
 
+    open_more(page)
     back.click()
     field = page.locator("#li-bulk-revert-btn fieldset.receive-row:visible input.li-qty-input").first
     assert field.input_value() == "10"

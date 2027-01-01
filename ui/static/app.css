@@ -1725,6 +1725,7 @@ option.unit-unknown-option { color: var(--c-red, #ef4444); font-style: italic; }
   font-size: 10px; color: var(--c-text2); text-transform: uppercase; letter-spacing: 0.04em;
   display: flex; align-items: center; gap: 6px;
 }
+:lang(de) .status-card-label { letter-spacing: 0.01em; }
 .status-card-label::before {
   content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c-text2);
 }

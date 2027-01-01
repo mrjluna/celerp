@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from .conftest import htmx_idle
 
 pytestmark = pytest.mark.browser
 
@@ -99,8 +100,13 @@ def test_inventory_status_cards_fill_the_row_and_no_type_row(page, ui_server, ap
     page.goto(f"{ui_server}{path}", wait_until="domcontentloaded")
     page.wait_for_selector(".list-page .status-card")
     assert page.locator("#inventory-type-tabs").count() == 0
-    row = page.locator(".list-page .status-cards").bounding_box()
-    cards = [c.bounding_box() for c in page.locator(".list-page .status-card").all()]
+    # Read in one pass after the page has settled: parts that load late move the cards down.
+    htmx_idle(page)
+    row, cards = page.evaluate("""() => {
+        const box = e => { const r = e.getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; };
+        return [box(document.querySelector('.list-page .status-cards')),
+                [...document.querySelectorAll('.list-page .status-card')].map(box)];
+    }""")
     first_line = [c for c in cards if abs(c["y"] - cards[0]["y"]) < 2]
     assert abs((first_line[-1]["x"] + first_line[-1]["width"]) - (row["x"] + row["width"])) < 2, (row, cards)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

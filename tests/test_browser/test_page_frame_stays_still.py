@@ -65,8 +65,11 @@ def test_the_bell_count_holds_until_the_inbox_answers(page: Page):
 
 
 def test_the_side_menu_keeps_its_scroll_position(page: Page):
-    page.goto("/dashboard")
+    # The Inventory group is open on its own page, and the window is short enough for the menu to scroll.
+    page.set_viewport_size({"width": 1280, "height": 500})
+    page.goto("/inventory")
     page.evaluate("document.querySelector('.sidebar').scrollTop = 200")
-    page.locator(".sidebar a.nav-link[href='/inventory']").click()
-    page.wait_for_url("**/inventory**")
+    assert page.evaluate("document.querySelector('.sidebar').scrollTop") == 200
+    with page.expect_navigation():
+        page.locator(".sidebar a.nav-link[href='/inventory']").click()
     assert page.evaluate("document.querySelector('.sidebar').scrollTop") == 200

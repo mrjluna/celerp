@@ -4,12 +4,11 @@
 document type in draft, issued and void; the reader's tab and view survive a reload."""
 from __future__ import annotations
 
-import re
 
 import pytest
 from playwright.sync_api import expect
 
-from .conftest import open_tab
+from .conftest import css_class, open_tab
 from .test_doc_header import _TYPES, _doc
 
 pytestmark = pytest.mark.browser
@@ -106,7 +105,7 @@ def test_a_link_into_a_closed_section_announces_it_as_open(page, ui_server, api)
     head = pane.locator("> .detail-pane-head")
     expect(head).to_have_attribute("aria-expanded", "false")
     page.locator(".doc-actions a[href='#doc-payments']").click()
-    expect(pane).not_to_have_class(re.compile(r"detail-pane--closed"))
+    expect(pane).not_to_have_class(css_class("detail-pane--closed"))
     expect(page.locator("#doc-payments")).to_be_visible()
     expect(head).to_have_attribute("aria-expanded", "true")
     _toggle(page)

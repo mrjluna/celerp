@@ -1046,19 +1046,23 @@ def _doc_filters(state: dict[str, str], date_from: str, date_to: str, preset: st
                                             lang=lang, on_change=_DOC_FILTER_ON_CHANGE))
         hidden_keys += ("status", "status_in", "all_issued", "view")
     side = _party_side(doc_type)
+    currency = (_currency_field(currencies or [], state.get("currency", ""), _DOC_FILTER_ON_CHANGE, lang)
+                if doc_type not in _NO_MONEY_DOC_TYPES else "")
+    # Purchase orders add a Status filter, so their Currency sits under More filters to keep one row.
+    currency_more = currency if doc_type == "purchase_order" else ""
     return list_toolbar(filter_panel(
         "/docs",
         filter_field(caption, search, field_id="search-input", wide=True),
         _party_field(parties, side, state.get("contact_id", ""), _DOC_FILTER_ON_CHANGE, lang),
         *po_status_filter,
         *period,
-        _currency_field(currencies or [], state.get("currency", ""), _DOC_FILTER_ON_CHANGE, lang)
-        if doc_type not in _NO_MONEY_DOC_TYPES else "",
+        "" if currency_more else currency,
         more_filters(
+            currency_more,
             select_field("accounting_sync", t("filter.records", lang),
                          [(choice, t(title, lang)) for choice, title in _ACCOUNTING_SYNC_CHOICES],
                          state.get("accounting_sync", ""), lang=lang, on_change=_DOC_FILTER_ON_CHANGE),
-            applied=1 if state.get("accounting_sync") else 0, lang=lang),
+            applied=bool(state.get("accounting_sync")) + bool(currency_more and state.get("currency")), lang=lang),
         hidden={k: v for k, v in state.items() if k not in hidden_keys},
         reset_href="/docs" + (f"?{urlencode({'type': doc_type})}" if doc_type else ""),
         show_apply=preset == "custom", lang=lang, panel_id="doc-filters",
@@ -12579,15 +12583,18 @@ async function celerpCsvImport(input, entityId) {
             # The selection bar lies over the table's header, so selecting a line never moves the table.
             Div(
             _li_bulk_toolbar(entity_id, is_list, labels_only=True, show_fulfill=_fin_show_fulfill, show_reserve=_fin_show_reserve, can_receive=_can_receive, show_return=_inbound_returnable, is_inbound=_is_vendor_doc, inbound_line_items=line_items if _is_vendor_doc else None, locations=locations, unit_map=_unit_map, item_meta_map=item_meta_map, draw_panel=_fin_draw_panel) if _fin_show_bulk else None,
-            Table(
-                Thead(Tr(*_thead_base)),
-                Tbody(*([_li_row(li, line_offset + i) for i, li in enumerate(line_items)] if line_items else [
-                    Tr(Td(t("doc.no_line_items"), colspan=str(_colspan), cls="empty-state-msg"))
-                ]), id=_fin_bulk_id),
-                cls="data-table doc-lines doc-lines--issued" + (" doc-lines--fin-invoice" if doc_type in _INVOICE_LAYOUT_DOC_TYPES else "")
-                    + (" doc-lines--no-money" if pol["no_money"] and not pol["customs"] else "")
-                    + (" doc-lines--customs" if pol["customs"] else "")
-                    + (" doc-lines--audit" if pol["audit"] else ""),
+            Div(
+                Table(
+                    Thead(Tr(*_thead_base)),
+                    Tbody(*([_li_row(li, line_offset + i) for i, li in enumerate(line_items)] if line_items else [
+                        Tr(Td(t("doc.no_line_items"), colspan=str(_colspan), cls="empty-state-msg"))
+                    ]), id=_fin_bulk_id),
+                    cls="data-table doc-lines doc-lines--issued" + (" doc-lines--fin-invoice" if doc_type in _INVOICE_LAYOUT_DOC_TYPES else "")
+                        + (" doc-lines--no-money" if pol["no_money"] and not pol["customs"] else "")
+                        + (" doc-lines--customs" if pol["customs"] else "")
+                        + (" doc-lines--audit" if pol["audit"] else ""),
+                ),
+                cls="table-scroll-wrap",
             ),
             cls="doc-lines-frame"),
             Script("""

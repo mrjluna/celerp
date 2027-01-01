@@ -21,7 +21,7 @@ OVERFLOW = """() => [...document.querySelectorAll('.table-scroll-wrap')].map(b =
 @pytest.fixture(scope="module")
 def stocked(api):
     tag = uuid.uuid4().hex[:5].upper()
-    shelf = api.post("/companies/me/locations", json={"name": f"Gap shelf {tag}", "type": "warehouse"}).json()["id"]
+    shelf = api.post("/companies/me/locations", json={"name": f"Shelf {tag}", "type": "warehouse"}).json()["id"]
     for i in range(3):
         r = api.post("/items", json={"sku": f"GL{tag}-{i}", "name": f"Gap list {tag} {i}", "quantity": i + 1, "sell_by": "piece",
                                      "category": f"Gap {tag}", "location_id": shelf, "retail_price": 10, "cost_price": 4})

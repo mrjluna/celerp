@@ -6,7 +6,7 @@
   "routes": ["/docs?type=invoice", "/docs?type=credit_note", "/docs?type=memo"],
   "permission": "view_documents",
   "order": 1,
-  "checked": "e60dfad4c945eeec69de80685d780246370d4924b60a4a8abf32e024aa04638d",
+  "checked": "3a85856b639a97e0ef13abd1530c336926ae77968a9634da71bfb917de85f179",
   "steps": [
     {
       "text": "The sidebar groups sales documents into {inv}, {cn} and {co}. Each opens the same document list filtered to that type. A company outside the jewelry, watch and precious-metal trades starts with {co} hidden; the owner shows it again on {menu}.",

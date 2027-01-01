@@ -688,9 +688,9 @@ def test_pinned_columns_align_with_hidden_column_after_sideways_scroll(page, ui_
 
 # ── the import "fix errors" table: its own sticky header, frozen under the top bar too ──────
 def _bad_rows_csv(n: int) -> bytes:
-    """A contact list where every credit limit is not a number, so the import stops on the
-    fix-errors table with one row per contact."""
-    lines = ["Name,Credit Limit"] + [f"Fix header contact {i},lots" for i in range(n)]
+    """A list file where every total is not a number, so the import stops on the
+    fix-errors table with one row per list."""
+    lines = ["ref_id,total"] + [f"FIX-HEADER-{i},lots" for i in range(n)]
     return ("\n".join(lines) + "\n").encode()
 
 
@@ -700,13 +700,13 @@ def test_import_fix_table_header_freezes_under_the_top_bar(page, ui_server, widt
     top bar, wholly visible, never slid under it. Up to 900px wide a table scrolls sideways in its
     own box (app.css), so its header stays with the table there; that is not this check."""
     page.set_viewport_size({"width": width, "height": 700})
-    page.goto(f"{ui_server}/crm/import/contacts", wait_until="load")
+    page.goto(f"{ui_server}/lists/import", wait_until="load")
     page.locator("input[type='file']").first.set_input_files(
         {"name": "fix-header.csv", "mimeType": "text/csv", "buffer": _bad_rows_csv(60)})
-    page.locator("form[action='/crm/import/contacts/preview'] button[type='submit']").first.click()
+    page.locator("form[action='/lists/import/preview'] button[type='submit']").first.click()
     page.wait_for_selector(".column-mapping-table")
     with page.expect_navigation():
-        page.locator("form[action='/crm/import/contacts/mapped'] button.btn--primary").click()
+        page.locator("form[action='/lists/import/mapped'] button.btn--primary").click()
     th = page.locator(".csv-fix-panel .csv-fix-table thead th").first
     th.wait_for()
     assert not th.evaluate("e => !!e.closest('.table-scroll-wrap')"), "this table now scrolls in its own box"

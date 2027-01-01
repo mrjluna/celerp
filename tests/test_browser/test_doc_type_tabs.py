@@ -32,7 +32,7 @@ def test_a_received_purchase_order_lists_its_receipts(page, ui_server, api):
     # A purchase order is a draft until it becomes a bill, so its goods come in on the draft.
     sku = f"RCP-{uuid.uuid4().hex[:6]}"
     r = api.post("/docs", json={"doc_type": "purchase_order", "line_items": [
-        {"sku": sku, "name": "Beads", "quantity": 10, "unit_price": 5.0, "line_total": 50.0}]})
+        {"sku": sku, "name": "Beads", "quantity": 10, "unit": "piece", "unit_price": 5.0, "line_total": 50.0}]})
     assert r.status_code in {200, 201}, r.text
     po = r.json()["id"]
     r = api.post(f"/docs/{po}/receive", json={"location_id": "", "received_items": [

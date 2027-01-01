@@ -12,7 +12,7 @@
       "text": "Open the item and choose its {tab} tab; an item with no recipe yet has {add} in its {more} menu instead, which opens it. The recipe there lists the components and the quantity of each that one unit takes, so a recipe for pressed rapeseed oil lists the seed.",
       "labels": {"tab": "nav.manufacturing", "add": "inventory.add_recipe", "more": "btn.more"},
       "image": "img/make-from-recipe-1.webp",
-      "capture": {"route": "/inventory?q=BNDL-001", "selector": "main", "actions": [{"click": "main a.table-link[href^=\"/inventory/item:\"] >> nth=-1"}, {"wait": ".category-tabs"}, {"click": ".category-tabs a[href$=\"tab=manufacturing\"]"}, {"wait": ".category-tab--active[href$=\"tab=manufacturing\"]"}, {"wait": "#recipe-section tr.data-row"}], "evidence": ["{tab}"]}
+      "capture": {"route": "/inventory?q=BNDL-001", "selector": "main", "actions": [{"click": "main a.table-link[href^=\"/inventory/item:\"] >> nth=-1"}, {"wait": ".detail-tabs"}, {"click": "#dv-tab-manufacturing"}, {"wait": "#dv-tab-manufacturing[aria-selected=\"true\"]"}, {"wait": "#recipe-section tr.data-row"}], "evidence": ["{tab}"]}
     },
     {
       "text": "Say what to make and how many: add the item and quantity to a production order from {so} and finalize it. The line then shows on {dp}.",
@@ -42,7 +42,7 @@
       "text": "A work order can make more than one product. If pressing rapeseed also gives oil cake, add the cake to the oil's recipe under {also}, with the quantity one batch yields and its share of the cost. Each work order then receives the cake into stock beside the oil, and the cost of the run is split between them by those shares.",
       "labels": {"also": "inventory.also_produces"},
       "image": "img/make-from-recipe-6.webp",
-      "capture": {"route": "/inventory?q=OIL-001", "selector": "#recipe-form .doc-section:has(tr.recipe-add-row [name=\"also_new\"])", "actions": [{"click": "main a.table-link[href^=\"/inventory/item:\"] >> nth=-1"}, {"wait": ".category-tabs"}, {"click": ".category-tabs a[href$=\"tab=manufacturing\"]"}, {"wait": ".category-tab--active[href$=\"tab=manufacturing\"]"}, {"wait": "#recipe-section tr.data-row"}], "evidence": ["{also}", "#recipe-form tr:has-text('CAKE-001')"]}
+      "capture": {"route": "/inventory?q=OIL-001", "selector": "#recipe-form .doc-section:has(> .recipe-block tr.recipe-add-row [name=\"also_new\"])", "actions": [{"click": "main a.table-link[href^=\"/inventory/item:\"] >> nth=-1"}, {"wait": ".detail-tabs"}, {"click": "#dv-tab-manufacturing"}, {"wait": "#dv-tab-manufacturing[aria-selected=\"true\"]"}, {"wait": "#recipe-section tr.data-row"}], "evidence": ["{also}", "#recipe-form tr:has-text('CAKE-001')"]}
     },
     {
       "text": "You can also ask the assistant to create the work order, issue its components or complete it. It shows each change as a card and makes it only when you confirm.",

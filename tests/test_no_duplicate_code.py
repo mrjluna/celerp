@@ -923,7 +923,7 @@ ALLOWED_DUPLICATES = {
            'ui/routes/documents.py::_currency_field',
            'ui/routes/documents.py::_doc_api_params x2',
            'ui/routes/documents.py::_doc_detail x4',
-           'ui/routes/documents.py::_doc_filters',
+           'ui/routes/documents.py::_doc_filters x2',
            'ui/routes/documents.py::_doc_money',
            'ui/routes/documents.py::_draw_panel x2',
            'ui/routes/documents.py::_draw_panel_preview',

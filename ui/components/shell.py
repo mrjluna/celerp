@@ -2664,6 +2664,7 @@ def _shell_document(*content, nav: FT, title: str = "Celerp", companies: list[di
             ),
             cls="app-body",
         ),
+        lang=lang,
     )
 
 
