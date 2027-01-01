@@ -140,6 +140,7 @@ jobs:
           status=0
           python scripts/mutation_census.py ${{ runner.temp }}/census/census-shard-* --out census.md --base HEAD^1 --enforce || status=$?
           head -c 1000000 census.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" != 0 ]; then head -c 200000 census.md; fi
           exit $status
 
       - uses: actions/upload-artifact@v7
