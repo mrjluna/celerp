@@ -20,13 +20,21 @@ from ui.routes.documents import _doc_status_cards
 # click away; supplier credits open on All and still offer All issued (merge decision F).
 _EXPECTED = {
     "invoice": ["Pro forma", "All issued", "Awaiting payment", "Overdue", "Unfulfilled", "Paid", "Void"],
-    "memo": ["All", "Draft", "All issued", "Out", "Partially returned", "Overdue", "Closed", "Void"],
-    "credit_note": ["All", "Draft", "All issued", "Unapplied", "Applied", "Refunded", "Void"],
+    "memo": ["All", "Draft", "All issued", "Out", "Partially returned", "Overdue", "Converted", "Closed", "Void"],
+    "credit_note": ["All", "Draft", "All issued", "Not restocked", "Unapplied", "Applied", "Refunded", "Void"],
     "debit_note": ["All", "Draft", "All issued", "Unapplied", "Applied", "Refunded", "Void"],
     "purchase_order": ["All", "Draft", "Sent", "Partially received", "Received", "Partially returned", "Returned",
                        "Void"],
     "bill": ["All", "Draft", "All issued", "Not stocked goods", "Awaiting payment", "Overdue", "Paid", "Void"],
-    "consignment_in": ["All", "Draft", "All issued", "In", "Partially returned", "Closed", "Void"],
+    "consignment_in": ["All", "Draft", "All issued", "In", "Partially returned", "Overdue", "Converted", "Closed",
+                       "Void"],
+}
+# The one-click views each list keeps, by the filter the card's link applies: the old addresses.
+_VIEWS = {
+    "bill": {"not stocked goods": "not_stocked=1"},
+    "credit_note": {"not restocked": "not_restocked=1"},
+    "memo": {"overdue": "overdue_only=1", "converted": "status=converted"},
+    "consignment_in": {"overdue": "overdue_only=1", "converted": "status=converted"},
 }
 _OPENS_ON = {"invoice": "All issued", "memo": "All issued", "credit_note": "All issued", "bill": "All issued",
              "consignment_in": "All issued", "debit_note": "All", "purchase_order": "All"}
@@ -68,6 +76,21 @@ def test_the_list_opens_on_one_card_and_all_opens_its_own_set(doc_type):
         assert "view=all" in cards["all"]["href"].split("?", 1)[1].split("&")
         chosen = _cards(to_xml(_doc_status_cards({}, doc_type, {"type": doc_type, "view": "all"}, currency="USD")))
         assert [label for label, c in chosen.items() if c["active"]] == ["all"]
+
+
+@pytest.mark.parametrize("doc_type", list(_VIEWS))
+def test_each_list_links_to_its_one_click_views(doc_type):
+    """Not stocked, Not restocked, Overdue and Converted are one click from their lists, each
+    by the address it always had, counting the documents that address lists."""
+    summary = {"not_stocked_count": 2, "not_restocked_count": 3, "overdue_count": 4, "count_by_status": {"converted": 5}}
+    counts = {"not stocked goods": 2, "not restocked": 3, "overdue": 4, "converted": 5}
+    cards = _cards(to_xml(_doc_status_cards(summary, doc_type, {"type": doc_type}, currency="USD")))
+    for label, param in _VIEWS[doc_type].items():
+        assert param in cards[label]["href"].split("?", 1)[1].split("&"), (doc_type, label)
+        assert cards[label]["count"] == counts[label], (doc_type, label)
+        chosen = _cards(to_xml(_doc_status_cards(summary, doc_type, {"type": doc_type, **dict([param.split("=")])},
+                                                 currency="USD")))
+        assert [name for name, c in chosen.items() if c["active"]] == [label], (doc_type, label)
 
 
 def _note(doc_type: str, status: str, total: float, outstanding: float, **more) -> dict:
@@ -248,6 +271,9 @@ async def test_a_credit_card_opens_the_notes_it_counts_and_values(owner_ui, monk
         "refunded": {"refunded"},
         "void": {"void"},
     }
+    if doc_type == "credit_note":
+        # None of these notes took goods back into stock; the card counts them and shows no value.
+        expected["not restocked"] = expected["all issued"]
     left = {"open": 40.0, "partly": 10.0, "emailed_open": 15.0}
     r = await owner_ui.get("/docs?" + urlencode({"type": doc_type, "preset": "all"}))
     assert r.status_code == 200, r.text
@@ -262,6 +288,9 @@ async def test_a_credit_card_opens_the_notes_it_counts_and_values(owner_ui, monk
         assert rows == names, (label, card["href"])
         assert card["count"] == len(names), label
         value = sum(left[n] for n in names) if label == "unapplied" else sum(made[n][1] for n in names)
-        assert re.sub(r"[^0-9.,]", "", card["total"]) == f"{value:,.2f}", label
+        if label == "not restocked":
+            assert card["total"] is None
+        else:
+            assert re.sub(r"[^0-9.,]", "", card["total"]) == f"{value:,.2f}", label
         # The card the page landed on is the one it marks, and it still counts its rows.
         assert [k for k, c in _cards(landing.text).items() if c["active"]] == [label], label

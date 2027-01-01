@@ -13364,10 +13364,12 @@ _DOC_CARDS: dict[str, tuple[tuple[str, ...], str | None]] = {
     "all": (_ANY_TYPE_CARDS, None),
     "invoice": (("pro_forma", "all_issued", "awaiting_payment", "overdue", "unfulfilled", "paid", "void"), "owed"),
     "bill": (("all", "draft", "all_issued", "not_stocked", "awaiting_payment", "overdue", "paid", "void"), "owed"),
-    "credit_note": (_NOTE_CARDS, "status"),
+    # A customer's credit note takes goods back, so its list keeps the view of those not restocked yet.
+    "credit_note": ((*_NOTE_CARDS[:3], "not_restocked", *_NOTE_CARDS[3:]), "status"),
     "debit_note": (_NOTE_CARDS, "status"),
-    "memo": (("all", "draft", "all_issued", "out", "partial_returned", "overdue", "closed", "void"), "status"),
-    "consignment_in": (("all", "draft", "all_issued", "in", "partial_returned", "closed", "void"), "status"),
+    "memo": (("all", "draft", "all_issued", "out", "partial_returned", "overdue", "converted", "closed", "void"), "status"),
+    "consignment_in": (("all", "draft", "all_issued", "in", "partial_returned", "overdue", "converted", "closed", "void"),
+                       "status"),
     "purchase_order": (("all", "draft", "sent", "partially_received", "received", "partial_returned", "returned", "void"), "status"),
     "production_order": (("all", "draft", "open", "void"), None),
     "typed": (_ANY_TYPE_CARDS, "status"),
@@ -13612,33 +13614,33 @@ def _list_table(lists: list[dict], lang: str = "en", period: tuple[str, str, str
     )
 
 
-def _quotation_status_cards(summary: dict, active_key: str, base_url: str, draft_count: int,
-                            draft_total: Decimal | None, issued_total: Decimal | None,
-                            currency: str | None = None) -> FT:
+def _quotation_cards(summary: dict, base_url: str, draft_count: int, draft_total: Decimal | None,
+                     issued_total: Decimal | None) -> list[dict]:
     """The quotation cards of the design standard (GEN-095): All (every quotation but the drafts
     and the voids, the page's own view), Draft, Issued, Sent, Accepted, Expired and Void, each with
-    its count and the value quoted. Issued, Sent and Accepted are the finalized quotations by the
-    status they show. Nothing records a quotation as accepted or expired yet, so those two read 0."""
+    its count and the value quoted. Issued, Sent, Accepted and Expired are the finalized quotations
+    by the status they show: one the customer accepted is Accepted, one past its valid-until date
+    is Expired. Converted to Invoice and Converted to Memo are the quotations that became one,
+    each view by the filter it always had (converted_to_type)."""
     by_key = summary.get("count_by_status_key") or {}
     key_totals = summary.get("total_by_status_key") or {}
     count_by_status, by_total = summary.get("count_by_status", {}), summary.get("total_by_status") or {}
 
     def card(key: str, label: str, color: str, count: int, total, url: str | None = None) -> dict:
         return {"label": label, "count": count, "total": to_decimal(total), "status": key, "color": color,
-                **({"_url": url, "_active_key": "all_issued"} if url else {})}
+                **({"_url": url, "_active_key": key} if url else {})}
 
-    cards = [
+    return [
         card("all_issued", t("doc.all"), "blue", summary.get("all_issued_count", 0), issued_total,
              f"{base_url}&all_issued=1"),
         card("draft", t("status.draft"), "gray", draft_count, draft_total),
         *[card(key, t(f"enum.doc_status.{key}"), color, by_key.get(key, 0), key_totals.get(key))
-          for key, color in (("issued", "blue"), ("sent", "blue"), ("accepted", "green"))],
-        card("expired", t("enum.doc_status.expired"), "red", 0, 0),
+          for key, color in (("issued", "blue"), ("sent", "blue"), ("accepted", "green"), ("expired", "red"))],
+        *[card(f"converted_to_{target}", t(f"status.converted_to_{target}"), "green",
+               summary.get(f"converted_to_{target}_count", 0), summary.get(f"converted_to_{target}_total"),
+               f"{base_url}&converted_to_type={target}") for target in ("invoice", "memo")],
         card("void", t("enum.doc_status.void"), "gray", count_by_status.get("void", 0), by_total.get("void")),
     ]
-    shown = status_cards(cards, base_url, active_key or None, currency=currency, show_all_card=False)
-    unvalued = int(summary.get("unvalued_count") or 0)
-    return Div(shown, P(t("chip.not_in_totals", n=unvalued), cls="doc-summary-item doc-summary-alert")) if unvalued else shown
 
 
 def _list_status_cards(summary: dict, active_status: str = "", converted_to_type: str = "", base_url: str = "/lists?",
@@ -13646,7 +13648,8 @@ def _list_status_cards(summary: dict, active_status: str = "", converted_to_type
     """base_url carries the filters a card click keeps (search, type, dates); it always holds a query string.
     The Draft card counts every draft, like the drafts view it opens, unless the user chose a date range.
     On quotations each card also shows the value quoted (GEN-070) in the company currency; a quotation
-    in another currency is only counted, and the cards say how many the values leave out."""
+    in another currency is only counted, and the cards say how many the values leave out: those of
+    the period, and with it every such draft while the Draft card counts every draft."""
     from celerp_docs.doc_projections import UNISSUED_STATUSES
     count_by_status = summary.get("count_by_status", {})
     draft_cnt          = count_by_status.get("draft", 0) if dates_chosen else summary.get("draft_count", 0)
@@ -13675,10 +13678,7 @@ def _list_status_cards(summary: dict, active_status: str = "", converted_to_type
     else:
         _active_key = active_status or ""
 
-    if list_type == "quotation":
-        return _quotation_status_cards(summary, _active_key, base_url, draft_cnt, draft_total, issued_total,
-                                       currency=currency)
-    cards = [
+    cards = _quotation_cards(summary, base_url, draft_cnt, draft_total, issued_total) if list_type == "quotation" else [
         {"label": t("status.draft"),                "count": draft_cnt,      "total": draft_total,   "status": "draft",            "color": "gray"},
         {"label": t("status.all_issued"),           "count": all_issued_cnt, "total": issued_total,  "status": "all_issued",       "color": "blue",  "_url": f"{base_url}&all_issued=1",              "_active_key": "all_issued"},
         {"label": t("status.converted_to_memo"),    "count": memo_cnt,       "total": memo_total,    "status": "converted_to_memo","color": "green", "_url": f"{base_url}&converted_to_type=memo",    "_active_key": "converted_to_memo"},
@@ -13690,6 +13690,9 @@ def _list_status_cards(summary: dict, active_status: str = "", converted_to_type
         cards = [c for c in cards if not c["status"].startswith("converted_to_")]
     shown = status_cards(cards, base_url, _active_key or None, currency=currency, show_all_card=False)
     unvalued = int(summary.get("unvalued_count") or 0) if valued else 0
+    if valued and not dates_chosen:
+        # The Draft card's own scope: every draft, not only the period's.
+        unvalued += int(summary.get("draft_unvalued_count") or 0) - int((summary.get("unvalued_by_status") or {}).get("draft") or 0)
     if not unvalued:
         return shown
     return Div(shown, P(t("chip.not_in_totals", n=unvalued), cls="doc-summary-item doc-summary-alert"))
