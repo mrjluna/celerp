@@ -13,7 +13,7 @@ _RATIO = """([backdrop]) => {
   const host = document.createElement('div');
   host.style.background = backdrop;
   const flash = document.createElement('div');
-  flash.className = 'flash flash--warning';
+  flash.classList.add('flash', 'flash--warning');
   flash.textContent = 'Check this';
   host.appendChild(flash);
   document.body.appendChild(host);

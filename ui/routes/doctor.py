@@ -15,8 +15,8 @@ from starlette.responses import RedirectResponse
 
 import ui.api_client as api
 from ui.api_client import APIError
+from ui.routes.settings_general import _section_breadcrumb
 from ui.components.shell import base_shell, page_header, page_title
-from ui.components.table import breadcrumbs
 from ui.config import get_token as _token
 from ui.i18n import get_lang, refusal_text, t
 
@@ -72,7 +72,7 @@ def setup_routes(app):
                            else t("doctor.ask_admin", lang) if e.status == 403
                            else e.detail)
         return await base_shell(
-            breadcrumbs([(t("nav.dashboard", lang), "/dashboard"), (t("doctor.title", lang), None)]),
+            _section_breadcrumb("doctor.title"),
             page_header(t("doctor.title", lang)),
             P(t("doctor.intro", lang)),
             start_section,

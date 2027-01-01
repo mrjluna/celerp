@@ -6,7 +6,7 @@
   "routes": ["/settings/labels", "/settings/labels/{tmpl_id}"],
   "permission": "manage_labels",
   "order": 2,
-  "checked": "0d9695087a60003dc875d534cad10d8c41c9d8e808fb2bb1ef6117d9a28b8e47",
+  "checked": "2499325456c024f90a27512a774e8868f4c21696ca523bf11f7e118b4c605f9c",
   "steps": [
     {
       "text": "Open {lbl} from Inventory Settings to see the {tmpl} list.",

@@ -12,6 +12,7 @@ import math
 import logging
 import re
 import uuid
+from itertools import zip_longest
 from urllib.parse import quote, urlencode, urlsplit
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,7 @@ from ui.api_client import APIError, _flatten_item_attrs, error_message
 from ui.components.cards import detail_view_toggle, detail_views, section_card, section_header
 from ui.components.item_fields import LEGACY_CORE_KEYS, core_field_key, item_detail_schema
 from ui.components.files import files_error, files_section as _shared_files_section, files_session_expired
-from ui.components.operation_key import kept_operation_key, operation_key_vals, required_operation_key
+from ui.components.operation_key import kept_operation_key, operation_key_input, operation_key_vals, required_operation_key, submitted_operation_key
 from ui.components.shell import base_shell, info_tip, minimal_shell, module_active, page_header, search_help, toast_header, page_title
 from ui.components.list_page import filter_field, list_footer, list_page_header, list_selection_line, list_toolbar, more_filters, select_field
 from ui.components.encode import (
@@ -50,10 +51,11 @@ from ui.config import get_token as _token, get_role as _get_role
 from celerp.services import import_stage
 from celerp.services.ledger_display import run_reference
 from celerp.services.record_quantities import extra_to_receive, run_outputs
-from ui.security import attachment_sender, not_permitted_redirect
+from ui.security import attachment_sender, not_permitted_redirect, table_sender
 from celerp.services.permissions import missing_permission_text, role_has_permission
 from celerp.accounting_roles import INCOME_ACCOUNT_FIELD, RECOGNIZE_FIELD
 from ui.components.posting_accounts import income_account_view
+from ui.routes.import_progress import background_import
 from ui.routes.recognition import flag_view
 from ui.module_slots import (
     connected_connector_ids, module_contribution_visible, required_connectors, visible_slot_contributions,
@@ -65,12 +67,13 @@ from celerp.services.pricing import DEFAULT_PRICE_LIST_NAME, PRICE_LISTS_FALLBAC
 from celerp.events.schemas import _WORKFLOW_TIME_UNITS
 from celerp.importers.tabular import known_headers
 from celerp.services.goods_cost import GOODS_COST_UNKNOWN
-from celerp.services.money import currency_dp, money_total, rate_dp, to_decimal, to_float
+from celerp.services.money import currency_dp, rate_dp, to_decimal, to_float
 from celerp.services.lot_origin import is_draft
 from celerp.output.doc_print import fmt_rate, input_money, input_rate
 from ui.i18n import t, t_or, get_lang, is_rtl, field_label, price_list_label, category_label, category_labels, refusal_text, doc_type_label
-from celerp.services.units import format_qty, is_weight_unit, is_pieces_unit
+from celerp.services.units import format_qty, is_weight_unit, is_pieces_unit, plain_number
 from celerp.services.line_measures import FULL, proposed_sell_qty, splitting_allowed, stored_sell_qty
+from celerp_inventory.projections import is_item_available
 from celerp_inventory.services import (
     COST_REVIEW_FILTER,
     apply_source_semantics,
@@ -207,12 +210,6 @@ function _updateSplitTotals(form) {
     var cp = _sumInputs(form, '[name="child_pieces"]') + _sumInputs(form, '.child-pieces-display');
     piecesTotal.textContent = String(mp + cp);
   }
-  // Sync hidden inputs so form submission carries mother weight for server override.
-  var mwHidden = form.querySelector('[name="mother_weight"]');
-  if (mwHidden) {
-    var mwDisp = form.querySelector('.mother-weight-display');
-    if (mwDisp) mwHidden.value = mwDisp.textContent.trim();
-  }
   _updateSplitDelta(form);
 }
 function splitRecalc(form) {
@@ -220,13 +217,13 @@ function splitRecalc(form) {
   // from parentQty minus the sum of all children (unless the mother is user-owned), keep
   // the mother weight/pieces displays in step, then refresh totals and delta.
   if (!form) return;
+  var weightDecimals = parseInt(form.dataset.weightDecimals || '2', 10);
+  var sellByType = form.dataset.sellByType;
   if (form.dataset.motherEdited !== 'true') {
     var parentQty = parseFloat(form.dataset.parentQty || '0');
     var decimals = parseInt(form.dataset.unitDecimals || '0', 10);
-    var weightDecimals = parseInt(form.dataset.weightDecimals || '2', 10);
     var motherQty = Math.max(0, parentQty - _sumInputs(form, '[name="child_qty"]'));
     _setMotherQty(form, motherQty, decimals);
-    var sellByType = form.dataset.sellByType;
     // The sell-by dimension IS the qty, so its mother display mirrors the derived mother qty.
     if (sellByType === 'weight') {
       var mwSell = form.querySelector('.mother-weight-display');
@@ -235,21 +232,22 @@ function splitRecalc(form) {
       var mpSell = form.querySelector('.mother-pieces-display');
       if (mpSell) mpSell.textContent = String(Math.round(motherQty));
     }
-    // Any dimension that is NOT the sell-by unit is independent: derive its mother display from
-    // that dimension's own parent total minus the sum of its children so it stays live too.
-    if (sellByType !== 'weight') {
-      var parentWeight = parseFloat(form.dataset.parentWeight);
-      if (!isNaN(parentWeight)) {
-        var mwd = form.querySelector('.mother-weight-display');
-        if (mwd) mwd.textContent = Math.max(0, parentWeight - _sumInputs(form, '[name="child_weight"]')).toFixed(weightDecimals);
-      }
+  }
+  // Any dimension that is NOT the sell-by unit is independent: derive its mother display from
+  // that dimension's own parent total minus the sum of its children, as the split does, also
+  // when the mother qty was counted.
+  if (sellByType !== 'weight') {
+    var parentWeight = parseFloat(form.dataset.parentWeight);
+    if (!isNaN(parentWeight)) {
+      var mwd = form.querySelector('.mother-weight-display');
+      if (mwd) mwd.textContent = Math.max(0, parentWeight - _sumInputs(form, '[name="child_weight"]')).toFixed(weightDecimals);
     }
-    if (sellByType !== 'pieces') {
-      var parentPieces = parseFloat(form.dataset.parentPieces);
-      if (!isNaN(parentPieces)) {
-        var mpd = form.querySelector('.mother-pieces-display');
-        if (mpd) mpd.textContent = String(Math.round(Math.max(0, parentPieces - _sumInputs(form, '[name="child_pieces"]'))));
-      }
+  }
+  if (sellByType !== 'pieces') {
+    var parentPieces = parseFloat(form.dataset.parentPieces);
+    if (!isNaN(parentPieces)) {
+      var mpd = form.querySelector('.mother-pieces-display');
+      if (mpd) mpd.textContent = String(Math.round(Math.max(0, parentPieces - _sumInputs(form, '[name="child_pieces"]'))));
     }
   }
   _updateSplitTotals(form);
@@ -324,6 +322,8 @@ function bulkSplitMotherQtyChanged(input) {
   var form = input.closest('form');
   if (!form) return;
   form.dataset.motherEdited = 'true';
+  // Only a counted qty is sent: an untouched one is worked out from the stock at the split.
+  input.name = 'mother_qty';
   var decimals = parseInt(form.dataset.unitDecimals || '0', 10);
   var epsilon = decimals > 0 ? Math.pow(10, -decimals) : 1;
   var motherQty = Math.max(epsilon, parseFloat(input.value) || epsilon);
@@ -472,11 +472,25 @@ function transformPreviewInit(formId) {
 
 
 
-def _opt_float_field(form, key: str):
-    """An optional figure typed in a form, read as typed (api.typed_amount): None when blank;
-    text that is no number raises ValueError, so the caller refuses it rather than dropping it."""
-    raw = str(form.get(key, "") or "").strip()
+def _opt_float(raw) -> float | None:
+    """An optional figure read as typed (api.typed_amount): None when blank; text that is no
+    number raises ValueError, so the caller refuses it rather than dropping it."""
+    raw = str(raw or "").strip()
     return api.typed_amount(raw) if raw else None
+
+
+def _opt_float_field(form, key: str) -> float | None:
+    """The optional figure typed in one field of a form (_opt_float)."""
+    return _opt_float(form.get(key))
+
+
+def _split_child(quantity: float, weight: float | None, pieces: float | None, sku: str = "") -> dict:
+    """One child of a split as every split form sends it: the weight and the piece count that were
+    typed, whatever the item is sold by, for the server to judge. Without a SKU it keeps the
+    parent's (the same product)."""
+    return {"quantity": quantity, **({"sku": sku} if sku else {}),
+            **({"weight": weight} if weight is not None else {}),
+            **({"attributes": {"pieces": pieces}} if pieces is not None else {})}
 
 
 def _split_table_form(preview: dict, *, action: str, target: str, form_id: str,
@@ -609,7 +623,7 @@ def _split_table_form(preview: dict, *, action: str, target: str, form_id: str,
     mother_row = _parcel_row(
         t("inventory.mother"),
         _sp_static_td(preview["parent_sku"]),
-        Td(Input(type="number", name="mother_qty", value=fmt.format(preview["parent_qty"]),
+        Td(Input(type="number", value=fmt.format(preview["parent_qty"]),
                  step=str(10 ** -decimals if decimals > 0 else 1), min="0",
                  cls="form-input form-input--xs sp-input sp-input--qty mother-qty-input",
                  onchange="bulkSplitMotherQtyChanged(this)", onkeydown=esc, **_mother_qty_dw), cls="sp-td sp-td--num"),
@@ -728,13 +742,6 @@ def _split_table_form(preview: dict, *, action: str, target: str, form_id: str,
 
     return Form(
         *([Input(type="hidden", name="entity_id", value=entity_id)] if entity_id is not None else []),
-        # mother_weight hidden: tracks the mother-weight-display span value so JS can submit
-        # it; _updateSplitTotals keeps it in sync after every change.
-        *(
-            [Input(type="hidden", name="mother_weight",
-                   value=wfmt.format(preview.get("parent_weight") or 0))]
-            if show_weight else []
-        ),
         P(t_or("inventory.split_no_weight", "No net weight is recorded for this item."), cls="form-hint") if not has_weight and sell_by_type != "weight" else None,
         Table(
             Thead(Tr(*headers)),
@@ -1301,6 +1308,9 @@ async def _inventory_content(
     # Present only under a contact holdings scope: the value of the whole scoped set.
     holdings_total = items_resp.get("value_total")
     holdings_missing = int(items_resp.get("value_total_missing") or 0)
+    # Present only on the sold view: realized value of the whole filtered set.
+    sold_total = items_resp.get("sold_total")
+    sold_total_missing = int(items_resp.get("sold_total_missing") or 0)
     attribute_facets = items_resp.get("attribute_facets", {})
     # Totals of the same filtered set as the rows, refreshed with them.
     aggregates = items_resp.get("aggregates") or {}
@@ -1316,7 +1326,7 @@ async def _inventory_content(
     vertical = company.get("settings", {}).get("vertical", "") if isinstance(company.get("settings"), dict) else ""
 
     category_counts = valuation.get("category_counts", {})
-    count_by_status = valuation.get("count_by_status", {})
+    total_scoped = valuation.get("total_scoped_count", sum(category_counts.values()))
     active_cat = p.get("category", "")
     eff_schema, visible_cols, table_args = _inventory_table(
         p, items, schema, cat_schemas, col_prefs, company, locations, units,
@@ -1328,8 +1338,10 @@ async def _inventory_content(
     extra_params = urlencode(_base_state(p_with_cols))
     total_items = valuation.get("item_count", 0)
 
-    cards = Div(_inventory_status_cards(count_by_status, p.get("status", ""), vertical, p, lang=lang,
-                                        currency=currency, cost_by_status=valuation.get("cost_by_status")),
+    cards = Div(_inventory_status_cards(valuation.get("card_counts", {}), p.get("status", ""), vertical, p, lang=lang,
+                                        listed=total_scoped, sold_total=sold_total,
+                                        sold_total_missing=sold_total_missing, currency=currency,
+                                        card_costs=valuation.get("card_costs"), listed_cost=valuation.get("cost_total")),
                 id="inventory-cards")
     filters = _inventory_filters(p, category_counts, category_label_map, locations, lang)
     columns = Div(_column_manager(eff_schema, active_cat, visible_cols, col_prefs.get("inventory")),
@@ -1606,6 +1618,7 @@ def setup_routes(app):
         lang = get_lang(request)
         return await base_shell(
             _import_page_header(),
+            await running_import_note(request, "/inventory/import"),
             _import_upload_form(),
             title=page_title("page.import_inventory"),
             nav_active="inventory",
@@ -1640,6 +1653,8 @@ def setup_routes(app):
             media_type="text/csv",
             headers={"Content-Disposition": "attachment; filename=items_template.csv"},
         )
+
+    table_sender("/inventory/import/preview", "import_export_data")
 
     @app.post("/inventory/import/preview")
     async def inventory_import_preview(request: Request):
@@ -1695,6 +1710,7 @@ def setup_routes(app):
                 col_labels=_import_field_labels(price_lists, cat_schemas),
                 mutex_groups=item_price_mutex_groups(price_lists),
                 skip_cols=spec.skip_cols,
+                custom_fields=True,
             ),
             title=page_title("page.import_inventory"),
             nav_active="inventory",
@@ -1764,6 +1780,7 @@ def setup_routes(app):
                     col_labels=_import_field_labels(price_lists, cat_schemas),
                     mutex_groups=item_price_mutex_groups(price_lists),
                     skip_cols=spec.skip_cols,
+                    custom_fields=True,
                 ),
                 title=page_title("page.import_inventory"),
                 nav_active="inventory",
@@ -1776,7 +1793,8 @@ def setup_routes(app):
         cols = list(dict.fromkeys([*(remapped_cols or spec.cols), *(k for row in rows for k in row)]))
 
         # The mapped rows become the import's draft; every later step reads it.
-        draft = {"upsert": False, "decisions": {}, "source": uploaded.get("source") or {}}
+        draft = {"upsert": False, "decisions": {}, "source": uploaded.get("source") or {},
+                 "notes": uploaded.get("notes") or []}
         csv_ref = await stash_import_csv(token, _rows_to_csv(rows, cols), draft)
         return RedirectResponse(f"/inventory/import/draft/{csv_ref}", status_code=303)
 
@@ -1819,21 +1837,25 @@ def setup_routes(app):
             return _import_upload_form(error=t("inventory.csv_expired"))
         if "revision" not in form:
             return await _item_import_review(token, csv_ref)
+        saved = await _save_review(token, form, csv_ref, loaded)
+        return await _item_import_review(
+            token, csv_ref, notice="" if saved else t("inventory.import_draft_changed"),
+        )
+
+    async def _save_review(token: str, form, csv_ref: str, loaded: tuple[str, dict, int]) -> int | None:
+        """Save what the submitted review changed; None when the draft changed since it was shown."""
         rows, cols, draft, _revision = _draft_rows(loaded)
         rows = _apply_fixes(form, rows, cols)
-        draft = {**draft, "upsert": form.get("upsert") == "1", "decisions": {
-            "exclude": form.getlist("exclude"),
-            "import_summary": form.getlist("import_summary"),
-            "separate_lots": form.getlist("separate_lots"),
-        }}
+        draft = {**draft, "upsert": form.get("upsert") == "1", "decisions": reviewed_decisions(form, draft.get("decisions") or {})}
+        return await _save_draft(token, form, csv_ref, rows, cols, draft)
+
+    async def _save_draft(token: str, form, csv_ref: str, rows: list[dict], cols: list[str], draft: dict) -> int | None:
+        """Save the draft at the revision the form was shown; None when it changed since."""
         try:
             submitted = int(str(form.get("revision") or ""))
         except ValueError:
             submitted = -1
-        saved = await save_import_draft(token, csv_ref, _rows_to_csv(rows, cols), draft, submitted)
-        return await _item_import_review(
-            token, csv_ref, notice="" if saved else t("inventory.import_draft_changed"),
-        )
+        return await save_import_draft(token, csv_ref, _rows_to_csv(rows, cols), draft, submitted)
 
     @app.post("/inventory/import/use-category")
     async def inventory_import_use_category(request: Request):
@@ -1854,11 +1876,7 @@ def setup_routes(app):
         if folded and use and use.casefold() == folded:
             rows = [{**r, "category": use} if str(r.get("category") or "").strip().casefold() == folded else r
                     for r in rows]
-        try:
-            submitted = int(str(form.get("revision") or ""))
-        except ValueError:
-            submitted = -1
-        saved = await save_import_draft(token, csv_ref, _rows_to_csv(rows, cols), draft, submitted)
+        saved = await _save_draft(token, form, csv_ref, rows, cols, draft)
         return await _item_import_review(
             token, csv_ref, notice="" if saved else t("inventory.import_draft_changed"),
         )
@@ -1895,6 +1913,8 @@ def setup_routes(app):
         return Response("", headers={"HX-Redirect": "/inventory"})
 
     @app.post("/inventory/import/confirm")
+    @background_import(home="/inventory", base="/inventory/import", title_key="page.import_inventory",
+                       nav_active="inventory")
     async def inventory_import_confirm(request: Request):
         token = _token(request)
         if not token:
@@ -1907,8 +1927,19 @@ def setup_routes(app):
         loaded = await load_import_draft(token, csv_ref)
         if loaded is None:
             return _import_upload_form(error=t("inventory.csv_expired"))
-        rows, _cols, draft, _revision = _draft_rows(loaded)
         preview_hash = str(form.get("preview_hash") or "")
+        if form.get("exclude_blocked"):
+            reviewed = await _save_review(token, form, csv_ref, loaded)
+            loaded = await load_import_draft(token, csv_ref) or loaded
+            try:
+                plan = await _item_import_plan(token, *_draft_rows(loaded)[::2]) if reviewed else {}
+            except APIError as e:
+                return _item_import_api_error(e)
+            if not reviewed or plan.get("errors"):
+                return await _item_import_review(token, csv_ref,
+                                                 notice="" if reviewed else t("inventory.import_draft_changed"))
+            preview_hash = str(plan["preview_hash"])
+        rows, _cols, draft, _revision = _draft_rows(loaded)
         if not preview_hash:
             return await _item_import_review(token, csv_ref)
 
@@ -1928,14 +1959,16 @@ def setup_routes(app):
                 return await _item_import_review(
                     token, csv_ref, notice=t("inventory.import_review_changed") if stale else "",
                 )
-            return _item_import_api_error(e)
+            stopped = api.error_message(e) if api.error_code(e) == "import_stopped" else ""
+            return _item_import_api_error(e, stopped or api.import_uncertain(e, len(rows), len(rows)))
 
-        await discard_import_csv(token, form, result)
+        read = discard_import_csv(form, result)
         created = int(result.get("created", 0) or 0)
         updated = int(result.get("updated", 0) or 0)
         already = int(result.get("already_imported", 0) or 0)
         batch_id = str(result.get("batch_id") or "")
         extra = Div(
+            read_notes(result.get("notes") or []),
             P(t("inventory.import_already_imported"), cls="flash flash--info")
             if already and not created and not updated else "",
             Button(t("inventory.import_undo"), cls="btn btn--secondary",
@@ -1946,6 +1979,7 @@ def setup_routes(app):
             cls="flex-col gap-sm mt-sm",
         )
         return import_result_panel(
+            read=read,
             created=created,
             skipped=int(result.get("skipped", 0) or 0) - already,
             updated=updated,
@@ -1955,6 +1989,7 @@ def setup_routes(app):
             import_more_href="/inventory/import",
             has_mapping=True,
             extra=extra,
+            left_out=[int(n) for n in decisions.get("exclude") or []],
         )
 
     # ── Blank-create: /inventory/create-blank ──────────────────────────────────
@@ -3856,7 +3891,7 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
             return Div(P(str(e.detail), cls="flash flash--warning"))
 
         if preview.get("cannot_split"):
-            return Div(P(t("inventory.cannot_split_one_piece"), cls="flash flash--warning"))
+            return Div(P(preview.get("reason") or t("inventory.cannot_split_one_piece"), cls="flash flash--warning"))
 
         return _split_table_form(
             preview,
@@ -3908,14 +3943,13 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
         child_sku = child_sku_input or orig_sku   # display value for the message / filter below
 
         # Optional weight/pieces overrides from preview form
-        # mother_qty/mother_weight: present when user manually edited the mother parcel in the preview.
+        # mother_qty: present when the user counted the mother parcel in the preview.
         # Pass through to API so the server uses the user's value directly rather than computing
         # parent_qty - child_qty (which would ignore the user's explicit override).
         try:
             child_weight = _opt_float_field(form, "child_weight")
             child_pieces = _opt_float_field(form, "child_pieces")
             mother_qty_override = _opt_float_field(form, "mother_qty")
-            mother_weight_override = _opt_float_field(form, "mother_weight")
         except ValueError as refused:
             return Div(P(api.typed_refusal(refused, t("inventory.invalid_numeric_input")), cls="flash flash--warning"), id="bulk-action-result")
 
@@ -3925,31 +3959,24 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
             if parent_pieces_val is not None and child_pieces >= parent_pieces_val:
                 return Div(P(t("inventory.child_pieces_too_high", child=int(child_pieces), parent=int(parent_pieces_val)), cls="flash flash--warning"), id="bulk-action-result")
 
-        child: dict = {"quantity": child_qty}
-        if child_sku_input:
-            child["sku"] = child_sku_input
-        if child_weight is not None:
-            child["weight"] = child_weight
-        if child_pieces is not None:
-            child["attributes"] = {"pieces": child_pieces}
-
-        split_payload: dict = {"children": [child]}
+        split_payload: dict = {"children": [_split_child(child_qty, child_weight, child_pieces, child_sku_input)]}
         if mother_qty_override is not None:
             split_payload["mother_qty"] = mother_qty_override
-        if mother_weight_override is not None:
-            split_payload["mother_weight"] = mother_weight_override
 
         try:
-            await api.split_item(token, eid, split_payload)
+            result = await api.split_item(token, eid, split_payload)
         except APIError as e:
             return Div(P(str(e.detail), cls="flash flash--error"), id="bulk-action-result")
 
+        notice = refusal_text(result.get("notices") or [])
         remaining_qty = mother_qty_override if mother_qty_override is not None else (current_qty - child_qty)
         exact_skus = f"{quote(orig_sku)},{quote(child_sku)}"
         return _bulk_destructive_success(
             request,
             t("inventory.split_success", orig=orig_sku, remaining=remaining_qty, child=child_sku, child_qty=child_qty),
             f"?skus={exact_skus}&status=all",
+            kind="warning" if notice else "success",
+            notice=notice,
         )
 
     @app.get("/api/items/bulk/transform-preview")
@@ -4687,13 +4714,7 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
         if qty <= 0:
             return Div(Span(t("inv.quantity_must_be_greater_than_0"), cls="flash flash--error"), id="item-action-error")
         try:
-            # Reduce item quantity
-            item = await api.get_item(token, entity_id)
-            current_qty = float(item.get("quantity", 0) or 0)
-            new_qty = max(0.0, current_qty - qty)
-            await api.adjust_item(token, entity_id, new_qty)
-            # Log the return event on the item
-            # Note: the source doc tracking for returns will be enhanced in future
+            await api.return_item_to_vendor(token, entity_id, qty, reason, **submitted_operation_key(form))
         except APIError as e:
             return Div(Span(str(e.detail), cls="flash flash--error"), id="item-action-error")
         return Response("", status_code=204, headers={"HX-Redirect": f"/inventory/{entity_id}"})
@@ -4763,11 +4784,11 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
         if len(children) < 1:
             return Div(Span(t("inv.enter_at_least_one_split_quantity"), cls="flash flash--error"), id="item-action-error")
         try:
-            await api.split_item(token, entity_id, {"children": children})
+            result = await api.split_item(token, entity_id, {"children": children})
         except APIError as e:
             return Div(Span(str(e.detail), cls="flash flash--error"), id="item-action-error")
         redirect = f"/inventory?q={quote(orig_sku)}" if orig_sku else f"/inventory/{entity_id}"
-        return Response("", status_code=204, headers={"HX-Redirect": redirect})
+        return _split_redirect(redirect, result)
 
     @app.post("/api/items/{entity_id}/split-inline")
     async def item_split_inline(request: Request, entity_id: str):
@@ -4776,86 +4797,53 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
         if not token:
             return Response("", status_code=401, headers={"HX-Redirect": "/login"})
         form = await request.form()
-        qty_raws = [v.strip() for v in form.getlist("child_qty") if v.strip()]
-        if not qty_raws:
-            return Span(t("inv.invalid_split_quantity"), cls="flash flash--error", id="item-action-error")
-        children_qtys: list[float] = []
-        for raw in qty_raws:
-            try:
-                q = api.typed_amount(raw)
-            except (ValueError, TypeError) as refused:
-                return Span(api.typed_refusal(refused, t("inv.invalid_split_quantity")), cls="flash flash--error", id="item-action-error")
-            if q <= 0:
-                return Span(t("inv.split_quantity_must_be_greater_than_0"), cls="flash flash--error", id="item-action-error")
-            children_qtys.append(q)
+        bad_qty, bad_number = t("inv.invalid_split_quantity"), t("inventory.invalid_numeric_input")
+        children: list[dict] = []
+        try:
+            for raw_qty, raw_weight, raw_pieces in zip_longest(
+                    *(form.getlist(field) for field in ("child_qty", "child_weight", "child_pieces")), fillvalue=""):
+                bad = bad_number
+                weight, pieces = _opt_float(raw_weight), _opt_float(raw_pieces)
+                if not raw_qty.strip() and not weight and not pieces:
+                    continue  # a row left empty
+                bad = bad_qty
+                qty = api.typed_amount(raw_qty.strip())
+                if qty <= 0:
+                    return Span(t("inv.split_quantity_must_be_greater_than_0"), cls="flash flash--error", id="item-action-error")
+                children.append(_split_child(qty, weight, pieces))
+        except ValueError as refused:
+            return Span(api.typed_refusal(refused, bad), cls="flash flash--error", id="item-action-error")
+        if not children:
+            return Span(bad_qty, cls="flash flash--error", id="item-action-error")
         try:
             item = await api.get_item(token, entity_id)
         except APIError as e:
             return Span(str(e.detail), cls="flash flash--error", id="item-action-error")
         orig_sku = str(item.get("sku", "") or "")
-        sell_by = str(item.get("sell_by") or "piece")
-        from celerp.services.units import DEFAULT_UNITS
-        _default_umap = {u["name"]: u for u in DEFAULT_UNITS}
-        # Optional complement fields (one value per row; may be empty)
-        comp_weights  = form.getlist("child_weight")
-        comp_pieces_l = form.getlist("child_pieces")
-        # Split children keep the parent SKU (same product; a distinct lot by barcode /
-        # entity_id) — omit the SKU and let split_item resolve it to the parent's.
-        children: list[dict] = []
-        for idx, qty in enumerate(children_qtys):
-            child: dict = {"quantity": qty}
-            # Attach complement if provided for this row
-            if is_pieces_unit(sell_by, _default_umap) and idx < len(comp_weights):
-                raw_w = (comp_weights[idx] or "").strip()
-                if raw_w:
-                    try:
-                        _apply_complement(child, sell_by, api.typed_amount(raw_w), _default_umap)
-                    except ValueError as refused:
-                        return Span(api.typed_refusal(refused, t("inventory.invalid_numeric_input")), cls="flash flash--error", id="item-action-error")
-            elif is_weight_unit(sell_by, _default_umap) and idx < len(comp_pieces_l):
-                raw_p = (comp_pieces_l[idx] or "").strip()
-                if raw_p:
-                    try:
-                        _apply_complement(child, sell_by, api.typed_amount(raw_p), _default_umap)
-                    except ValueError as refused:
-                        return Span(api.typed_refusal(refused, t("inventory.invalid_numeric_input")), cls="flash flash--error", id="item-action-error")
-            children.append(child)
-        # mother_qty/mother_weight: present when the user edited the mother parcel directly.
+        # mother_qty: present when the user counted the mother parcel.
         # Forward so the server uses the explicit value rather than deriving parent - children.
         split_payload: dict = {"children": children}
         try:
             mother_qty_override = _opt_float_field(form, "mother_qty")
-            mother_weight_override = _opt_float_field(form, "mother_weight")
         except ValueError as refused:
             return Span(api.typed_refusal(refused, t("inventory.invalid_numeric_input")), cls="flash flash--error", id="item-action-error")
         if mother_qty_override is not None:
             split_payload["mother_qty"] = mother_qty_override
-        if mother_weight_override is not None:
-            split_payload["mother_weight"] = mother_weight_override
         try:
-            await api.split_item(token, entity_id, split_payload)
+            result = await api.split_item(token, entity_id, split_payload)
         except APIError as e:
             return Span(str(e.detail), cls="flash flash--error", id="item-action-error")
-        return _split_redirect(orig_sku, [])   # children share the parent SKU
+        return _split_redirect(_split_lots_url(orig_sku), result)
 
-    def _split_redirect(orig_sku: str, child_skus: list[str]) -> Response:
-        """Build the HX-Redirect response after a successful split."""
-        from urllib.parse import quote as _quote
-        skus_param = ",".join(_quote(s) for s in [orig_sku] + child_skus)
-        redirect = f"/inventory?skus={skus_param}&status=all" if orig_sku else "/inventory"
-        return Response("", status_code=204, headers={"HX-Redirect": redirect})
+    def _split_lots_url(orig_sku: str) -> str:
+        """The list of a split item's lots, which share its SKU."""
+        return f"/inventory?skus={quote(orig_sku)}&status=all" if orig_sku else "/inventory"
 
-    def _apply_complement(child: dict, sell_by: str, complement: float, unit_map: dict) -> None:
-        """Attach the complement field to a split child dict based on the item's sell_by unit.
-
-        weight-unit items carry pieces as the complement, sent as typed in the child's attributes
-        as the bulk split sends them, so the server's one pieces reader refuses a count that is
-        not whole; piece-unit items carry weight. Mutates child in place.
-        """
-        if is_weight_unit(sell_by, unit_map):
-            child["attributes"] = {"pieces": complement}
-        elif is_pieces_unit(sell_by, unit_map):
-            child["weight"] = complement
+    def _split_redirect(url: str, result: dict) -> Response:
+        """Open ``url`` after a split; what the split's ``notices`` say stays there until dismissed."""
+        notice = refusal_text(result.get("notices") or [])
+        return Response("", status_code=204, headers={
+            "HX-Redirect": url, **(toast_header(notice, "warning", persist=True) if notice else {})})
 
     @app.post("/api/items/{entity_id}/batch-split")
     async def item_batch_split(request: Request, entity_id: str):
@@ -4896,20 +4884,15 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
                 complement = api.typed_amount(raw_comp)
             except ValueError as refused:
                 return Span(api.typed_refusal(refused, t("inventory.invalid_numeric_input")), cls="flash flash--error", id="item-action-error")
-        children: list[dict] = []
-        sell_by = item.get("sell_by") or "piece"
         from celerp.services.units import DEFAULT_UNITS
-        _default_umap = {u["name"]: u for u in DEFAULT_UNITS}
-        for _ in range(batch_count):
-            child: dict = {"quantity": batch_qty}   # keeps the parent SKU (split_item default)
-            if complement is not None:
-                _apply_complement(child, sell_by, complement, _default_umap)
-            children.append(child)
+        by_weight = is_weight_unit(item.get("sell_by") or "piece", {u["name"]: u for u in DEFAULT_UNITS})
+        weight, pieces = (None, complement) if by_weight else (complement, None)
+        children = [_split_child(batch_qty, weight, pieces) for _ in range(batch_count)]
         try:
-            await api.split_item(token, entity_id, {"children": children})
+            result = await api.split_item(token, entity_id, {"children": children})
         except APIError as e:
             return Span(str(e.detail), cls="flash flash--error", id="item-action-error")
-        return _split_redirect(orig_sku, [])   # children share the parent SKU
+        return _split_redirect(_split_lots_url(orig_sku), result)
 
     @app.post("/api/items/{entity_id}/duplicate")
     async def item_duplicate(request: Request, entity_id: str):
@@ -4959,33 +4942,28 @@ function celerpPrintLabel(link, ev, entityId, templateId) {
             return files_error(str(e.detail), e.status)
         return _item_files_section(entity_id, item, show_preview=True)
 
-    @app.post("/items/{entity_id}/files/{file_id}/tag")
-    async def item_tag_file(request: Request, entity_id: str, file_id: str):
+    async def _item_file_edit(request: Request, entity_id: str, file_id: str, save, field: str):
+        """One edit to an item's file: ``save`` stores the form's ``field`` on it, and the
+        files section comes back as it now stands."""
         token = _token(request)
         if not token:
             return files_session_expired()
         form = await request.form()
-        tag = str(form.get("document_tag", ""))
+        value = str(form.get(field, ""))
         try:
-            await api.tag_item_file(token, entity_id, file_id, tag)
+            await save(token, entity_id, file_id, value)
             item = await api.get_item(token, entity_id)
         except APIError as e:
             return files_error(str(e.detail), e.status)
         return _item_files_section(entity_id, item, show_preview=True)
 
+    @app.post("/items/{entity_id}/files/{file_id}/tag")
+    async def item_tag_file(request: Request, entity_id: str, file_id: str):
+        return await _item_file_edit(request, entity_id, file_id, api.tag_item_file, "document_tag")
+
     @app.post("/items/{entity_id}/files/{file_id}/description")
     async def item_describe_file(request: Request, entity_id: str, file_id: str):
-        token = _token(request)
-        if not token:
-            return files_session_expired()
-        form = await request.form()
-        description = str(form.get("description", ""))
-        try:
-            await api.describe_item_file(token, entity_id, file_id, description)
-            item = await api.get_item(token, entity_id)
-        except APIError as e:
-            return files_error(str(e.detail), e.status)
-        return _item_files_section(entity_id, item, show_preview=True)
+        return await _item_file_edit(request, entity_id, file_id, api.describe_item_file, "description")
 
     @app.post("/items/{entity_id}/files/{file_id}/hero")
     async def item_set_file_hero(request: Request, entity_id: str, file_id: str):
@@ -5197,15 +5175,18 @@ def _bulk_toolbar(locations: list[dict], p: dict | None = None, total_items: int
     action_options.append(Option(t("inv.archive"), value="archive"))
     if role_has_permission(settings or {}, role, "edit_documents"):
         action_options.append(Option(t("inv.writeoff"), value="write_off"))
-    action_options.append(Option(t("inv.expire"), value="expire"))
+    # Expire answers for the whole selection, so one row it cannot take turns it off, with that
+    # row's reason (updateBulkToolbar).
+    action_options.append(Option(t("inv.expire"), value="expire", data_label=t("inv.expire"),
+                                 data_blocked_label=t("inventory.expire_blocked")))
     if role_has_permission(settings or {}, role, "edit_inventory"):
         action_options.append(Option(t("inv.duplicate"), value="duplicate"))
     # Restore only shown when viewing archived/expired items
     active_status = (p or {}).get("status", "")
     if active_status in ("archived", "expired"):
-        action_options.append(Option(t("inv.restore"), value="restore"))
+        action_options.append(Option(t("btn.restore"), value="restore"))
     if active_status == "deleted" and role_has_permission(settings or {}, role, "adjust_inventory"):
-        action_options.append(Option(t("inv.restore"), value="restore_deleted"))
+        action_options.append(Option(t("btn.restore"), value="restore_deleted"))
     # JS shows/hides these three based on the actual checked rows' statuses (updateBulkToolbar).
     # On the demo items list, which the dashboard's "Remove demo items" link opens, Delete
     # removes the untouched samples in any status, so it stays shown there.
@@ -5470,6 +5451,10 @@ _DEFAULT_STATUS_TABS: list[tuple[str, str]] = [
     ("archived", "chip.archived"), ("deleted", "chip.deleted"), ("all", "doc.all"),
 ]
 
+# The name of each status some vertical has a tab for.
+_STATUS_LABEL_KEYS: dict[str, str] = {s: key for tabs in _VERTICAL_STATUS_TABS.values() for s, key in tabs if s}
+_STATUS_LABEL_KEYS["disposed"] = "enum.item_status.disposed"  # opened from the side menu, never a tab
+
 # Status card definitions (status_key, label_key, color) per vertical; the label
 # key is resolved with t() at render so the active request language wins.
 _VERTICAL_STATUS_CARDS: dict[str, list[tuple[str, str, str]]] = {
@@ -5586,42 +5571,38 @@ _STATUS_VIEW_TITLES = {"sold": "nav.sold_inventory", "archived": "nav.archived_i
                        "disposed": "nav.disposed_inventory"}
 
 
-def _inventory_status_cards(count_by_status: dict, active_status: str, vertical: str = "", p: dict | None = None, lang: str = "en",
-                            currency: str | None = None, cost_by_status: dict | None = None) -> FT:
-    """Status cards driven by backend count_by_status dict (scoped to active category/status filter).
-    Each card also shows its stock value at cost (GEN-095), from cost_by_status, which the API
-    sends only to a role that may see costs; without it the cards show their counts alone.
+def _inventory_status_cards(card_counts: dict, active_status: str, vertical: str = "", p: dict | None = None, lang: str = "en",
+                            listed: int = 0, sold_total: float | None = None, sold_total_missing: int = 0,
+                            currency: str | None = None, card_costs: dict | None = None, listed_cost=None) -> FT:
+    """Status cards driven by the backend card_counts: each card counts the list it opens, and
+    shows that list's stock value at cost (GEN-095) from card_costs, which the API sends only to
+    a role that may see costs; without it the cards show their counts alone.
 
-    When a specific status filter is active (sold/archived/etc.), shows a single
-    Total card with the count and value of that filtered view instead of the
-    available/reserved breakdown (which would all be 0 and is meaningless); Sold,
-    Archived and Disposed read alike (INV-036).
+    The cards stay while any status is open. A chosen status without a card of its own (sold,
+    archived, several at once) is added as the last card, with the ``listed`` row count and
+    ``listed_cost``, the cost of those rows. On the sold view that card carries instead the
+    realized money total of the whole filtered set (sold_total) and says how many rows have no price.
     """
-    # Strip skus/tax_codes/q: clicking a status card is a catalog navigation action and should
-    # clear any transient item-specific filters (post-split/merge result views etc.)
-    base_state = {k: v for k, v in _base_state(p or {}).items() if k not in ("status", "skus", "tax_codes", "q")}
+    # A card opens what it counts: the same search and filters, with the card's status.
+    base_state = {k: v for k, v in _base_state(p or {}).items() if k != "status"}
     base_url = "/inventory" + (f"?{urlencode(base_state)}" if base_state else "")
 
-    # When viewing a specific hidden/archived status, the available/reserved card
-    # defs are irrelevant. Show a single total card instead.
-    _HIDDEN = {"sold", "archived", "merged", "expired", "disposed"}
-    if active_status and active_status not in ("", "all"):
-        card = {"label": t("chip.total", lang), "count": sum(count_by_status.values()), "status": active_status,
-                "color": "gray", **({"total": money_total(cost_by_status.values())} if cost_by_status is not None else {})}
-        # Its one card, selected: an All card here would count this view yet lead back to the
-        # whole inventory.
-        return status_cards([card], base_url, active_status, currency=currency, show_all_card=False)
+    def at_cost(value) -> dict:
+        return {} if card_costs is None else {"total": to_decimal(value), "total_label": t("inventory.at_cost", lang)}
 
-    _CARD_DEFS = _vertical_status_card_defs(vertical)
+    costs = card_costs or {}
     cards = [
-        {"label": t(label_key, lang), "count": count_by_status.get(key, 0), "status": key, "color": color,
-         **({"total": to_decimal(cost_by_status.get(key))} if cost_by_status is not None else {})}
-        for key, label_key, color in _CARD_DEFS
+        {"label": t(label_key, lang), "count": card_counts.get(key, 0), "status": key, "color": color,
+         **at_cost(costs.get(key))}
+        for key, label_key, color in [("", "inventory.all_but_past", "blue"), *_vertical_status_card_defs(vertical)]
     ]
-    # The All card counts and values what the cards after it count and value.
-    every = {"label": t("doc.all", lang), "count": sum(c["count"] for c in cards), "status": "", "color": "blue",
-             **({"total": money_total(c["total"] for c in cards)} if cost_by_status is not None else {})}
-    return status_cards([every, *cards], base_url, active_status or None, currency=currency, show_all_card=False)
+    if active_status and active_status not in {c["status"] for c in cards}:
+        label = t(_STATUS_LABEL_KEYS.get(active_status, "chip.total"), lang)
+        if sold_total is not None and sold_total_missing:
+            label += " (" + t("inventory.sold_without_price", lang, n=sold_total_missing) + ")"
+        cards.append({"label": label, "count": listed, "status": active_status, "color": "gray",
+                      **({"total": sold_total} if sold_total is not None else at_cost(listed_cost))})
+    return status_cards(cards, base_url, active_status or None, currency=currency, show_all_card=False)
 
 
 def _inventory_empty_state(p: dict, settings: dict, role: str) -> FT:
@@ -7445,8 +7426,6 @@ def _recipe_section(entity_id: str, item: dict, items: list[dict], currency: str
         cls="data-table",
     )
 
-    has_recipe = bool((item.get("recipe") or {}).get("components"))
-
     # Mark-to-market is automatic: changing a component's cost recosts every item that uses it
     # (see the inventory pricing endpoint + manufacturing set_item_recipe), so there is no
     # manual "re-cost dependents" control here.
@@ -7498,7 +7477,7 @@ def _recipe_section(entity_id: str, item: dict, items: list[dict], currency: str
             Div(
                 Label(t("inventory.output_qty_label"), For="output_qty"),
                 Input(type="number", id="output_qty", name="output_qty",
-                      value=f"{float(recipe.get('output_qty', 1)):g}", min="0.001", step="any", cls="form-input cell--number", **_save),
+                      value=plain_number(float(recipe.get('output_qty', 1))), min="0.001", step="any", cls="form-input cell--number", **_save),
                 P(t("inventory.unit_cost_formula"), cls="hint"),
                 cls="doc-section recipe-block",
             ),
@@ -7541,7 +7520,7 @@ def _production_block(entity_id: str, item: dict, hub: dict, cur: str,
             Td(A(d.get("doc_number") or d.get("doc_id"), href=safe_url(doc_href(d.get("doc_id"))), cls="table-link")),
             Td(doc_type_label(d.get("doc_type") or "")),
             Td(d.get("contact_name") or EMPTY),
-            Td(f"{float(d.get('quantity', 0)):g}", cls="cell--number"),
+            Td(plain_number(float(d.get('quantity', 0))), cls="cell--number"),
             Td(d.get("due") or EMPTY, cls="cell--center"),
             Td(_coverage_badge(d["coverage"]) if d.get("coverage") else EMPTY, cls="cell--center"),
             cls="data-row",
@@ -7578,16 +7557,21 @@ def _production_block(entity_id: str, item: dict, hub: dict, cur: str,
         if status == "planned":
             opts.append(Option(t("btn.start"), value="start"))
         if status == "in_progress":
-            opts += [Option(t("inventory.wo_complete"), value="complete"), Option(t("inventory.wo_hold"), value="hold")]
+            opts += [Option(t("inventory.wo_complete"), value="complete", data_confirm=t("inventory.wo_confirm_complete")),
+                     Option(t("inventory.wo_hold"), value="hold")]
         if status == "on_hold":
             opts.append(Option(t("btn.resume"), value="resume"))
         if status not in ("completed", "cancelled"):
             # Each step of a run can be taken back: its receipts, then the materials it holds.
-            opts += [Option(t("inventory.wo_undo_receipt", lot=r.get("sku") or r.get("lot_item_id")),
-                            value=f"undo:{r.get('lot_item_id')}") for r in run.get("receipts") or []]
+            for r in run.get("receipts") or []:
+                # Lots of one run share its product's SKU: the quantity and barcode tell them apart.
+                lot = (f"{r.get('sku') or r.get('lot_item_id')} × {plain_number(float(r.get('quantity') or 0))}"
+                       + (f" ({r['barcode']})" if r.get("barcode") else ""))
+                opts.append(Option(t("inventory.wo_undo_receipt", lot=lot), value=f"undo:{r.get('lot_item_id')}",
+                                   data_confirm=t("inventory.wo_confirm_undo_receipt", lot=lot)))
             if any(float(i.get("issued_qty") or 0) > 0 for i in run.get("inputs") or []):
-                opts.append(Option(t("inventory.wo_return"), value="return"))
-            opts.append(Option(t("btn.cancel"), value="cancel"))
+                opts.append(Option(t("inventory.wo_return"), value="return", data_confirm=t("inventory.wo_confirm_return")))
+            opts.append(Option(t("btn.cancel"), value="cancel", data_confirm=t("inventory.wo_confirm_cancel")))
         if status == "completed":
             opts.append(Option(t("btn.reopen"), value="reopen"))
         if len(opts) == 1:  # a cancelled run - no further actions
@@ -7602,15 +7586,15 @@ def _production_block(entity_id: str, item: dict, hub: dict, cur: str,
     def _wo_extras(run: dict) -> list:
         """An in-progress run's extras as quantity inputs (prefilled with what is still to come),
         sent with its own row's Complete; a completed run's extras as received."""
-        rid, status = run.get("id"), run.get("status")
+        status = run.get("status")
         if status == "in_progress":
             return [Label(x.get("sku") or x["item_id"],
                           Input(type="number", name=f"{_EXTRA_FIELD}{x['item_id']}", min="0", step="any",
-                                value=f"{extra_to_receive(run, x['item_id']):g}", cls="form-input cell--number wo-extra-qty"),
+                                value=plain_number(extra_to_receive(run, x['item_id'])), cls="form-input cell--number wo-extra-qty"),
                           cls="wo-extra")
                     for x in run_outputs(run)]
         if status == "completed":
-            return [Span(f"{o.get('sku') or o['item_id']} {float(o.get('quantity') or 0):g}", cls="wo-extra hint")
+            return [Span(f"{o.get('sku') or o['item_id']} {plain_number(float(o.get('quantity') or 0))}", cls="wo-extra hint")
                     for o in run.get("actual_outputs") or [] if o.get("item_id")]
         return []
 
@@ -7627,7 +7611,7 @@ def _production_block(entity_id: str, item: dict, hub: dict, cur: str,
             Td(run_reference(rid), cls="wo-ref"),
             Td(_wo_source_cell(run)),
             Td(run.get("source_contact_name") or EMPTY),
-            Td(f"{qty:g}", cls="cell--number"),
+            Td(plain_number(qty), cls="cell--number"),
             Td(run.get("source_due") or (run.get("created_at") or "")[:10] or EMPTY, cls="cell--center"),
             Td(_wo_status_badge(status),
                # A run whose materials' value its history cannot prove moves nothing until reconciled.
@@ -8169,7 +8153,10 @@ from ui.routes.csv_import import (
     import_result_panel,
     plan_error_report_response,
     plan_review_panel,
+    read_notes,
+    reviewed_decisions,
     stage_tabular_upload,
+    running_import_note,
     upload_form as _csv_upload_form,
     validate_column_mapping,
 )
@@ -8184,7 +8171,9 @@ def _import_operation_key(rows: list[dict], upsert: bool) -> str:
     return f"ui-import:{fingerprint}"
 
 
-def _item_import_api_error(e: APIError):
+def _item_import_api_error(e: APIError, uncertain: str = ""):
+    """The page for an import the API failed; ``uncertain`` (api.import_uncertain) is what it
+    says when the rows were sent and may have been saved."""
     if e.status == 401:
         return import_abort_panel(
             message=t("error.session_expired"),
@@ -8193,7 +8182,7 @@ def _item_import_api_error(e: APIError):
             has_mapping=True,
         )
     return import_abort_panel(
-        message=t("inventory.import_failed", detail=e.detail),
+        message=uncertain or t("inventory.import_failed", detail=e.detail),
         import_more_href="/inventory/import",
         back_href="/inventory",
         has_mapping=True,
@@ -8236,6 +8225,7 @@ async def _item_import_review(token: str, csv_ref: str, *, notice: str = ""):
     try:
         plan = await _item_import_plan(token, rows, draft)
         price_lists = await api.get_price_lists(token)
+        units = await api.get_units(token) if plan.get("unit_choices") else []
     except APIError as e:
         return _item_import_api_error(e)
     col_labels = {
@@ -8253,13 +8243,15 @@ async def _item_import_review(token: str, csv_ref: str, *, notice: str = ""):
         upsert=bool(draft.get("upsert")),
         upsert_label=t("inventory.upsert_sku_barcode"),
         plan=plan,
+        units=[u["name"] for u in units],
         review_action="/inventory/import/review",
         confirm_action="/inventory/import/confirm",
         error_report_action="/inventory/import/errors",
         cancel_action="/inventory/import/cancel",
         upload_href="/inventory/import",
         notice=notice,
-        extra=Div(_import_category_warnings(plan.get("category_warnings") or [], csv_ref, revision),
+        extra=Div(read_notes(draft.get("notes") or []),
+                  _import_category_warnings(plan.get("category_warnings") or [], csv_ref, revision),
                   _import_cost_changes(plan.get("cost_changes") or [])),
     )
 
@@ -8506,6 +8498,10 @@ def _advanced_panel(entity_id: str, item: dict, split_preview: dict | None = Non
     sell_by = item.get("sell_by") or "piece"
     # Splittable only when the server preview resolved and the parcel can be carved.
     can_split = bool(allow_splitting and split_preview and not split_preview.get("cannot_split"))
+    if not allow_splitting:
+        split_refusal = t("inv.splitting_disabled_hint")
+    else:
+        split_refusal = (split_preview or {}).get("reason") or t("inventory.cannot_split_one_piece")
     if can_split:
         sell_by_label = sell_by.capitalize()
         # Batch Split reuses the unit classification for its optional complement field.
@@ -8595,12 +8591,10 @@ def _advanced_panel(entity_id: str, item: dict, split_preview: dict | None = Non
             ), data_split_mode="batch", hidden=True),
             cls="action-card split-control",
         )
-    elif not allow_splitting:
-        split_card = None
     else:
         split_card = Div(
             Strong(icon("scissors"), " ", t("inv.u2702_split"), cls="action-card-title"),
-            P((split_preview or {}).get("reason") or t("inventory.cannot_split_one_piece"), cls="action-card-hint"),
+            P(split_refusal, cls="action-card-hint"),
             cls="action-card action-card--disabled",
         )
 
@@ -8653,7 +8647,7 @@ def _advanced_panel(entity_id: str, item: dict, split_preview: dict | None = Non
 
     restore_card = Div(
         Form(
-            Strong(t("inv.u21a9_restore"), cls="action-card-title"),
+            Strong(t("btn.restore"), cls="action-card-title"),
             Div(
                 Input(type="text", name="reason", placeholder=t("inventory.ph_reason"), cls="form-input form-input--sm"),
                 Button(t("btn.go"), type="submit", cls="btn btn--primary btn--xs"),
@@ -8674,7 +8668,7 @@ def _advanced_panel(entity_id: str, item: dict, split_preview: dict | None = Non
     elif item_status == "deleted":
         lifecycle_cards = [Div(
             Form(
-                Strong(t("inv.u21a9_restore"), cls="action-card-title"),
+                Strong(t("btn.restore"), cls="action-card-title"),
                 Div(Button(t("btn.go"), type="submit", cls="btn btn--primary btn--xs"), cls="action-card-row"),
                 P(t("inventory.restore_deleted_hint"), cls="action-card-hint"),
                 hx_post=f"/api/items/{entity_id}/restore-deleted",
@@ -8708,13 +8702,17 @@ def _advanced_panel(entity_id: str, item: dict, split_preview: dict | None = Non
 
     # Return to Vendor (conditional)
     rtv_card = ""
-    if item.get("consignment_flag") == "in" or item.get("source_doc"):
+    on_item_alone = (is_item_available(item) and current_qty > 0
+                     and role_has_permission(settings or {}, role, "adjust_inventory"))
+    if item.get("consignment_flag") == "in" or item.get("source_doc") or on_item_alone:
         rtv_card = Div(
             Form(
+                operation_key_input(),
                 Strong(t("inv.u21a9_return_to_vendor"), cls="action-card-title"),
                 Div(
                     Input(type="number", name="quantity", value=str(current_qty),
                           step="any", min="0", max=str(current_qty), cls="form-input form-input--sm"),
+                    Input(type="text", name="reason", placeholder=t("inventory.ph_reason"), cls="form-input form-input--sm"),
                     Button(t("btn.go"), type="submit", cls="btn btn--secondary btn--xs"),
                     cls="action-card-row",
                 ),
@@ -8761,7 +8759,7 @@ def _advanced_panel(entity_id: str, item: dict, split_preview: dict | None = Non
         P(t("inv.to_merge_items_select_multiple_from_the_inventory"), cls="form-hint"),
     ]
     return Div(
-        menu(t("inv.u2702_split"), t("inventory.tip_split"), split_card, wide=True) if split_card else "",
+        menu(t("inv.u2702_split"), t("inventory.tip_split"), split_card, wide=True),
         menu(t("inv.u0001f4cb_duplicate"), t("inventory.tip_duplicate"), duplicate_card),
         menu(t("btn.more"), t("inventory.tip_more"), *[m for m in more if m]),
         id="item-advanced-panel", cls="filter-group",

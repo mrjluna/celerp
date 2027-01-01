@@ -16,13 +16,9 @@ from __future__ import annotations
 
 from fasthtml.common import *
 
+from ui.assets import static_url
 from ui.components.cards import cell_edit_actions
-from ui.components.encode import js_value, static_url
-
-
-# Static asset paths (served by Starlette StaticFiles at /static/...)
-_CSS = static_url("vendor/intl-tel-input/intlTelInput.min.css")
-_JS  = static_url("vendor/intl-tel-input/intlTelInputWithUtils.min.js")
+from ui.components.encode import js_value
 
 
 def phone_head_items() -> list:
@@ -32,8 +28,8 @@ def phone_head_items() -> list:
     may render a phone edit cell.
     """
     return [
-        Link(rel="stylesheet", href=_CSS),
-        Script(src=_JS),
+        Link(rel="stylesheet", href=static_url("vendor/intl-tel-input/intlTelInput.min.css")),
+        Script(src=static_url("vendor/intl-tel-input/intlTelInputWithUtils.min.js")),
     ]
 
 

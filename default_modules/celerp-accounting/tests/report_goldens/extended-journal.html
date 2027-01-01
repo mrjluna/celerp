@@ -146,6 +146,7 @@
     for(var i=0;i<acts.length;i++){if(acts[i].value===val)return acts[i];}return null;}
   function runAction(bar,a){
     var t=table(bar);if(!t||!a)return;var ids=checkedIds(t);if(!ids.length)return;
+    // Always asked: what a row can take may have changed since the page was drawn.
     if(a.confirm){var q=a.confirm.replace('{n}',ids.length);a=Object.assign({},a,{confirm:null});
       celerpConfirm(q).then(function(yes){if(yes)runAction(bar,a);});return;}
     if(a.method==='open'){celerpOpen(a.url+(a.url.indexOf('?')>=0?'&':'?')+'ids='+encodeURIComponent(ids.join(',')),'_blank');return;}
@@ -241,6 +242,7 @@
     for(var i=0;i<acts.length;i++){if(acts[i].value===val)return acts[i];}return null;}
   function runAction(bar,a){
     var t=table(bar);if(!t||!a)return;var ids=checkedIds(t);if(!ids.length)return;
+    // Always asked: what a row can take may have changed since the page was drawn.
     if(a.confirm){var q=a.confirm.replace('{n}',ids.length);a=Object.assign({},a,{confirm:null});
       celerpConfirm(q).then(function(yes){if(yes)runAction(bar,a);});return;}
     if(a.method==='open'){celerpOpen(a.url+(a.url.indexOf('?')>=0?'&':'?')+'ids='+encodeURIComponent(ids.join(',')),'_blank');return;}
@@ -320,7 +322,7 @@
               <td>Manual</td>
               <td>--</td>
               <td>1120 Accounts Receivable</td>
-              <td class="cell--muted">Late delivery charge</td>
+              <td class="cell--muted cell--note">Late delivery charge</td>
               <td class="cell--mono">THB</td>
               <td class="cell--number">--</td>
               <td class="cell--number">--</td>
@@ -334,7 +336,7 @@
               <td>Manual</td>
               <td>--</td>
               <td>4100 Sales Revenue</td>
-              <td class="cell--muted">Late delivery charge</td>
+              <td class="cell--muted cell--note">Late delivery charge</td>
               <td class="cell--mono">THB</td>
               <td class="cell--number">--</td>
               <td class="cell--number">--</td>
@@ -351,7 +353,7 @@
 <a href="/docs/doc:<id>" class="drilldown-link">INV-<ref></a>              </td>
               <td>--</td>
               <td>1120 Accounts Receivable</td>
-              <td class="cell--muted">Auto JE for INV-<ref> finalized</td>
+              <td class="cell--muted cell--note">Auto JE for INV-<ref> finalized</td>
               <td class="cell--mono">THB</td>
               <td class="cell--number">--</td>
               <td class="cell--number">--</td>
@@ -366,7 +368,7 @@
 <a href="/docs/doc:<id>" class="drilldown-link">INV-<ref></a>              </td>
               <td>Widget</td>
               <td>4100 Sales Revenue</td>
-              <td class="cell--muted">Auto JE for INV-<ref> finalized</td>
+              <td class="cell--muted cell--note">Auto JE for INV-<ref> finalized</td>
               <td class="cell--mono">THB</td>
               <td class="cell--number">1</td>
               <td class="cell--number">฿30.00</td>
@@ -382,7 +384,7 @@
               <td>Manual</td>
               <td>--</td>
               <td>6200 Rent</td>
-              <td class="cell--muted">February rent</td>
+              <td class="cell--muted cell--note">February rent</td>
               <td class="cell--mono">THB</td>
               <td class="cell--number">--</td>
               <td class="cell--number">--</td>
@@ -396,7 +398,7 @@
               <td>Manual</td>
               <td>--</td>
               <td>1111 Default Bank Account (Checking)</td>
-              <td class="cell--muted">February rent</td>
+              <td class="cell--muted cell--note">February rent</td>
               <td class="cell--mono">THB</td>
               <td class="cell--number">--</td>
               <td class="cell--number">--</td>
@@ -413,7 +415,7 @@
 <a href="/docs/doc:<id>" class="drilldown-link">INV-<ref></a>              </td>
               <td>--</td>
               <td>1111 Default Bank Account (Checking)</td>
-              <td class="cell--muted">Auto JE for INV-<ref> payment</td>
+              <td class="cell--muted cell--note">Auto JE for INV-<ref> payment</td>
               <td class="cell--mono">THB</td>
               <td class="cell--number">--</td>
               <td class="cell--number">--</td>
@@ -428,7 +430,7 @@
 <a href="/docs/doc:<id>" class="drilldown-link">INV-<ref></a>              </td>
               <td>--</td>
               <td>1120 Accounts Receivable</td>
-              <td class="cell--muted">Auto JE for INV-<ref> payment</td>
+              <td class="cell--muted cell--note">Auto JE for INV-<ref> payment</td>
               <td class="cell--mono">THB</td>
               <td class="cell--number">--</td>
               <td class="cell--number">--</td>
@@ -445,7 +447,7 @@
 <a href="/docs/doc:<id>" class="drilldown-link">INV-<ref></a>              </td>
               <td>--</td>
               <td>1120 Accounts Receivable</td>
-              <td class="cell--muted">Auto JE for INV-<ref> finalized</td>
+              <td class="cell--muted cell--note">Auto JE for INV-<ref> finalized</td>
               <td class="cell--mono">THB</td>
               <td class="cell--number">--</td>
               <td class="cell--number">--</td>
@@ -460,7 +462,7 @@
 <a href="/docs/doc:<id>" class="drilldown-link">INV-<ref></a>              </td>
               <td>Widget</td>
               <td>4100 Sales Revenue</td>
-              <td class="cell--muted">Auto JE for INV-<ref> finalized</td>
+              <td class="cell--muted cell--note">Auto JE for INV-<ref> finalized</td>
               <td class="cell--mono">THB</td>
               <td class="cell--number">1</td>
               <td class="cell--number">฿100.00</td>
@@ -475,7 +477,7 @@
           <div id="journal-totals" class="valuation-bar">
 <span class="val-chip">Total Debit: ฿210.00</span><span class="val-chip">Total Credit: ฿210.00</span><span class="val-chip">Balanced <svg width="1em" height="1em" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span>          </div>
         </div>
-<span hidden aria-live="polite" data-n="{n} selected" data-sums="[]" class="doc-summary list-footer-selected"></span>        <nav class="pagination">
+<span hidden aria-live="polite" data-n="{n} selected" data-sums="[]" class="doc-summary list-footer-selected"></span>        <nav class="pagination" id="journal-pager">
 <select onchange='celerpPageSize(this,"","")' class="filter-select per-page-select"><option value="/reports/extended-journal?from=2026-01-01&amp;to=2026-03-31&amp;limit=25">25 per page</option><option value="/reports/extended-journal?from=2026-01-01&amp;to=2026-03-31&amp;limit=50" selected>50 per page</option><option value="/reports/extended-journal?from=2026-01-01&amp;to=2026-03-31&amp;limit=100">100 per page</option><option value="/reports/extended-journal?from=2026-01-01&amp;to=2026-03-31&amp;limit=250">250 per page</option><option value="/reports/extended-journal?from=2026-01-01&amp;to=2026-03-31&amp;limit=500">500 per page</option></select><span class="page-count">1-5 of 5</span>          <div class="page-buttons">
 <span aria-disabled="true" class="page-btn page-btn--disabled">Prev</span><a href="/reports/extended-journal?from=2026-01-01&amp;to=2026-03-31&amp;limit=50" aria-current="page" class="page-btn page-btn--active">1</a><span aria-disabled="true" class="page-btn page-btn--disabled">Next</span>          </div>
         </nav>

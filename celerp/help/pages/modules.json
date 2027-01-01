@@ -6,7 +6,7 @@
   "routes": ["/modules"],
   "permission": "manage_company_settings",
   "order": 8,
-  "checked": "447d91cf9c900a64c2fdc556837fee46d2650f342b9fe20328aaecfbfc90b954",
+  "checked": "18f3cdd4a5d6c66597a21dd10774469357f25e2486560e68bfd7be9702f585ea",
   "steps": [
     {
       "text": "{title} lists the modules this company can use. Turn one on to add its screens to the side menu, or off to hide them; turning a module off keeps its records.",

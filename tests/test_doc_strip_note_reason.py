@@ -1,7 +1,9 @@
 # Copyright (c) 2026 Noah Severs
 # SPDX-License-Identifier: LicenseRef-Proprietary
-"""GEN-100: a credit memo's and a vendor credit memo's summary strip has five facts, its reason
-fourth and its amount last; a memo with no reason reads Not set."""
+"""GEN-100: a credit memo's and a vendor credit memo's summary strip gives its reference (the
+vendor's own on a vendor credit memo), then its reason and its amounts last; a memo with no
+reason reads Not set. The reference is the page's own cell: click to edit where the page allows
+it, read-only on a void memo."""
 from __future__ import annotations
 
 import pytest
@@ -20,13 +22,30 @@ def _facts(doc: dict) -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize("doc_type", ["credit_note", "debit_note"])
 def test_a_credit_memo_strip_gives_its_reason_before_its_amounts(doc_type):
-    facts = _facts({"doc_type": doc_type, "issue_date": "2026-12-01", "total": 10, "line_items": []})
-    assert len(facts) == 5, facts
-    assert facts[2] == (t("label.reason"), t("doc.not_set")), facts
+    facts = _facts({"doc_type": doc_type, "issue_date": "2026-12-01", "total": 10, "line_items": [],
+                    "reference": "RMA-17"})
+    assert len(facts) == 6, facts
+    reference = t("doc.reference") if doc_type == "credit_note" else t("label.reference")
+    assert facts[2] == (reference.rstrip(":"), "RMA-17"), facts
+    assert facts[3] == (t("label.reason"), t("doc.not_set")), facts
     assert facts[-1][0] == t("doc.unapplied") and facts[-2][0] == t("th.total")
 
 
 def test_a_stated_reason_is_shown():
     facts = _facts({"doc_type": "credit_note", "issue_date": "2026-12-01", "total": 10, "line_items": [],
                     "reason": "Damaged in transit"})
-    assert facts[2] == (t("label.reason"), "Damaged in transit")
+    assert facts[3] == (t("label.reason"), "Damaged in transit")
+    assert facts[2][1] == t("doc.not_set")
+
+
+@pytest.mark.parametrize("doc_type", ["credit_note", "debit_note"])
+@pytest.mark.parametrize("status, editable", [("draft", True), ("final", True), ("void", False)])
+def test_a_credit_memo_page_shows_its_reference_and_edits_it_unless_void(doc_type, status, editable):
+    """Review item 5: the reference was printed but missing from the page."""
+    from ui.routes.documents import _doc_detail
+
+    doc = {"entity_id": "doc:n1", "id": "doc:n1", "doc_type": doc_type, "status": status, "currency": "USD",
+           "reference": "RMA-17", "total": 10, "line_items": [{"name": "Row", "quantity": 1, "unit_price": 10}]}
+    strip = BeautifulSoup(to_xml(_doc_detail(doc)), "html.parser").select_one(".doc-summary-strip")
+    assert "RMA-17" in strip.get_text(" ")
+    assert ("/docs/doc:n1/field/reference/edit" in str(strip)) is editable

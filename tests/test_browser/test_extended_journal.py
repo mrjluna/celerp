@@ -19,6 +19,7 @@ Proves:
 from __future__ import annotations
 
 import pytest
+from playwright.sync_api import expect
 
 pytestmark = pytest.mark.browser
 
@@ -93,5 +94,4 @@ def test_extended_journal_scrolls_in_its_own_box(page, ui_server, sold_item):
               f"?from=2026-01-01&to=2026-12-31", wait_until="load")
     page.wait_for_selector("#journal-table", timeout=10000)
     assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
-    assert page.locator("#journal-table").evaluate(
-        "t => t.parentElement.classList.contains('table-scroll-wrap')")
+    expect(page.locator(".table-scroll-wrap > #journal-table")).to_have_count(1)

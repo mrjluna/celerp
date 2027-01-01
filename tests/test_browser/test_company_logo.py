@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 
 import pytest
+from playwright.sync_api import expect
 from PIL import Image
 
 from .conftest import answer_in_app, set_session_cookies
@@ -86,7 +87,7 @@ def test_upload_replace_and_remove_from_company_details(page, ui_server, fresh_c
     answer_in_app(page, True)
     card.get_by_text("Upload").wait_for()
     assert _company_logo(page).count() == 0 and _celerp_box(page) == celerp
-    assert page.evaluate("document.activeElement.id") == "company-logo-file"
+    expect(page.locator("#company-logo-file")).to_be_focused()
 
 
 def test_each_company_shows_its_own_logo(page, ui_server, browser_context, api, fresh_company):

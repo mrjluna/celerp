@@ -300,6 +300,23 @@ def test_demand_planning_interactions(page, ui_server, api):
     # Screenshot: board after unchecking Covered - bead row hidden.
     page.screenshot(path=str(SHOTS / "demand-planning-covered-hidden.png"), full_page=True)
 
+    # The footer count follows the funnel (section 3, point 3): it counts the rows left showing,
+    # down to none when the last value is unchecked, and the rows again once one is back.
+    def showing() -> int:
+        return page.locator("#mfg-table tbody tr.data-row:not(.dp-row-hidden)").count()
+
+    footer_count = page.locator("#mfg-count [data-count]")
+    assert showing() >= 1
+    expect(footer_count).to_have_text(f"Production Planning (MRP): {showing()}")
+    needed_cb = popup.locator(".colfilter-item:not(.colfilter-all)").filter(has_text="Needed").locator(
+        "input[type=checkbox]")
+    needed_cb.uncheck()
+    expect(footer_count).to_have_text("Production Planning (MRP): 0")
+    assert showing() == 0
+    needed_cb.check()
+    expect(footer_count).to_have_text(f"Production Planning (MRP): {showing()}")
+    assert showing() >= 1
+
     # Close the popup by pressing Escape.
     page.keyboard.press("Escape")
     page.wait_for_function(
@@ -338,6 +355,7 @@ def test_demand_planning_interactions(page, ui_server, api):
     assert "1 selected" in page.locator(".bulk-count").inner_text()
     page.screenshot(path=str(SHOTS / "demand-planning-selected.png"), full_page=True)
 
+    answer_confirms(page)
     page.locator(".bulk-action-select").select_option(value="make")
 
     def _has(predicate) -> bool:
@@ -356,7 +374,6 @@ def test_demand_planning_interactions(page, ui_server, api):
     # ── 4. Make & complete via the toolbar (accept the confirm dialog) ─────────
     page.goto(f"{ui_server}/manufacturing", wait_until="domcontentloaded")
     page.wait_for_selector("#mfg-table:has-text('DP-PENDANT')", timeout=8000)
-    answer_confirms(page)
     page.locator("#mfg-table tr.data-row:has-text('DP-PENDANT') .bulk-select").first.check()
     page.wait_for_function("/1 selected/.test((document.querySelector('.bulk-count')||{}).textContent||'')", timeout=3000)
     page.locator(".bulk-action-select").select_option(value="make_complete")

@@ -7,6 +7,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from playwright.sync_api import expect
 
 pytestmark = pytest.mark.browser
 
@@ -88,7 +89,8 @@ def test_typing_in_the_search_keeps_the_box_and_refreshes_the_rest(page, ui_serv
     page.evaluate("window.__box = document.getElementById('search-input')")
     page.keyboard.type(f"GL{stocked}-1", delay=20)
     page.wait_for_function("document.querySelectorAll('#data-table tbody tr.data-row').length === 1")
-    assert page.evaluate("window.__box === document.activeElement && window.__box.isConnected")
+    expect(box).to_be_focused()
+    assert page.evaluate("window.__box.isConnected")
     assert page.locator(".status-card-count").first.inner_text() == "1"
     assert "Items: 1" in page.locator(".list-footer-totals").inner_text()
     # The other filters keep the search when they are used next.

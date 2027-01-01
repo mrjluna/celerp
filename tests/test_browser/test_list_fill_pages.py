@@ -91,8 +91,12 @@ def test_each_page_fits_a_390px_phone(page, ui_server, path, request):
 def test_inventory_status_views_keep_the_inventory_layout(page, ui_server, path):
     """INV-005: the same cards row, filter bar, table box and footer as Inventory."""
     _open(page, ui_server, path)
-    expect(page.locator(".status-card")).to_have_count(1)
-    expect(page.locator(".status-card--active")).to_have_count(1)
+    # The inventory's cards stay while a status is open, and the view's own card is the selected one.
+    assert page.locator(".status-card").count() > 1
+    active = page.locator(".status-card--active")
+    expect(active).to_have_count(1)
+    expect(active).to_have_attribute("aria-current", "true")
+    assert path.split("?", 1)[1] in active.get_attribute("href")
     expect(page.locator("#inventory-content .list-footer")).to_be_visible()
     expect(page.locator("[data-list-fill]")).to_have_count(1)
 

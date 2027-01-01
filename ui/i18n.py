@@ -358,7 +358,7 @@ _DOC_TYPE_LABEL_KEYS = {
     "list": "enum.doc_type.list",
     "consignment_in": "settings.doc_type_consignment_in",
     "receipt": "settings.doc_type_receipt",
-    "production_order": "documents.page_stock_orders",
+    "production_order": "enum.doc_type.production_order",
     "subscription_invoice": "subscriptions.type_sales",
     "subscription_po": "subscriptions.type_purchasing",
 }
@@ -636,9 +636,10 @@ def lang_search(code: str) -> str:
     return " ".join(dict.fromkeys((*_LANG_NAMES.get(code, ()), code))).lower()
 
 
-def language_options() -> list[tuple[str, str]]:
-    """Every available language as (code, its name in itself), for a language picker."""
-    return [(code, lang_label(code)) for code in available_langs()]
+def language_options() -> list[tuple[str, str, str]]:
+    """Every available language as (code, its name in itself, the names it is searched by),
+    for a language picker."""
+    return [(code, lang_label(code), lang_search(code)) for code in available_langs()]
 
 
 class I18nMiddleware:

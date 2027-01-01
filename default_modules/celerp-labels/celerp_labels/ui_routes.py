@@ -22,6 +22,7 @@ from ui.components.icons import icon
 import httpx
 import logging
 from ui.api_client import error_text
+from ui.assets import static_url
 from ui.i18n import t, get_lang, category_label
 from celerp.services.money import to_float
 
@@ -93,7 +94,7 @@ _FIELD_TYPE_MAP = {k: t for k, _label, t in _COMMON_FIELDS}
 from .service import _SIZES, BARCODE_HEIGHT_DEFAULT, FIELD_NUMBERS, LABEL_NUMBERS, LabelNumberError, label_number, label_size, printable_template
 from .service import display_label as _svc_display_label
 from ui.components.attrs import tip_attrs
-from ui.components.encode import html_response, js_value, safe_url, static_url
+from ui.components.encode import html_response, js_value, safe_url
 
 # The human-readable barcode number is a fallback for keying the code by hand, so it
 # defaults small and leaves the label's vertical space for actual content. A size set
@@ -923,7 +924,8 @@ def _label_settings_root(
     Div, Style = ft["Div"], ft["Style"]
     from ui.components.table import breadcrumbs
     from ui.components.shell import page_header
-    crumbs = breadcrumbs([(t("nav.inventory"), "/inventory"), (ft["Span"](icon("settings"), t("settings_inventory.page_header")), "/settings/inventory"), (t("nav.labels"), None)])
+    crumbs = breadcrumbs([(t("nav.settings"), "/settings/general"), (t("settings_inventory.page_header"), "/settings/inventory"),
+                          (t("nav.labels"), None)])
     return Div(
         Style(_LABELS_CSS, id="labels-css"),
         crumbs,

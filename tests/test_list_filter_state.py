@@ -116,17 +116,60 @@ class TestDocListState:
         assert call.args[1] == {"doc_type": "invoice", "q": "ruby", "contact_id": "c:9", "status": "paid"}, call.args[1]
 
     @pytest.mark.asyncio
-    async def test_doc_list_default_card_active(self, ui_client):
+    @pytest.mark.parametrize("doc_type, opens_on", [
+        ("invoice", "all_issued"), ("bill", "all_issued"), ("memo", "all_issued"), ("credit_note", "all_issued"),
+        ("consignment_in", "all_issued"), ("debit_note", "all"),
+    ])
+    async def test_doc_list_default_card_active(self, ui_client, doc_type, opens_on):
+        """Merge decision F. With no status filter an invoice, bill, memo, credit note or
+        consignment in list opens on All issued (drafts and voids left out) and a supplier credit
+        list on All (drafts left out, voids kept): one card is active, its link, its count and
+        the rows the API is asked for are the same set, and a supplier credit list still offers
+        All issued."""
+        counts = {"count_by_status": {"final": 3, "void": 1}, "all_issued_count": 3, "total_count": 4, "draft_count": 0}
         list_docs = AsyncMock(return_value={"items": [], "total": 0})
         ui_client.cookies.update(_cookies())
         with patch("ui.api_client.get_company", new=AsyncMock(return_value=_COMPANY)), \
              patch("ui.api_client.list_docs", new=list_docs), \
-             patch("ui.api_client.get_doc_summary", new=AsyncMock(return_value=_SUMMARY)):
-            r = await ui_client.get("/docs?type=invoice")
-        assert r.status_code == 200
-        active = _active_card_hrefs(r.text)
-        assert len(active) == 1 and "all_issued=1" in active[0], active
-        assert list_docs.call_args.args[1].get("all_issued") == "1", list_docs.call_args
+             patch("ui.api_client.get_doc_summary", new=AsyncMock(return_value=counts | {"cards": counts})):
+            r = await ui_client.get(f"/docs?type={doc_type}")
+            assert r.status_code == 200
+            active = re.findall(r'<a href="([^"]*)" class="status-card[^"]*status-card--active[^"]*"[^>]*>'
+                                r'.*?status-card-count">(\d+)<', r.text, re.S)
+            assert len(active) == 1, active
+            href, count = active[0][0].replace("&amp;", "&"), int(active[0][1])
+            asked = list_docs.call_args.args[1]
+            if opens_on == "all_issued":
+                assert "all_issued=1" in href and count == 3, active
+                assert asked.get("all_issued") == "1" and "exclude_status" not in asked, asked
+            else:
+                assert "view=all" in href and "all_issued" not in href and count == 4, active
+                assert asked.get("exclude_status") == "draft" and "all_issued" not in asked, asked
+            assert re.search(r'<a href="[^"]*all_issued=1[^"]*" class="status-card', r.text), "no All issued card"
+            # The active card's own link asks the API for the same rows.
+            again = await ui_client.get(href)
+            assert again.status_code == 200
+            assert list_docs.call_args.args[1] == asked
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("doc_type", ["invoice", "bill", "memo", "credit_note", "consignment_in", "debit_note"])
+    async def test_an_empty_first_view_with_drafts_opens_the_drafts_and_a_chosen_filter_stays(self, ui_client, doc_type):
+        counts = {"count_by_status": {"draft": 2}, "all_issued_count": 0, "total_count": 0, "draft_count": 2}
+        list_docs = AsyncMock(return_value={"items": [], "total": 0})
+        ui_client.cookies.update(_cookies())
+        with patch("ui.api_client.get_company", new=AsyncMock(return_value=_COMPANY)), \
+             patch("ui.api_client.list_docs", new=list_docs), \
+             patch("ui.api_client.get_doc_summary", new=AsyncMock(return_value=counts | {"cards": counts})):
+            r = await ui_client.get(f"/docs?type={doc_type}")
+            assert r.status_code == 302 and "view=drafts" in r.headers["location"], r.headers
+            assert f"type={doc_type}" in r.headers["location"]
+            for chosen, asked in (("all_issued=1", {"all_issued": "1"}), ("view=all", {"exclude_status": "draft"}),
+                                  ("status=void", {"status": "void"}), ("overdue_only=1", {"overdue_only": "1"})):
+                r = await ui_client.get(f"/docs?type={doc_type}&{chosen}")
+                assert r.status_code == 200, chosen
+                sent = list_docs.call_args.args[1]
+                assert {k: sent.get(k) for k in asked} == asked, (chosen, sent)
+                assert ("all_issued" in sent) == (chosen == "all_issued=1"), (chosen, sent)
 
     @pytest.mark.asyncio
     async def test_doc_search_keeps_filters(self, ui_client):

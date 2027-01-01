@@ -32,8 +32,8 @@ def _facts(doc: dict, list_type: str = "transfer", **kw) -> list[tuple[str, str,
 
 def test_a_moved_transfer_shows_from_and_to_with_the_item_count_last():
     facts = _facts({"ref_id": "TRF-1", "reference": "Restock", "issue_date": "2026-12-01",
-                    "moved_from_location_ids": ["loc-a"], "moved_to_location_id": "loc-b",
-                    "line_items": [{"name": "A"}, {"name": "B"}]}, item_locations=["loc-b"])
+                    "status": "closed", "result": "received", "to_location_id": "loc-b",
+                    "goods_locations": ["loc-a"], "line_items": [{"name": "A"}, {"name": "B"}]})
     assert facts == [
         (_NUMBER, "TRF-1", False),
         (_ISSUED, "2026-12-01", False),
@@ -45,14 +45,42 @@ def test_a_moved_transfer_shows_from_and_to_with_the_item_count_last():
 
 
 def test_a_transfer_not_moved_yet_leaves_from_where_its_items_are():
-    facts = _facts({"ref_id": "TRF-2", "line_items": [{"name": "A"}]}, item_locations=["loc-b", "loc-a"])
+    facts = _facts({"ref_id": "TRF-2", "status": "draft", "goods_locations": ["loc-b", "loc-a"],
+                    "line_items": [{"name": "A"}]})
     assert facts[2:4] == [(t("field.from"), "Back store, Front shop", False), (t("field.to"), t("doc.not_set"), False)]
+
+
+def _to_cell(doc: dict) -> tuple[list, str]:
+    """The fields the strip asked the page's cell for, and what To reads."""
+    asked = []
+
+    def cell(field, value):
+        asked.append((field, value))
+        return Span(value or "", data_field=field)
+    strip = _doc_summary_strip({"doc_type": "list", "list_type": "transfer", "line_items": [], **doc}, "USD",
+                               cell, None, locations=_LOCATIONS)
+    soup = BeautifulSoup(to_xml(strip), "html.parser")
+    return asked, soup.select(".doc-summary-fact")[3].select_one(".meta-value").get_text(strip=True)
+
+
+def test_to_is_the_page_s_own_cell_on_a_draft_and_only_reads_once_issued():
+    """The destination is chosen in the strip while the transfer is a draft: the cell is the
+    page's ``to_location_id`` cell, showing the location's name. Once issued it only reads."""
+    asked, shown = _to_cell({"status": "draft", "to_location_id": "loc-b", "goods_locations": ["loc-a"]})
+    assert ("to_location_id", "Back store") in asked and shown == "Back store"
+    asked, shown = _to_cell({"status": "draft", "goods_locations": ["loc-a"]})
+    assert ("to_location_id", None) in asked and shown == t("doc.not_set")
+    for status, result in (("finalized", None), ("closed", "received"), ("void", None)):
+        asked, shown = _to_cell({"status": status, "result": result, "to_location_id": "loc-b",
+                                 "goods_locations": ["loc-a"]})
+        assert "to_location_id" not in [field for field, _ in asked], status
+        assert shown == "Back store"
 
 
 @pytest.mark.parametrize("list_type", ["audit", "writeoff"])
 def test_a_count_and_a_write_off_show_their_location(list_type):
     doc = {"ref_id": "S-1", "issue_date": "2026-12-02", "location_id": "loc-a", "line_items": [{"name": "A"}]}
-    facts = _facts(doc, list_type, item_locations=["loc-a"])
+    facts = _facts({**doc, "goods_locations": ["loc-a"]}, list_type)
     assert [label for label, _, _ in facts] == [_NUMBER, _ISSUED, t("th.location"), t("label.reference"), t("th.items")]
     assert facts[2][1] == "Front shop"
     assert facts[-1] == (t("th.items"), "1", True)
@@ -94,5 +122,6 @@ def test_a_stock_list_page_has_one_strip_and_no_status_inside(list_type, status)
 
 def test_a_transfer_moved_before_it_kept_its_source_shows_no_from():
     """QA review: such a transfer's items are where they went; the destination is never its From."""
-    facts = _facts({"moved_to_location_id": "loc-b", "line_items": [{"name": "A"}]}, item_locations=["loc-b"])
+    facts = _facts({"status": "closed", "moved_to_location_id": "loc-b", "goods_locations": [],
+                    "line_items": [{"name": "A"}]})
     assert facts[2:4] == [(t("field.from"), t("doc.not_set"), False), (t("field.to"), "Back store", False)]

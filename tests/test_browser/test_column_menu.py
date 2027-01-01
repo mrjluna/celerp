@@ -33,7 +33,7 @@ def test_escape_closes_the_columns_menu(page, ui_server, lists, path):
     menu = _open_columns(page)
     page.keyboard.press("Escape")
     expect(menu).to_be_hidden()
-    assert page.evaluate("document.activeElement.id") == "col-mgr-btn"
+    expect(page.locator("#col-mgr-btn")).to_be_focused()
 
     # Escape with a column's box focused inside the menu closes it too.
     menu = _open_columns(page)

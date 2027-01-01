@@ -8,6 +8,9 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from playwright.sync_api import expect
+
+from .conftest import css_class
 
 pytestmark = pytest.mark.browser
 
@@ -46,7 +49,7 @@ def test_more_menu_on_a_phone(page, ui_server, api, doc_type):
     _open(page)
     page.keyboard.press("Escape")
     assert not more.evaluate("d => d.open")
-    assert more.evaluate("d => document.activeElement === d.querySelector(':scope > summary')")
+    expect(more.locator(":scope > summary")).to_be_focused()
 
 
 def _issued_invoice(api) -> str:
@@ -71,7 +74,7 @@ def test_escape_in_a_reason_field_backs_out_of_that_step_only(page, ui_server, a
 
     page.keyboard.press("Escape")
     assert not more.evaluate("d => d.open")
-    assert more.evaluate("d => document.activeElement === d.querySelector(':scope > summary')")
+    expect(more.locator(":scope > summary")).to_be_focused()
 
 
 def test_reopened_more_starts_with_its_steps_collapsed(page, ui_server, api):
@@ -98,11 +101,11 @@ def test_a_menu_that_would_run_past_the_right_edge_lines_up_with_its_button(page
     page.locator("h1.page-title").wait_for(timeout=10000)
     page.evaluate("document.querySelector('.doc-actions-left .doc-more').style.cssText = 'position:fixed;top:80px;left:40px'")
     more, menu = _open(page)
-    assert not menu.evaluate("m => m.classList.contains('doc-more-menu--end')")
+    expect(menu).not_to_have_class(css_class("doc-more-menu--end"))
     page.keyboard.press("Escape")
 
     page.evaluate("document.querySelector('.doc-actions-left .doc-more').style.cssText = 'position:fixed;top:80px;right:4px'")
     more, menu = _open(page)
-    assert menu.evaluate("m => m.classList.contains('doc-more-menu--end')")
+    expect(menu).to_have_class(css_class("doc-more-menu--end"))
     box, button = menu.bounding_box(), more.locator(":scope > summary").bounding_box()
     assert abs((box["x"] + box["width"]) - (button["x"] + button["width"])) <= 1, (box, button)
