@@ -445,7 +445,7 @@
     if (!pane) return;
     var root = pane.closest('.detail-views');
     show(root, pane.dataset.pane);
-    if (root.classList.contains('detail-views--list')) pane.classList.remove('detail-pane--closed');
+    if (root.classList.contains('detail-views--list')) setPane(pane, true);
     el.scrollIntoView({block: 'start'});
   }
   // List view (GEN-066): every pane shows as a card that its own header opens and closes. The

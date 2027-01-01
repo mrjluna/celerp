@@ -4,6 +4,8 @@
 document type in draft, issued and void; the reader's tab and view survive a reload."""
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -90,6 +92,24 @@ def test_a_link_into_a_tab_opens_it(page, ui_server, api):
     page.goto(f"{ui_server}/docs/{doc_id}", wait_until="load")
     page.locator(".doc-actions a[href='#doc-payments']").click()
     expect(page.locator("#dv-tab-type")).to_have_attribute("aria-selected", "true")
+
+
+def test_a_link_into_a_closed_section_announces_it_as_open(page, ui_server, api):
+    """In the list view the link opens the collapsed payment section the way its own header does."""
+    doc_id = _doc(api, "invoice", "issued")
+    page.goto(f"{ui_server}/docs/{doc_id}", wait_until="load")
+    page.evaluate("localStorage.removeItem('celerp_detail_view')")
+    page.reload(wait_until="load")
+    _toggle(page)
+    page.get_by_role("button", name="Collapse all").click()
+    pane = page.locator("#dv-pane-type")
+    head = pane.locator("> .detail-pane-head")
+    expect(head).to_have_attribute("aria-expanded", "false")
+    page.locator(".doc-actions a[href='#doc-payments']").click()
+    expect(pane).not_to_have_class(re.compile(r"detail-pane--closed"))
+    expect(page.locator("#doc-payments")).to_be_visible()
+    expect(head).to_have_attribute("aria-expanded", "true")
+    _toggle(page)
 
 
 @pytest.mark.parametrize("old_tab", ["details", "pricing", "manufacturing", "activity"])

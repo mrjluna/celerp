@@ -83,6 +83,21 @@ async def test_subscriptions_list_fills_the_window_with_a_footer_count(client, u
         assert oob.get_text(" ", strip=True) == t("label.list_count", label=t("nav.subscriptions_sales"), count=0)
 
 
+@pytest.mark.asyncio
+async def test_subscriptions_footer_count_has_its_id_once(client, ui):
+    """The page and a live search each carry one element with the id the search swaps."""
+    tok = await register_admin(client)
+    async with ui(tok) as c:
+        for path, oob in (("/subscriptions?direction=sales", None), ("/subscriptions/search?direction=sales&q=x", "true")):
+            r = await c.get(path)
+            assert r.status_code == 200
+            found = BeautifulSoup(r.text, "html.parser").select("#sub-count")
+            assert len(found) == 1, path
+            assert found[0].get("hx-swap-oob") == oob
+            assert found[0].get("class") == ["doc-summary", "list-footer-totals"]
+            assert len(found[0].select(".doc-summary-item")) == 1
+
+
 async def _item(client, tok, sku: str) -> str:
     r = await client.post("/items", json={"name": sku, "sku": sku, "quantity": 5, "sell_by": "piece"}, headers=_h(tok))
     assert r.status_code == 200, r.text
