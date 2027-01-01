@@ -1329,9 +1329,9 @@ _LINE_BALANCE_KINDS = {"purchase_order": "receipts", "memo": "returns", "consign
 def _line_balance_section(doc: dict) -> FT | str:
     """A memo's, consignment in's or purchase order's goods, line by line: a purchase order what
     each line ordered, received and has left to receive; a consignment in what it received,
-    sent back and still holds; a memo what it sent out, got back and still has out (on memo or
-    sold). Read from the lines the document page already holds, so nothing else is fetched.
-    Empty when no line has moved yet."""
+    sent back and still holds; a memo what it sent out, what was invoiced, what came back and
+    what is still out. Read from the lines the document page already holds, so nothing else is
+    fetched. Empty when no line has moved yet."""
     doc_type = doc.get("doc_type") or ""
     lines = [li for li in doc.get("line_items") or [] if li.get("sku") or li.get("name")]
     if doc_type not in _LINE_BALANCE_KINDS or not lines:
@@ -1372,12 +1372,12 @@ def _line_balance_section(doc: dict) -> FT | str:
         balance = "doc.returns_in_balance"
         empty = "doc.returns_in_empty"
     else:
-        # A memo line's goods that are no longer out came back.
-        heads = (t("th.quantity"), t("documents.line_label_returned"), t("doc.still_out"))
-        figures = [(num(li.get("quantity")),
-                    max(Decimal(0), num(li.get("quantity")) - num(li.get("out_quantity", li.get("quantity")))),
-                    num(li.get("out_quantity", li.get("quantity")))) for li in lines]
-        moved = sum(line_qty[1] for line_qty in figures) if doc.get("status") != "draft" else 0
+        # The memo response says where each line's goods are: goods no longer out were invoiced
+        # or came back, and only it can tell which.
+        heads = (t("th.quantity"), t("doc.invoiced"), t("documents.line_label_returned"), t("doc.still_out"))
+        figures = [(num(li.get("quantity")), num(li.get("invoiced_quantity")), num(li.get("returned_quantity")),
+                    num(li.get("out_quantity"))) for li in lines]
+        moved = sum(line_qty[1] + line_qty[2] for line_qty in figures) if doc.get("status") != "draft" else 0
         balance = "doc.returns_memo_balance"
         empty = "doc.returns_memo_empty"
     if moved <= 1e-9:

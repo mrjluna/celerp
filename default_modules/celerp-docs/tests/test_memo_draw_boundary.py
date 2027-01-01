@@ -64,7 +64,7 @@ def _page_lines(doc: dict) -> list[dict]:
 
 
 # What the document response adds to a memo line for display; the stored line has none of it.
-RESPONSE_ONLY_KEYS = ("shipped_label", "out_quantity", "invoiced_on")
+RESPONSE_ONLY_KEYS = ("shipped_label", "out_quantity", "invoiced_on", "invoiced_quantity", "returned_quantity")
 
 
 def _stored_lines(doc: dict) -> list[dict]:

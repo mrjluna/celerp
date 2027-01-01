@@ -2027,7 +2027,12 @@ async def _sales_taken_back(session: AsyncSession, company_id, takes: list[dict]
 async def _attach_memo_takes(session: AsyncSession, company_id, doc: dict, state: dict) -> None:
     """Add to a memo response what its draws left: ``memo_fixed_amounts``, and on each memo line
     the invoices holding its drawn units (``invoiced_on``: id, current number and status,
-    quantity), named in its ``shipped_label`` beside On Memo for the units still out."""
+    quantity), named in its ``shipped_label`` beside On Memo for the units still out.
+
+    Each line also says where the goods it sent are, apart from those still out
+    (``out_quantity``): ``invoiced_quantity`` on invoices that hold them, ``returned_quantity``
+    back in stock. A line that never shipped has nothing out and nothing back; a memo converted
+    before draws existed has everything no longer out on its invoice."""
     takes = memo_draws(state)
     current = await _numbers_or_recorded(session, company_id, {t["invoice_id"] for t in takes})
 
@@ -2041,6 +2046,7 @@ async def _attach_memo_takes(session: AsyncSession, company_id, doc: dict, state
     by_id = {t["invoice_id"]: t for t in takes}
     doc["memo_fixed_amounts"] = {**fixed, "takes": [{**t, "doc_number": number(by_id[t["invoice_id"]])}
                                                     for t in fixed["takes"]]}
+    legacy = any(t.get("legacy") for t in takes)
     for i, line in enumerate(lines):
         if not isinstance(line, dict):
             continue
@@ -2048,6 +2054,14 @@ async def _attach_memo_takes(session: AsyncSession, company_id, doc: dict, state
                  "status": current.get(t["invoice_id"], (None, None))[1], "quantity": ln["quantity"],
                  "taken_back": bool(ln.get("lot_ids")) and set(ln["lot_ids"]) <= taken_back.get(t["invoice_id"], set())}
                 for t in takes for ln in t["lines"] if ln["memo_line_id"] == line.get("line_id")]
+        # Of what a shipped line sent, what is neither out nor on an invoice came back. Only a
+        # recorded shipment (its label) says the line sent anything.
+        shipped = line.get("shipped_label") not in (None, "Not shipped")
+        gone = max(Decimal(0), to_decimal(line.get("quantity")) - to_decimal(out.get(line.get("line_id"))))
+        invoiced = (gone if shipped else Decimal(0)) if legacy else sum_quantities(
+            h["quantity"] for h in held if not h["taken_back"])
+        line = lines[i] = {**line, "invoiced_quantity": to_float(invoiced),
+                           "returned_quantity": to_float(max(Decimal(0), gone - invoiced)) if shipped else 0.0}
         if not held:
             continue
         labels = (["On Memo"] if out.get(line.get("line_id")) else []) + [

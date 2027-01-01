@@ -3,8 +3,10 @@
 """GEN-067: the Returns and Receipts tab figures, read from the document's own lines."""
 from __future__ import annotations
 
+import pytest
 from fasthtml.common import to_xml
 
+from memo_draw_support import auth, drawn, lot, ok, state
 from ui.routes.documents import _line_balance_section
 
 
@@ -13,13 +15,64 @@ def _cells(html: str) -> list[str]:
     return re.findall(r'<td class="cell--number">([^<]*)</td>', html)
 
 
-def test_memo_counts_what_is_no_longer_out_as_back():
+def _memo(invoiced, returned, out) -> dict:
+    return {"doc_type": "memo", "status": "final", "line_items": [
+        {"sku": "A", "name": "Ring", "quantity": 10, "out_quantity": out, "invoiced_quantity": invoiced,
+         "returned_quantity": returned}]}
+
+
+def test_memo_tells_invoiced_goods_from_returned_ones():
+    """10 sent and 3 invoiced: nothing came back, and the section shows although nothing did.
+    Then 2 come back."""
+    html = to_xml(_line_balance_section(_memo(invoiced=3, returned=0, out=7)))
+    assert _cells(html) == ["10", "3", "0", "7"] * 2
+    assert "Sent 10, invoiced 3, 0 came back; 7 still out" in html
+
+    html = to_xml(_line_balance_section(_memo(invoiced=3, returned=2, out=5)))
+    assert _cells(html) == ["10", "3", "2", "5"] * 2
+    assert "Sent 10, invoiced 3, 2 came back; 5 still out" in html
+
+
+def test_memo_goods_no_longer_out_are_not_taken_as_returned():
+    """A line with nothing out and no return recorded (not shipped yet) has nothing back."""
     doc = {"doc_type": "memo", "status": "final", "line_items": [
-        {"sku": "A", "name": "Ring", "quantity": 5, "out_quantity": 2},
-        {"sku": "B", "name": "Pin", "quantity": 1, "out_quantity": 1}]}
-    html = to_xml(_line_balance_section(doc))
-    assert _cells(html)[:3] == ["5", "3", "2"]
-    assert "Sent 6, 3 came back; 3 still out" in html
+        {"sku": "A", "name": "Ring", "quantity": 5, "out_quantity": 5},
+        {"sku": "B", "name": "Pin", "quantity": 1}]}
+    assert "empty-section" in to_xml(_line_balance_section(doc))
+
+
+@pytest.mark.asyncio
+async def test_memo_response_counts_invoiced_and_returned_apart(client, session):
+    """The memo the API answers with: 10 out, 3 drawn onto an invoice, then 2 set as available.
+    A second line never shipped has nothing back."""
+    h = await auth(session)
+    ids = [await lot(client, h, sku, qty, price=10.0) for sku, qty in (("LB-1", 10), ("LB-2", 4))]
+    memo = (await ok(await client.post("/docs", headers=h, json={"doc_type": "memo", "line_items": [
+        {"item_id": i, "sku": s, "description": s, "quantity": q, "unit_price": 10.0, "sell_by": "piece"}
+        for i, s, q in zip(ids, ("LB-1", "LB-2"), (10, 4))]})))["id"]
+    await ok(await client.post(f"/docs/{memo}/finalize", headers=h))
+    lids = [li["line_id"] for li in (await state(client, h, memo))["line_items"]]
+    await ok(await client.post(f"/docs/{memo}/fulfill-lines", headers=h, json={"line_ids": lids[:1]}))
+
+    async def figures() -> list[tuple]:
+        doc = await state(client, h, memo)
+        return [(li.get("invoiced_quantity"), li.get("returned_quantity"), li.get("out_quantity") or 0)
+                for li in doc["line_items"]], to_xml(_line_balance_section(doc))
+
+    assert (await figures())[0] == [(0, 0, 10), (0, 0, 0)]
+    await drawn(client, h, memo, {lids[0]: 3})
+    lines, html = await figures()
+    assert lines == [(3, 0, 7), (0, 0, 0)]
+    assert [c.split()[0] for c in _cells(html)[:4]] == ["10", "3", "0", "7"]
+
+    await ok(await client.post(f"/docs/{memo}/set-available", headers=h,
+                               json={"line_ids": lids[:1], "quantities": {lids[0]: 2}}))
+    lines, html = await figures()
+    assert lines == [(3, 2, 5), (0, 0, 0)]
+    assert [c.split()[0] for c in _cells(html)[:4]] == ["10", "3", "2", "5"]
+
+    await ok(await client.post(f"/docs/{memo}/set-available", headers=h, json={"line_ids": lids[:1]}))
+    assert (await figures())[0] == [(3, 7, 0), (0, 0, 0)]
 
 
 def test_part_quantities_add_up_without_float_noise():
