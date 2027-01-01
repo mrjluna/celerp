@@ -126,3 +126,149 @@ async def test_numbers_are_counted_per_company(client, session):
     company = uuid.UUID(str(decode_access_token(tok)["company_id"]))
     assert entry in await _je_ordinals(session, company)
     assert await _je_ordinals(session, uuid.uuid4()) == {}
+
+
+async def _finalized(client, tok, number=None, total=100.0) -> tuple[str, str]:
+    """A supplier bill (a bill keeps the number it has when it is finalized), given ``number``
+    while still a draft, then finalized: its id and number."""
+    r = await client.post("/docs", headers=_h(tok), json={
+        "doc_type": "bill", "contact_id": "contact:1", "issue_date": "2026-02-01",
+        "line_items": [{"name": "Rent", "quantity": 1, "unit_price": total, "line_total": total}],
+        "subtotal": total, "tax": 0.0, "total": total})
+    assert r.status_code == 200, r.text
+    bill = r.json()["id"]
+    if number:
+        await _rename(client, tok, bill, number)
+    r = await client.post(f"/docs/{bill}/finalize", headers=_h(tok))
+    assert r.status_code == 200, r.text
+    return bill, (await client.get(f"/docs/{bill}", headers=_h(tok))).json()["ref_id"]
+
+
+async def _rename(client, tok, doc_id, number) -> None:
+    r = await client.post(f"/docs/{doc_id}/renumber", headers=_h(tok), json={"ref_id": number})
+    assert r.status_code == 200, r.text
+    assert r.json()["ref_id"] == number
+
+
+async def _pay(client, tok, doc_id, amount) -> None:
+    r = await client.post(f"/docs/{doc_id}/payment", headers=_h(tok), json={
+        "payment_date": "2026-02-10", "amount": amount, "method": "transfer", "bank_account": "1111"})
+    assert r.status_code == 200, r.text
+
+
+async def _by_document(client, tok) -> dict[str, list[str]]:
+    """{document: the numbers of its entries}, as the whole journal reads them."""
+    out: dict[str, list[str]] = {}
+    for e in (await _journal(client, tok, date_from="2000-01-01"))["entries"]:
+        if e["source_doc"]:
+            out.setdefault(e["source_doc"]["doc_id"], []).append(e["entry_no"])
+    return out
+
+
+async def _same_everywhere(client, tok, numbers: dict[str, str]) -> None:
+    """``numbers`` (the whole journal's) are each entry's own, and every other reading of the
+    journal gives the same: one entry a page, a filtered page, each document's own entries and
+    a search by the number."""
+    assert len(set(numbers.values())) == len(numbers), sorted(numbers.values())
+    paged: dict[str, str] = {}
+    for offset in range(len(numbers)):
+        page = await _journal(client, tok, date_from="2000-01-01", limit=1, offset=offset)
+        paged.update({e["je_id"]: e["entry_no"] for e in page["entries"]})
+    assert paged == numbers
+    whole = await _journal(client, tok, date_from="2000-01-01")
+    for status in ("posted", "voided"):
+        kept = await _journal(client, tok, date_from="2000-01-01", status=status, limit=2)
+        assert all(numbers[e["je_id"]] == e["entry_no"] for e in kept["entries"])
+    for doc_id in {e["source_doc"]["doc_id"] for e in whole["entries"] if e["source_doc"]}:
+        by_doc = (await client.get(f"/accounting/journal/by-doc/{doc_id}", headers=_h(tok))).json()["entries"]
+        assert by_doc and all(numbers[e["je_id"]] == e["entry_no"] for e in by_doc)
+    for je_id, number in numbers.items():
+        found = await _journal(client, tok, date_from="2000-01-01", q=number)
+        assert {e["je_id"]: e["entry_no"] for e in found["entries"]}.get(je_id) == number, number
+        assert all(numbers[e["je_id"]] == e["entry_no"] for e in found["entries"])
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_documents_entries_keep_the_numbers_they_had(client):
+    """An entry reads as the number its document had when the entry was made: renaming the
+    document leaves it alone, and only what is posted afterwards reads as the new number."""
+    tok = await _reg(client)
+    inv = await _invoice(client, tok, total=120.0)
+    assert (await client.post(f"/docs/{inv}/finalize", headers=_h(tok))).status_code == 200
+    ref = (await client.get(f"/docs/{inv}", headers=_h(tok))).json()["ref_id"]
+    manual = await _manual(client, tok, "2026-01-05", "to void")
+    before = await _numbers(client, tok)
+    first = next(je_id for je_id, number in before.items() if number == ref)
+    await _rename(client, tok, inv, "REN-77")
+    assert await _numbers(client, tok) == before
+    await _pay(client, tok, inv, 120.0)
+    after = await _numbers(client, tok)
+    assert {k: after[k] for k in before} == before and after[first] == ref
+    assert sorted(set(after.values()) - set(before.values())) == ["REN-77-2"]
+    await _same_everywhere(client, tok, after)
+    # The old number still finds its entry, and a void changes no number.
+    found = await _journal(client, tok, date_from="2000-01-01", q=ref)
+    assert first in [e["je_id"] for e in found["entries"]]
+    r = await client.post(f"/accounting/journal-entries/{manual}/void", headers=_h(tok), json={"reason": "typo"})
+    assert r.status_code == 200, r.text
+    assert await _numbers(client, tok) == after
+    await _same_everywhere(client, tok, after)
+
+
+@pytest.mark.asyncio
+async def test_a_document_renamed_to_a_manual_entrys_number_does_not_share_it(client):
+    """JE-nnnnn is a plain entry's number only: a document given one, before or after the plain
+    entry it names is made, has its entries read as that number with a suffix of their own."""
+    tok = await _reg(client)
+    manual = await _manual(client, tok, "2026-01-05", "opening stock")
+    taken = (await _numbers(client, tok))[manual]
+    assert _PLAIN.fullmatch(taken)
+    upcoming = f"JE-{int(taken[3:]) + 1:05d}"
+    inv, ref = await _finalized(client, tok, number=taken)
+    ahead, ahead_ref = await _finalized(client, tok, number=upcoming)
+    assert (ref, ahead_ref) == (taken, upcoming)
+    later = await _manual(client, tok, "2026-01-06", "made after the document took its number")
+    numbers = await _numbers(client, tok)
+    assert numbers[manual] == taken and numbers[later] == upcoming
+    by_doc = await _by_document(client, tok)
+    for bill, number in ((inv, taken), (ahead, upcoming)):
+        mine, = by_doc[bill]
+        assert re.fullmatch(rf"{number}-[0-9A-F]{{4}}", mine), mine
+    await _pay(client, tok, inv, 100.0)
+    numbers = await _numbers(client, tok)
+    assert f"{taken}-2" in numbers.values()
+    await _same_everywhere(client, tok, numbers)
+    r = await client.post(f"/accounting/journal-entries/{manual}/void", headers=_h(tok), json={"reason": "typo"})
+    assert r.status_code == 200, r.text
+    assert await _numbers(client, tok) == numbers
+    await _same_everywhere(client, tok, numbers)
+
+
+@pytest.mark.asyncio
+async def test_documents_that_would_read_alike_each_keep_a_number_of_their_own(client):
+    """The entry made first keeps the plain reading; a later one that would read the same (a
+    document given a number another had, or one that looks like another's later entry or like
+    the suffix a clash was given) takes a suffix, and no later posting changes either."""
+    tok = await _reg(client)
+    a, a_ref = await _finalized(client, tok, number="FIRST-1", total=50.0)
+    await _rename(client, tok, a, "MOVED-1")
+    # B takes the number A's first entry still reads as.
+    b, b_ref = await _finalized(client, tok, number=a_ref)
+    assert b_ref == a_ref
+    # C is numbered like A's second entry would read, before A's second entry is made.
+    c, c_ref = await _finalized(client, tok, number="MOVED-1-2")
+    await _pay(client, tok, a, 50.0)
+    numbers = await _numbers(client, tok)
+    by_doc = await _by_document(client, tok)
+    assert a_ref in by_doc[a] and by_doc[c] == ["MOVED-1-2"]
+    clash_b, = by_doc[b]
+    clash_a, = set(by_doc[a]) - {a_ref}
+    assert re.fullmatch(rf"{re.escape(a_ref)}-[0-9A-F]{{4}}", clash_b), clash_b
+    assert re.fullmatch(r"MOVED-1-2-[0-9A-F]{4}", clash_a), clash_a
+    # D is numbered exactly like the suffixed number B's entry was given.
+    d, d_ref = await _finalized(client, tok, number=clash_b)
+    after = await _numbers(client, tok)
+    assert {k: after[k] for k in numbers} == numbers
+    given, = set(after.values()) - set(numbers.values())
+    assert re.fullmatch(rf"{re.escape(clash_b)}-[0-9A-F]{{4}}", given), given
+    await _same_everywhere(client, tok, after)

@@ -48,7 +48,7 @@ from celerp_accounting.import_service import AccImportRecord, ImportFundChoices
 from celerp_accounting.ledger_accounts import bank_currency_refusal, banks_on, require_money_account
 from celerp_accounting.models import (Account, BankAccount, BankStatementLine, ReconciliationRule,
                                       ReconciliationSession, stored_text)
-from celerp.models.projections import Projection
+from celerp.models.projections import NUMBER_FIELDS, Projection
 from celerp.accounting_roles import AccountRole, catalog_refusal, refusal
 from celerp.services.account_roles import current_settings, line_roles, merge_survivors, resolve, resolve_many
 from celerp.services.ledger_rows import REVERSAL_SUFFIX, journal_rows
@@ -1425,37 +1425,39 @@ def _je_source(entity_id: str, meta: dict | None) -> str:
     return str(next((found[k] for k in _NUMBER_SOURCE_KEYS if found.get(k)), ""))
 
 
-async def _je_ordinals(session: AsyncSession, company_id: uuid.UUID,
-                       je_ids: list[str] | None = None) -> dict[str, tuple[str, int]]:
-    """Where each journal entry stands in the order it was made: {je_id: (source, n)}.
+async def _je_ordinals(session: AsyncSession, company_id: uuid.UUID, je_ids: list[str] | None = None,
+                       sources: frozenset[str] = frozenset()) -> dict[str, tuple[str, int, int]]:
+    """Where each journal entry stands in the order it was made: {je_id: (source, n, row)}.
 
     ``source`` is the record the entry was posted for (a document, note or list; "" for any
-    other) and ``n`` counts that source's entries, oldest first, in ledger order (an entry
-    counts once, at its first created event). The ledger only ever grows, so an entry's place
-    never moves; nothing is stored, and the same read answers the same way every time.
+    other), ``n`` counts that source's entries, oldest first, in ledger order (an entry
+    counts once, at its first created event) and ``row`` is that event's ledger row. The ledger
+    only ever grows, so an entry's place never moves; nothing is stored, and the same read
+    answers the same way every time.
 
-    Given ``je_ids`` (a page of the journal), only those entries are placed (ACC-012), and the
+    Given ``je_ids`` (a page of the journal), only those entries, the other entries of the
+    records they were posted for and the entries of ``sources`` are placed (ACC-012), and the
     read stays as small as the page: each entry's first created event, then one count over the
-    plain entries made before it and the entries of the records it was posted for. The places
-    are exactly those of the whole-ledger reading."""
+    plain entries made before it and the entries of the records. The places are exactly those
+    of the whole-ledger reading."""
     from celerp.models.ledger import LedgerEntry
 
     created = (LedgerEntry.company_id == company_id, LedgerEntry.event_type == "acc.journal_entry.created")
     wanted = sorted({je_id.removesuffix(REVERSAL_SUFFIX) for je_id in je_ids or ()})
     if je_ids is None or len(wanted) > _SCOPED_NUMBERING_MAX:
         rows = (await session.execute(
-            select(LedgerEntry.entity_id, LedgerEntry.metadata_).where(*created).order_by(LedgerEntry.id)
+            select(LedgerEntry.entity_id, LedgerEntry.metadata_, LedgerEntry.id).where(*created).order_by(LedgerEntry.id)
         )).all()
         counts: dict[str, int] = {}
-        out: dict[str, tuple[str, int]] = {}
-        for entity_id, meta in rows:
+        out: dict[str, tuple[str, int, int]] = {}
+        for entity_id, meta, row_id in rows:
             if entity_id in out:
                 continue
             source = _je_source(entity_id, meta)
             counts[source] = counts.get(source, 0) + 1
-            out[entity_id] = (source, counts[source])
+            out[entity_id] = (source, counts[source], row_id)
         return out
-    if not wanted:
+    if not wanted and not sources:
         return {}
 
     async def first_sources(condition) -> dict[str, tuple[int, str]]:
@@ -1469,9 +1471,9 @@ async def _je_ordinals(session: AsyncSession, company_id: uuid.UUID,
                 found[entity_id] = (row_id, meta)
         return {e: (row_id, _je_source(e, meta)) for e, (row_id, meta) in found.items()}
 
-    sources = {e: source for e, (_, source) in (await first_sources(LedgerEntry.entity_id.in_(wanted))).items()}
-    out: dict[str, tuple[str, int]] = {}
-    plain = sorted(e for e, source in sources.items() if not source)
+    placed = {e: source for e, (_, source) in (await first_sources(LedgerEntry.entity_id.in_(wanted))).items()}
+    out: dict[str, tuple[str, int, int]] = {}
+    plain = sorted(e for e, source in placed.items() if not source)
     if plain:
         # A plain entry's place among the plain ones, counted in the database in one pass over the
         # created events (window functions, no join, whatever the table's statistics say); only the
@@ -1483,14 +1485,15 @@ async def _je_ordinals(session: AsyncSession, company_id: uuid.UUID,
             and_(*(func.coalesce(LedgerEntry.metadata_[k].as_string(), "") == "" for k in _NUMBER_SOURCE_KEYS)).label("plain"),
         ).where(*created).subquery()
         counted = select(
-            events.c.entity_id, events.c.first, events.c.plain,
+            events.c.entity_id, events.c.id, events.c.first, events.c.plain,
             func.sum(case((and_(events.c.first, events.c.plain), 1), else_=0)).over(order_by=events.c.id).label("n"),
         ).subquery()
-        for entity_id, n in (await session.execute(
-            select(counted.c.entity_id, counted.c.n).where(counted.c.first, counted.c.plain, counted.c.entity_id.in_(plain))
+        for entity_id, n, row_id in (await session.execute(
+            select(counted.c.entity_id, counted.c.n, counted.c.id)
+            .where(counted.c.first, counted.c.plain, counted.c.entity_id.in_(plain))
         )).all():
-            out[entity_id] = ("", int(n))
-    named = sorted({source for source in sources.values() if source})
+            out[entity_id] = ("", int(n), row_id)
+    named = sorted({source for source in placed.values() if source} | sources)
     if named:
         # A record's entries are few: read every entry that can name one of the records
         # (linked_events), take each one's first created event, and count them per record in the
@@ -1500,31 +1503,174 @@ async def _je_ordinals(session: AsyncSession, company_id: uuid.UUID,
             select(LedgerEntry.entity_id).where(*created, or_(*(linked_events(source, dialect) for source in named)))
         )).all()}
         counts: dict[str, int] = {}
-        for entity_id, (_, source) in sorted((await first_sources(LedgerEntry.entity_id.in_(sorted(linked)))).items(),
-                                             key=lambda item: item[1][0]):
+        for entity_id, (row_id, source) in sorted((await first_sources(LedgerEntry.entity_id.in_(sorted(linked)))).items(),
+                                                  key=lambda item: item[1][0]):
             if source in named:
                 counts[source] = counts.get(source, 0) + 1
-                if sources.get(entity_id) == source:
-                    out[entity_id] = (source, counts[source])
+                out[entity_id] = (source, counts[source], row_id)
     return out
 
 
-def _entry_number(je_id: str, ref: dict | None, ordinals: dict[str, tuple[str, int]]) -> str:
-    """The number a journal entry is known by. An entry posted for a document reads as that
-    document's number (its later entries -2, -3, ...); any other reads JE-nnnnn. The row that
-    reverses an entry voided out of a locked period takes the entry's number with -R."""
+# The event fields that give a Document or List its number, as its projection reads them.
+_NUMBER_PATHS = tuple(path for field in NUMBER_FIELDS for path in ((field,), ("fields_changed", field, "new")))
+# A number only an entry posted for no record reads as (and its reversal row).
+_PLAIN_NUMBER = re.compile(r"JE-\d{5,}(-R)?")
+_REVERSAL_MARK = "-R"
+
+
+def _shown_number(state: dict, record_id: str) -> str:
+    """The number a record's entries read as: the one it shows, else the one it keeps, else its id."""
+    return str(next((state[f] for f in NUMBER_FIELDS if state.get(f)), record_id))
+
+
+async def _numbers_when_posted(session: AsyncSession, company_id: uuid.UUID,
+                               placed: dict[str, tuple[str, int, int]]) -> dict[str, str]:
+    """{je_id: the number its record had when the entry was made} for the entries of ``placed``
+    posted for a record. A record whose number no event changed after its first entry reads as
+    it does now; any other is replayed from its own events (ProjectionEngine.replay, the fold
+    that made its projection), so a later rename never reaches an entry made before it."""
+    from celerp.models.ledger import LedgerEntry
+    from celerp.projections.engine import ProjectionEngine
+
+    first_entry: dict[str, int] = {}
+    for source, _, row_id in placed.values():
+        if source:
+            first_entry[source] = min(row_id, first_entry.get(source, row_id))
+    now: dict[str, str] = {}
+    renumbered: dict[str, int] = {}
+    names_number = or_(*(LedgerEntry.data[path].as_string().isnot(None) for path in _NUMBER_PATHS))
+    for chunk in _id_chunks(sorted(first_entry)):
+        for entity_id, state in (await session.execute(select(Projection.entity_id, Projection.state).where(
+                Projection.company_id == company_id, Projection.entity_id.in_(chunk)))).all():
+            now[entity_id] = _shown_number(state, entity_id)
+        for entity_id, row_id in (await session.execute(select(LedgerEntry.entity_id, func.max(LedgerEntry.id)).where(
+                LedgerEntry.company_id == company_id, LedgerEntry.entity_id.in_(chunk), names_number,
+        ).group_by(LedgerEntry.entity_id))).all():
+            if row_id > first_entry[entity_id]:
+                renumbered[entity_id] = row_id
+    # {record: [(ledger row, the number it had from that row on)]}, oldest first.
+    history: dict[str, list[tuple[int, str]]] = {}
+    for source, last in renumbered.items():
+        state: dict = {}
+        for event in (await session.execute(select(LedgerEntry).where(
+                LedgerEntry.company_id == company_id, LedgerEntry.entity_id == source, LedgerEntry.id <= last,
+        ).order_by(LedgerEntry.id))).scalars():
+            if ProjectionEngine.replayable(event.event_type):
+                state = ProjectionEngine.replay(state, event)
+                history.setdefault(source, []).append((event.id, _shown_number(state, source)))
+    out: dict[str, str] = {}
+    for je_id, (source, _, row_id) in placed.items():
+        if source and row_id < renumbered.get(source, 0):
+            out[je_id] = next((number for at, number in reversed(history.get(source, ())) if at < row_id), source)
+        elif source:
+            out[je_id] = now.get(source, source)
+    return out
+
+
+def _dash_prefixes(text: str) -> set[str]:
+    """``text`` and each part of it that ends before a dash: every number an entry reading as
+    ``text`` with a suffix (-2, -R, a clash suffix) could have been posted under."""
+    return {text} | {text[:i] for i, char in enumerate(text) if char == "-"}
+
+
+def _clash_suffix(je_id: str) -> str:
+    """What sets an entry's number apart when it would read like an earlier entry's: worked out
+    from its id alone, so it is the same on every reading."""
+    return hashlib.sha1(je_id.encode()).hexdigest().upper()
+
+
+def _settled_numbers(wanted, readings: dict[str, tuple[int, str]]) -> tuple[dict[str, str], set[str]]:
+    """({je_id: number}, the numbers looked for) for the ``wanted`` entries among ``readings``
+    ({je_id: (ledger row, the number it would read as)}, entries posted for a record).
+
+    An entry keeps its reading unless an entry made before it holds that text: as its own
+    reading, as its reversal row's (-R), or as the reading a clash gave it. Then it takes its
+    reading with a suffix from its own id, longer until free. A reading that is a plain entry's
+    number (JE-nnnnn) always takes the suffix, so a plain entry never needs one. What an entry
+    holds depends only on its id and reading, never on what another was given, so each number
+    is settled by the entries made before it and stays as it is whatever is posted later."""
+    held: dict[str, list[tuple[int, str]]] = {}
+    for je_id, (row_id, reading) in readings.items():
+        held.setdefault(reading, []).append((row_id, je_id))
+
+    def taken(text: str, before: int) -> bool:
+        head, _, tail = text.rpartition("-")
+        return (any(row_id < before for row_id, _ in held.get(text, ()))
+                or len(tail) >= 4 and any(row_id < before and _clash_suffix(other).startswith(tail)
+                                          for row_id, other in held.get(head, ())))
+
+    numbers: dict[str, str] = {}
+    looked: set[str] = set()
+    for je_id in wanted:
+        row_id, reading = readings[je_id]
+        for length in (0, *range(4, 41, 2)):
+            text = f"{reading}-{_clash_suffix(je_id)[:length]}" if length else reading
+            looked |= _dash_prefixes(text + _REVERSAL_MARK)
+            if not _PLAIN_NUMBER.fullmatch(text) and not any(
+                    taken(form, row_id) for form in (text, text + _REVERSAL_MARK, text.removesuffix(_REVERSAL_MARK))):
+                break
+        numbers[je_id] = text
+    return numbers, looked
+
+
+async def _records_numbered(session: AsyncSession, company_id: uuid.UUID, numbers: set[str]) -> frozenset[str]:
+    """The records that show or keep one of ``numbers``, or ever did (an event gave it one), and
+    ``numbers`` that are record ids themselves (a record with no number reads as its id)."""
+    from celerp.models.ledger import LedgerEntry
+
+    found = {number for number in numbers if ":" in number}
+    for chunk in _id_chunks(sorted(numbers)):
+        found.update((await session.execute(select(Projection.entity_id).where(
+            Projection.company_id == company_id, Projection.entity_type.in_(("doc", "list")),
+            or_(*(Projection.state[field].as_string().in_(chunk) for field in NUMBER_FIELDS)),
+        ))).scalars())
+        found.update((await session.execute(select(LedgerEntry.entity_id).distinct().where(
+            LedgerEntry.company_id == company_id, LedgerEntry.entity_type.in_(("doc", "list")),
+            or_(*(LedgerEntry.data[path].as_string().in_(chunk) for path in _NUMBER_PATHS)),
+        ))).scalars())
+    return frozenset(found)
+
+
+async def _je_numbers(session: AsyncSession, company_id: uuid.UUID,
+                      je_ids: list[str] | None = None) -> dict[str, str]:
+    """{je_id: the number the entry is known by}, every entry's or only those of ``je_ids``.
+
+    An entry posted for no record reads JE-nnnnn, its place among those (_je_ordinals). One
+    posted for a document, note or list reads as the number that record had when the entry was
+    made (_numbers_when_posted), the record's later entries with -2, -3, ...; where two entries
+    would read alike the later one takes a suffix (_settled_numbers). Everything is worked out
+    from the ledger as it stood when the entry was made, so a number is the entry's own in its
+    company and never changes, whatever is renamed or posted afterwards.
+
+    Given ``je_ids`` the read stays as small as the page: beside the page's own records, only
+    the records that ever had a number the page's entries could clash with are read."""
+    whole = je_ids is None or len(set(je_ids)) > _SCOPED_NUMBERING_MAX
+    placed = await _je_ordinals(session, company_id, None if whole else je_ids)
+    wanted = [je_id for je_id, (source, _, _) in placed.items() if source]
+    asked: set[str] = set()
+    while True:
+        when_posted = await _numbers_when_posted(session, company_id, placed)
+        numbers, looked = _settled_numbers(wanted, {
+            je_id: (placed[je_id][2], number if placed[je_id][1] == 1 else f"{number}-{placed[je_id][1]}")
+            for je_id, number in when_posted.items()})
+        rivals = frozenset() if whole or looked <= asked else (
+            await _records_numbered(session, company_id, looked - asked) - {source for source, _, _ in placed.values()})
+        more = await _je_ordinals(session, company_id, [], rivals) if rivals else {}
+        if more.keys() <= placed.keys():
+            break
+        asked |= looked
+        placed.update(more)
+    return numbers | {je_id: f"JE-{n:05d}" for je_id, (source, n, _) in placed.items() if not source}
+
+
+def _entry_number(je_id: str, numbers: dict[str, str]) -> str:
+    """The number a journal entry is known by (_je_numbers). The row that reverses an entry
+    voided out of a locked period takes the entry's number with -R."""
     original = je_id.removesuffix(REVERSAL_SUFFIX)
-    suffix = "-R" if original != je_id else ""
-    placed = ordinals.get(original)
-    if placed is None:
-        # An entry whose creation is not in the ledger rows read (an older import): a number
-        # worked out from its id alone, so it is still the same every time.
-        return "JE-" + hashlib.sha1(original.encode()).hexdigest()[:8].upper() + suffix
-    source, n = placed
-    if source and ref:
-        base = str(ref.get("doc_ref") or source)
-        return (base if n == 1 else f"{base}-{n}") + suffix
-    return f"JE-{n:05d}{suffix}"
+    suffix = _REVERSAL_MARK if original != je_id else ""
+    # An entry whose creation is not in the ledger rows read (an older import): a number
+    # worked out from its id alone, so it is still the same every time.
+    return numbers.get(original, "JE-" + _clash_suffix(original)[:8]) + suffix
 
 
 async def _payment_reversals(session: AsyncSession, company_id: uuid.UUID,
@@ -1599,7 +1745,7 @@ async def _journal_payload(
     refs = await _je_doc_refs(session, company_id, [je_id for je_id, _, _ in rows])
     # A search can find an entry by its number, so it numbers every entry first; otherwise
     # only the entries answered are numbered, once the filter and the page have cut them.
-    ordinals = await _je_ordinals(session, company_id) if filt is not None and filt.terms else None
+    numbers = await _je_numbers(session, company_id) if filt is not None and filt.terms else None
     base = await _base_currency(session, company_id)
 
     total_debit = Decimal(0)
@@ -1652,7 +1798,7 @@ async def _journal_payload(
         out = {
             "je_id": je_id,
             # The number it is read by (ACC-004): derived from the ledger, never stored.
-            "entry_no": _entry_number(je_id, ref, ordinals) if ordinals is not None else None,
+            "entry_no": _entry_number(je_id, numbers) if numbers is not None else None,
             "ts": ts,
             "memo": _je_memo(state.get("memo", ""), ref),
             "status": state.get("status"),
@@ -1690,11 +1836,11 @@ async def _journal_payload(
     }
     if page is not None:
         payload = _paged(payload, page)
-    if ordinals is None:
+    if numbers is None:
         shown = payload["entries"]
-        ordinals = await _je_ordinals(session, company_id, [e["je_id"] for e in shown])
+        numbers = await _je_numbers(session, company_id, [e["je_id"] for e in shown])
         for e in shown:
-            e["entry_no"] = _entry_number(e["je_id"], refs.get(e["je_id"]), ordinals)
+            e["entry_no"] = _entry_number(e["je_id"], numbers)
     return payload, refs, base
 
 
