@@ -22,6 +22,7 @@ Proves:
 from __future__ import annotations
 
 import uuid
+from datetime import date
 
 import pytest
 from playwright.sync_api import expect
@@ -129,7 +130,8 @@ def test_manual_je_post_and_void_journey(page, ui_server, own_books):
     # saw, and the currency and rate cells are not on it until they ask.
     assert page.locator("#je-lines tr").first.locator("td").nth(4).is_hidden()
 
-    page.fill('input[name="ts"]', "2026-06-15")
+    # Dated today: the journal opens on the current year, so a fixed date drops out of it.
+    page.fill('input[name="ts"]', date.today().isoformat())
     page.fill('input[name="memo"]', "Browser test adjustment")
 
     # Two rows render by default; fill account + amount on each. Options are
@@ -155,7 +157,8 @@ def test_manual_je_post_and_void_journey(page, ui_server, own_books):
     # The party chosen on the form is what puts the line on that customer's
     # statement; without it the amount sits in the control account and on
     # nobody's statement.
-    page.goto(f"{ui_server}/reports/statement?from=2026-01-01&to=2026-12-31"
+    year = date.today().year
+    page.goto(f"{ui_server}/reports/statement?from={year}-01-01&to={year}-12-31"
               f"&account=c:{party}", wait_until="domcontentloaded")
     page.wait_for_selector("text=Browser test adjustment", timeout=10000)
 

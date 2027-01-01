@@ -784,7 +784,7 @@ async def test_authority_doors_refuse_a_package_issue_refuses(client, session, m
     through."""
     from celerp.compliance import operations, records
     from test_l10n_c_issuance import _run
-    from test_l10n_tax_returns import _path, period
+    from test_l10n_tax_returns import TODAY, _path, period
 
     handlers = {("authority_transport", "invoice"): "test_l10n_c_issuance:NoCancel",
                 ("authority_transport", "void"): "test_l10n_c_issuance:NoCancel"} if door == "void" else None
@@ -805,7 +805,8 @@ async def test_authority_doors_refuse_a_package_issue_refuses(client, session, m
         _swapped(monkeypatch, module_dir, swap)
         await records.refresh_pins(session)
 
-        draft = await sale(client, a, [line(100.0)])
+        # Dated today: filing last quarter's return locks the books through its end.
+        draft = await sale(client, a, [line(100.0)], issue_date=TODAY.isoformat())
         issue = await post(client, a, f"/docs/{draft}/finalize")
         session.expire_all()
         opened = await operations.for_document(session, a["company_id"], document)

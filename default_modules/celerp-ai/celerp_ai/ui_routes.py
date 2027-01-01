@@ -2469,6 +2469,15 @@ function celerpAiScrollToFoot() {
 celerpAiScrollToFoot();
 window.addEventListener('load', celerpAiScrollToFoot);
 
+// It stays there when its box resizes, as it does when the quota line arrives below it.
+(function () {
+    var m = document.getElementById('ai-messages');
+    if (!m || !window.ResizeObserver) return;
+    var atFoot = true;
+    m.addEventListener('scroll', function () { atFoot = celerpAiAtFoot(); });
+    new ResizeObserver(function () { if (atFoot) celerpAiScrollToFoot(); }).observe(m);
+})();
+
 function celerpAiAtFoot() {
     var m = document.getElementById('ai-messages');
     return !m || m.scrollTop + m.clientHeight >= m.scrollHeight - 8;

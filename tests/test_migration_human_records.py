@@ -44,7 +44,8 @@ async def test_journal_names_documents_by_number(real_engine, monkeypatch, tmp_p
     books = await _migrated(real_engine, monkeypatch, tmp_path)
     ui.cookies.set("celerp_token", books.token)
     paid = await _doc(books, "INVD")
-    page = _visible((await ui.get("/accounting?tab=journal")).text)
+    # All time: the migrated books are dated in past years, outside the fiscal year the journal opens on.
+    page = _visible((await ui.get("/accounting?tab=journal&preset=all")).text)
     assert "doc:" not in page
     assert not UUID.search(page)
     assert f"Auto JE for {paid['doc_number']} payment" in page

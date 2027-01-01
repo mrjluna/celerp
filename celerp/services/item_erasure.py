@@ -143,10 +143,12 @@ async def _texts_holding(session: AsyncSession, company_id, uuids: list[str], ow
         held = sa.func.regexp_matches(text, _UUID, "g").table_valued(
             sa.column("held", ARRAY(sa.Text))).render_derived().lateral()
         # A join, not a test per row: PostgreSQL would list the ids again for every record.
-        holding = sa.select(key).join(held, sa.true()).where(
-            model.company_id == company_id, model.entity_id.not_in(listed(own)), held.c.held[1].in_(listed(uuids)))
+        # Materialized, so a plan made without statistics cannot run it again for every row either.
+        holding = sa.select(key.label("key")).join(held, sa.true()).where(
+            model.company_id == company_id, model.entity_id.not_in(listed(own)),
+            held.c.held[1].in_(listed(uuids))).cte("holding").prefix_with("MATERIALIZED")
         texts += [(eid, body) for eid, body in (await session.execute(sa.select(model.entity_id, text).where(
-            model.company_id == company_id, key.in_(holding.correlate(None))))).all()]
+            model.company_id == company_id, key.in_(sa.select(holding.c.key))))).all()]
     return texts
 
 

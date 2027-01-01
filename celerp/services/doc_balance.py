@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from celerp.services.money import money_net, round_money, to_decimal
+from celerp.services.money import money_net, money_total, round_money, to_decimal
 from celerp.tax_regimes import NOTE_TYPES
 
 # The payment methods that record a credit note applied to a document rather than money:
@@ -235,8 +235,8 @@ def resolved_balance(state: dict) -> Decimal | None:
     try:
         paid = state.get("amount_paid")
         if paid in (None, ""):
-            paid = sum((money_net(p.get("amount"), p.get("refunded")) for p in state.get("payments") or []
-                        if p.get("status", "active") == "active"), Decimal(0))
+            paid = money_total(money_net(p.get("amount"), p.get("refunded")) for p in state.get("payments") or []
+                               if p.get("status", "active") == "active")
         amount = payment_balances(state, paid)[1]
     except (ArithmeticError, TypeError, ValueError):
         return None

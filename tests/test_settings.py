@@ -796,10 +796,9 @@ def test_only_the_move_of_an_older_browser_copy_reads_a_column_setup_from_the_br
     browser copy (celerp_cols_*, celerp_col_order_*, celerp_col_widths_*, celerp_dline_wpct_*)
     ahead of it. Only celerp-page.js names them, to move an older copy to the server once."""
     import re
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1]
+    from shipped_sources import APP_ROOTS, REPO
     copy = re.compile(r"celerp_(cols|col_order|col_widths|dline_wpct)_")
     readers = sorted(
-        str(p.relative_to(root)) for base in ("ui", "default_modules", "celerp") for p in (root / base).rglob("*")
+        p.relative_to(REPO).as_posix() for base in APP_ROOTS for p in (REPO / base).rglob("*")
         if p.suffix in (".py", ".js", ".html") and "__pycache__" not in p.parts and copy.search(p.read_text(errors="ignore")))
     assert readers == ["ui/static/celerp-page.js"]

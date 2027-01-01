@@ -1410,7 +1410,7 @@ def _line_balance_section(doc: dict) -> FT | str:
     units = {unit_of(li) for li, _ in goods}
     shared = len(units) == 1 and "" not in units
     # A column holding a figure nobody can trace has no total, and then no balance line either.
-    totals = [None if any(f[i] is None for _, f in goods) else sum(f[i] for _, f in goods)
+    totals = [None if any(line_qty[i] is None for _, line_qty in goods) else sum(line_qty[i] for _, line_qty in goods)
               for i in range(len(heads))]
     return Div(
         Table(
