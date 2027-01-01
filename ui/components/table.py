@@ -1092,29 +1092,13 @@ def paired_display_cell(
         pri_disp = EMPTY
     sec_disp = display_unit(secondary_value) if secondary_value not in (None, "") else EMPTY
     both_empty = pri_disp == EMPTY and sec_disp == EMPTY
-    pri_span = (
-        Span(
-            pri_disp,
-            cls="paired-primary",
-            hx_get=pri_edit,
-            hx_target="closest td",
-            hx_swap="outerHTML",
-            hx_trigger="dblclick",
-        )
-        if primary_editable
-        else Span(pri_disp, cls="paired-primary paired-primary--readonly")
-    )
+    # The whole cell opens the primary editor, so its unused space reacts like the figure.
+    pri_span = Span(pri_disp, cls="paired-primary" if primary_editable else "paired-primary paired-primary--readonly")
     if hide_empty_secondary and sec_disp == EMPTY and not both_empty:
         sec_disp = icon("pencil", size=0.75) if secondary_editable else ""
     sec_span = (
-        Span(
-            sec_disp,
-            cls="paired-secondary",
-            hx_get=sec_edit,
-            hx_target="closest td",
-            hx_swap="outerHTML",
-            hx_trigger="dblclick",
-        )
+        # consume: the unit's double-click opens the unit editor only, not the cell's as well.
+        Span(sec_disp, cls="paired-secondary", **_paired_edit_attrs(sec_edit, "dblclick consume"))
         if secondary_editable
         else Span(sec_disp, cls="paired-secondary paired-secondary--readonly")
     )
@@ -1122,9 +1106,17 @@ def paired_display_cell(
     parts = (pri_span,) if both_empty else (pri_span, Span(" ", cls="paired-sep"), sec_span)
     return Td(
         *parts,
-        cls=f"cell cell--paired",
+        cls="cell cell--paired",
         data_col=primary_field,
+        **(_paired_edit_attrs(pri_edit, "dblclick", target="this") if primary_editable else {}),
     )
+
+
+def _paired_edit_attrs(edit_url: str, trigger: str, target: str = "closest td") -> dict:
+    """What makes a paired cell, or one value in it, open its editor: the request that swaps
+    the cell for the editor, and the editing hint."""
+    return {"hx_get": edit_url, "hx_target": target, "hx_swap": "outerHTML", "hx_trigger": trigger,
+            "data_tip": t("label.dblclick_to_edit")}
 
 
 def purchase_display_cell(
@@ -1143,26 +1135,12 @@ def purchase_display_cell(
     pu_disp = display_unit(pu_val) if pu_val not in (None, "") else EMPTY
     cf_disp = str(cf_val) if cf_val not in (None, "") else EMPTY
     sb_disp = display_unit(sb_val) if sb_val not in (None, "") else EMPTY
-    pu_span = Span(
-        pu_disp,
-        cls="paired-primary",
-        hx_get=pu_edit,
-        hx_target="closest td",
-        hx_swap="outerHTML",
-        hx_trigger="dblclick",
-    )
+    pu_span = Span(pu_disp, cls="paired-primary", **_paired_edit_attrs(pu_edit, "dblclick"))
     # No purchase unit: nothing converts yet, so one mark that opens the unit editor, not "-- → 1 --".
     parts = (pu_span,) if pu_val in (None, "") else (
         pu_span,
         Span(" → ", cls="paired-sep", data_tip=t("table.purchase_unit_conversion_hint")),
-        Span(
-            cf_disp,
-            cls="paired-secondary",
-            hx_get=cf_edit,
-            hx_target="closest td",
-            hx_swap="outerHTML",
-            hx_trigger="dblclick",
-        ),
+        Span(cf_disp, cls="paired-secondary", **_paired_edit_attrs(cf_edit, "dblclick")),
         Span(" ", cls="paired-sep"),
         Span(sb_disp, cls="paired-tertiary cell-readonly"),
     )

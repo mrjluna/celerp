@@ -3177,11 +3177,8 @@ class TestCSSConsistency:
     @pytest.mark.asyncio
     async def test_paired_readonly_cell_not_editable_css(self):
         """A paired cell rendered read-only (a role lacking the amount permission)
-        must not look clickable: both --readonly halves drop the pointer cursor and
-        the hover tint of the editable paired cells, which carry no underline at rest.
-
-        Red at merge-base: no .paired-primary--readonly / .paired-secondary--readonly
-        styling exists yet.
+        must not look clickable: both --readonly halves drop the pointer cursor, the
+        hover tint and the dashed underline that the editable halves carry at rest.
         """
         import pathlib
         import re
@@ -3189,13 +3186,18 @@ class TestCSSConsistency:
         assert "paired-primary--readonly" in css
         assert "paired-secondary--readonly" in css
         # The rule covering the read-only primary half (grouped selector may also
-        # name the secondary half) turns off both click affordances.
+        # name the secondary half) turns off the click affordances.
         m = re.search(r"\.paired-primary--readonly[^{]*\{[^}]*\}", css)
         assert m, "no rule targeting .paired-primary--readonly"
         block = m.group(0)
         assert re.search(r"cursor:\s*default", block), block
+        assert re.search(r"border-bottom:\s*none", block), block
         assert re.search(r"--readonly:hover\s*\{\s*background:\s*none", css)
-        assert "1px dashed rgba(14,165,122" not in css
+        # The editable halves and ordinary editable cells keep a cue at rest.
+        editable = re.search(r"\.cell--paired \.paired-primary,\s*\.cell--paired \.paired-secondary\s*\{[^}]*\}", css)
+        assert editable and "1px dashed rgba(14,165,122" in editable.group(0)
+        clickable = re.search(r"^\.cell--clickable\s*\{[^}]*\}", css, re.M)
+        assert clickable and "1px dashed rgba(14,165,122" in clickable.group(0)
 
     @pytest.mark.asyncio
     async def test_column_manager_css_exists(self):
