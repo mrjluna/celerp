@@ -2475,7 +2475,8 @@ window.addEventListener('load', celerpAiScrollToFoot);
     if (!m || !window.ResizeObserver) return;
     var atFoot = true;
     m.addEventListener('scroll', function () { atFoot = celerpAiAtFoot(); });
-    new ResizeObserver(function () { if (atFoot) celerpAiScrollToFoot(); }).observe(m);
+    // The empty state's suggestions stay where they are.
+    new ResizeObserver(function () { if (atFoot && m.querySelector('.ai-msg')) celerpAiScrollToFoot(); }).observe(m);
 })();
 
 function celerpAiAtFoot() {

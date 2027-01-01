@@ -128,6 +128,9 @@ _LIST_OFFSET = """(() => {
 def test_the_open_list_follows_the_field_when_content_loads_above_it(page, statement_url):
     """The list is position:fixed and placed when it opens. A notice that loads above the
     form afterwards moves the field down, and the list has to move with it."""
+    # Tall enough that the list stays below its field: with less room under it, it rightly
+    # opens above instead, and the distance from the field changes.
+    page.set_viewport_size({"width": 1280, "height": 1100})
     _open_picker(page, statement_url)
     offset = page.evaluate(_LIST_OFFSET)
     page.evaluate(
