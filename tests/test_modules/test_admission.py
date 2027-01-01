@@ -1029,15 +1029,15 @@ async def test_first_party_module_claims_its_projection_prefix_first(
 
 
 def test_kernel_projection_prefixes_cover_the_core_folded_modules():
-    """Core handles the system events and every prefix a core-folded module
-    declares; admission claims all of them before any module."""
+    """Core handles the system and tax return events and every prefix a
+    core-folded module declares; admission claims all of them before any module."""
     default_modules = Path(loader.__file__).parents[2] / "default_modules"
     folded = [default_modules / name for name in loader.CORE_FOLDED]
     declared = {item["prefix"] for path in folded if path.is_dir()
                 for item in (loader.read_manifest(path).get("slots") or {}).get(
                     "projection_handler", [])}
     assert "mp." in declared
-    assert slots.KERNEL_PROJECTION_PREFIXES == {"sys."} | declared
+    assert slots.KERNEL_PROJECTION_PREFIXES == {"sys.", "tax_return."} | declared
 
 
 def _official_zip(name: str, files: dict[str, str] | None = None) -> bytes:
@@ -1485,6 +1485,8 @@ if process == "preloaded":
 elif process == "api":
     import celerp.main  # noqa: F401
 elif process == "ui":
+    from celerp.modules import outcome
+    outcome.reported_by_api = lambda *a: {"running": []}
     src = open("ui/app.py").read().split("# Register UI routes from the loaded modules.")[0]
     app = types.ModuleType("ui.app")
     app.__file__ = "ui/app.py"
@@ -1524,8 +1526,8 @@ def test_module_gets_the_same_verdict_in_every_process(_modules, tmp_path):
         folders[folder] = case
     repo = Path(__file__).resolve().parents[2]
     # The licensed defaults ask the Marketplace; a relay address that refuses
-    # at once keeps every verdict independent of the network. With no module
-    # enabled, the UI process sets up its own routes without waiting for an API.
+    # at once keeps every verdict independent of the network. No API
+    # runs here: the UI process is told it reported no module running.
     config = tmp_path / "config.toml"
     config.write_text("[modules]\nenabled = []\n")
     env = {**os.environ, "MODULE_DIR": str(_modules), "GATEWAY_HTTP_URL": "http://127.0.0.1:9", "GATEWAY_TOKEN": "",

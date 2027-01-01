@@ -112,6 +112,46 @@ class TestPairedDisplayCellFormatFn:
         assert "7.0" in html
 
 
+class TestPairedDisplayCellEditing:
+    """The whole quantity cell opens the quantity editor; the unit opens only its own; each
+    editable part carries the translated editing hint, and a read-only part carries none."""
+
+    def _cell(self, **kw):
+        from fasthtml.common import to_xml
+        from ui.components.table import paired_display_cell
+        return to_xml(paired_display_cell(
+            entity_id="item:1",
+            primary_field="quantity", primary_value=4,
+            secondary_field="sell_by", secondary_value="piece", **kw,
+        ))
+
+    def test_the_cell_opens_the_quantity_editor_and_the_unit_only_its_own(self):
+        import re
+        html = self._cell()
+        td = re.match(r"<td[^>]*>", html).group(0)
+        assert "/field/quantity/paired-edit?peer=sell_by" in td and 'hx-trigger="dblclick"' in td
+        assert 'data-tip="Double-click to edit"' in td
+        unit = re.search(r'<span[^>]*class="paired-secondary"[^>]*>', html).group(0)
+        assert "/field/sell_by/paired-edit?peer=quantity" in unit
+        # consume: the unit's double-click does not also reach the cell's quantity editor.
+        assert 'hx-trigger="dblclick consume"' in unit
+        # One request per double-click: the figure relies on the cell's own trigger.
+        assert html.count("/field/quantity/paired-edit") == 1
+
+    def test_a_read_only_quantity_leaves_the_cell_inert(self):
+        import re
+        html = self._cell(primary_editable=False, secondary_editable=False)
+        assert "hx-get" not in html and "data-tip" not in html
+
+    def test_a_read_only_quantity_keeps_an_editable_unit(self):
+        import re
+        html = self._cell(primary_editable=False)
+        td = re.match(r"<td[^>]*>", html).group(0)
+        assert "hx-get" not in td and "data-tip" not in td
+        unit = re.search(r'<span[^>]*class="paired-secondary"[^>]*>', html).group(0)
+        assert "/field/sell_by/paired-edit" in unit and 'data-tip="Double-click to edit"' in unit
+
+
 class TestNormalizeNumberStr:
     """_normalize_number_str drops .0 for integers and keeps every digit of a real number."""
 
@@ -396,7 +436,7 @@ class TestPerPageSelector:
         from ui.components.table import pagination
         from fasthtml.common import to_xml
         html = self._size_select(to_xml(pagination(1, 400, 100, "/inventory", "status=sold")))
-        assert "/inventory?page=1&amp;per_page=25&amp;status=sold" in html
+        assert "/inventory?page=1&amp;per_page=20&amp;status=sold" in html
 
 
 class TestMixedSelectSystemValue:

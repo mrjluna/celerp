@@ -204,6 +204,11 @@ async def _linked_full(api, doc, item, who, p):
     await _note(api, who, 500.0, against=doc, item=item)
 
 
+async def _linked_after_paid(api, doc, item, who, p):
+    await _paid(api, doc, 500.0, "2026-03-02")
+    await _note(api, who, 500.0, against=doc)
+
+
 async def _linked_partial(api, doc, item, who, p):
     await _note(api, who, p, against=doc)
     await _paid(api, doc, 500.0 - p, "2026-03-02")
@@ -228,7 +233,7 @@ async def _unapplied(api, doc, item, who, p):
     await _note(api, who, 500.0)
 
 
-_CREDIT_PATHS = {_linked_full: False, _linked_partial: True, _standalone_full: False, _standalone_partial: True,
+_CREDIT_PATHS = {_linked_full: False, _linked_after_paid: False, _linked_partial: True, _standalone_full: False, _standalone_partial: True,
                  _mixed: False, _unapplied: True}
 
 
@@ -285,6 +290,18 @@ async def test_a_cancelled_or_expired_membership_reads_ended_and_a_void_one_is_n
     page = await owner_ui.get("/members")
     assert page.status_code == 200
     assert t("enum.member_standing.ended") in page.text and t("enum.subscription_status.cancelled") in page.text
+
+
+async def test_a_membership_stopped_at_its_period_end_reads_ended_after_it(owner_ui, session, monkeypatch):
+    """Paid to 28 February 2027 and told to stop there: current through that day, ended on 1 March."""
+    freeze_day(monkeypatch, "2026-03-01")
+    eid, doc = await _membership(owner_ui.api, session)
+    await _paid(owner_ui.api, doc, 100.0, "2026-03-01")
+    r = await owner_ui.api.patch(f"/subscriptions/{eid}/schedule", json={"cancel_at_period_end": True})
+    assert r.status_code == 200, r.text
+    for day, standing in (("2027-02-28", "current"), ("2027-03-01", "ended")):
+        freeze_day(monkeypatch, day)
+        assert (await _members(owner_ui.api))[eid]["standing"] == standing
 
 
 async def test_an_amendment_bill_is_the_one_standing_reads(owner_ui, session, monkeypatch):

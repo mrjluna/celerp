@@ -15,28 +15,51 @@ callers still choose between.
 
 from __future__ import annotations
 
+import re
 from urllib.parse import quote_plus
 
 from fasthtml.common import *
 
+import ui.api_client as api
 from celerp.services.money import EXCHANGE_RATE_DP, to_decimal
+from ui.components.list_page import filter_field, filter_panel, select_field
 from ui.components.report_kit import (
     fname_date, fx_line_amounts, href, je_source_label, period_subtitle,
 )
 from ui.components.shell import refusal_fix, toast_header
-from ui.components.table import EMPTY, bulk_toolbar, select_all_th, fmt_money, period_empty_note
-from ui.i18n import refusal_text, t
-from ui.components.encode import safe_url
+from ui.components.table import (
+    EMPTY, bulk_toolbar, per_page_value, select_all_th, fmt_money, period_empty_note, searchable_select,
+    server_pager,
+)
+from ui.i18n import doc_type_label, refusal_text, t
+from ui.components.encode import as_js, call, safe_url
 
-# What the journal can be narrowed by: one search box. The API takes this name and
-# both books read it back under it, so a filtered page, its print sheet and its
-# export cannot end up narrowing to different things.
-JOURNAL_FILTER_KEYS = ("q",)
+# What the journal can be narrowed by. The API takes these names and both books read
+# them back under them, so a filtered page, its print sheet and its export cannot end
+# up narrowing to different things.
+JOURNAL_FILTER_KEYS = ("q", "account", "doc_type", "status", "min_amount", "max_amount")
 
 # The rendered table's id, written once. The selection toolbar reads its rows
 # through it and an action swaps the table it posted from, so the toolbar, the
 # table and the response after a void all have to name the same element.
 JOURNAL_TABLE_ID = "journal-table"
+
+
+def journal_url(d_from: str = "", d_to: str = "") -> str:
+    """The journal tab over ``d_from`` to ``d_to`` (all of it when both are empty)."""
+    return href("/accounting", {"tab": "journal", "from": d_from, "to": d_to})
+
+
+def entry_anchor(je_id: str) -> str:
+    """The element id of an entry's heading row, so a link can open the journal at it."""
+    return f"je-{je_id}"
+
+
+def entry_url(je_id: str, d_from: str = "", d_to: str = "") -> str:
+    """The journal over the period, opened at the entry ``je_id``: ``entry`` asks for the page
+    that holds it, and the fragment is its permanent anchor on that page."""
+    page = href("/accounting", {"tab": "journal", "from": d_from, "to": d_to, "entry": je_id})
+    return f"{page}#{quote_plus(entry_anchor(je_id), safe=':')}"
 
 
 def journal_filters(request) -> dict:
@@ -53,6 +76,34 @@ def journal_filters(request) -> dict:
     return out
 
 
+JOURNAL_PAGE_SIZE = 50
+
+
+def journal_paging(request) -> tuple[int, int]:
+    """The page of the journal a request asks for: its size and where it starts. The journal reads
+    newest first, so offset 0 is the latest entries."""
+    limit = min(500, per_page_value(request.query_params.get("limit"), JOURNAL_PAGE_SIZE))
+    try:
+        offset = max(0, int(request.query_params.get("offset") or 0))
+    except ValueError:
+        offset = 0
+    return limit, offset
+
+
+JOURNAL_PAGER_ID = "journal-pager"
+
+
+def journal_pager(base_url: str, carried: dict, filters: dict, data: dict, limit: int, offset: int, *,
+                  oob: bool = False):
+    """The pager under a journal page. Its links keep the period and the filters, so a page is an
+    address that can be shared. ``oob`` makes it replace itself where it sits: a void answers with
+    the table it changed, and the count and pages under it follow. With no entries it is an empty
+    place, so a later answer still has one to fill."""
+    pager = server_pager(offset, limit, int(data.get("total_entries") or 0),
+                         lambda off, size: href(base_url, {**carried, **filters, "limit": size, "offset": off}))
+    return (pager or Nav(hidden=True))(id=JOURNAL_PAGER_ID, **({"hx_swap_oob": "true"} if oob else {}))
+
+
 def journal_filter_qs(filters: dict) -> str:
     """The filters as query-string tail, for the date bar to carry through.
 
@@ -62,16 +113,31 @@ def journal_filter_qs(filters: dict) -> str:
     return "".join(f"&{k}={quote_plus(v)}" for k, v in filters.items() if v)
 
 
+def _doc_type_options(lang: str | None = None) -> list[tuple[str, str]]:
+    documents = ("invoice", "credit_note", "bill", "debit_note", "purchase_order")
+    return ([(dt, doc_type_label(dt)) for dt in documents]
+            + [("payment", t("acct.soa_kind_payment", lang)), ("manual", t("acct.source_manual", lang))])
+
+
+def _status_options(lang: str | None = None) -> list[tuple[str, str]]:
+    return [("posted", t("documents.gl_impact_posted", lang)), ("voided", t("doc.voided", lang))]
+
+
 def journal_filter_words(filters: dict, lang: str | None = None) -> str:
     """The filters in words, for the page and the print sheet to state.
 
     Both read it from here, so a printed page says exactly what the screen it came
     from said, and neither can be mistaken for the whole book.
     """
-    q = filters.get("q")
-    if not q:
-        return ""
-    return f'{t("acct.filtered_totals", lang)}: {t("label.search", lang)} = "{q}"'
+    shown = {**dict(_doc_type_options(lang)), **dict(_status_options(lang))}
+    words = []
+    if q := filters.get("q"):
+        words.append(f'{t("label.search", lang)} = "{q}"')
+    for key, label_key in (("account", "label.account"), ("doc_type", "th.type"), ("status", "label.status"),
+                           ("min_amount", "acct.filter_min_amount"), ("max_amount", "acct.filter_max_amount")):
+        if value := filters.get(key):
+            words.append(f"{t(label_key, lang)} = {shown.get(value, value)}")
+    return f'{t("acct.filtered_totals", lang)}: {", ".join(words)}' if words else ""
 
 
 def journal_print_subtitle(d_from: str, d_to: str, filters: dict,
@@ -95,41 +161,69 @@ def journal_export_name(stem: str, d_from: str, d_to: str, filters: dict) -> str
 
 
 def journal_filter_bar(base_url: str, filters: dict, carried: dict,
-                       lang: str | None = None) -> FT:
-    """The journal's one search box, as a GET form beside the date bar.
+                       accounts: list[dict] | None = None, lang: str | None = None) -> FT:
+    """The journal's filters, on the shared filters panel, beside the date bar.
 
-    One box, not three: account, figure and free text were three fields that ANDed
-    together, which is three ways to ask one question. Now a comma separates terms
-    that OR together and each term is tried against all three, the way the inventory
-    search box reads a run of scanned codes. Inventory appends a comma on Enter so a
-    barcode scanner can rattle off codes without submitting; there is no scanner here,
-    so a comma is typed by hand and Enter applies the search like any other form.
+    One search box for free text, account codes and exact figures (a comma separates
+    terms that OR together), then the filters that narrow by account, document type,
+    status and amount.
 
-    A GET form, so the search lives in the URL and a filtered journal can be linked,
+    A GET form, so the filters live in the URL and a filtered journal can be linked,
     bookmarked and reloaded (GDR 2m). It carries the period as hidden fields for the
     same reason the date bar carries its non-date params: a GET form submits its own
-    fields and nothing else, so applying a search would otherwise reset the period.
+    fields and nothing else, so applying a filter would otherwise reset the period.
     """
     # Escape clears the box; Enter submits the form (applies the search) natively,
     # since there is no scanner here that needs Enter to chain terms with a comma.
     keydown = (
         "if(event.key==='Escape'){this.value='';this.blur();event.preventDefault();}"
     )
-    controls: list = [
-        Input(type="hidden", name=k, value=v) for k, v in carried.items() if v
-    ]
-    controls += [
-        Input(type="search", name="q", value=filters.get("q", ""),
-              placeholder=t("acct.journal_search", lang),
-              title=t("acct.journal_search_hint", lang),
-              cls="form-input form-input--sm journal-search", onkeydown=keydown),
-        Button(t("btn.apply", lang), type="submit", cls="btn btn--secondary btn--sm"),
-    ]
-    if filters:
-        controls.append(A(t("acct.filter_clear", lang), href=safe_url(href(base_url, carried)),
-                          cls="btn btn--ghost btn--sm"))
-    return Form(*controls, action=safe_url(base_url), method="get",
-                cls="journal-filter-bar flex-row gap-sm mb-md")
+    search = Input(type="search", name="q", value=filters.get("q", ""),
+                   placeholder=t("acct.journal_search", lang),
+                   title=t("acct.journal_search_hint", lang),
+                   cls="form-input form-input--sm journal-search", onkeydown=keydown)
+    all_accounts = t("older_stock.all_accounts", lang)
+    chosen = filters.get("account", "")
+    # Unchosen, the box is empty so typing searches; chosen, it offers the way back to all.
+    account = searchable_select(
+        "account",
+        ([("", all_accounts)] if chosen else [])
+        + [(a["code"], f'{a["code"]} {a.get("name", "")}') for a in accounts or []],
+        value=chosen, placeholder=all_accounts,
+        aria_label=t("label.account", lang), onchange=as_js(call("this.form.submit")),
+    )
+
+    def amount(name: str, label_key: str) -> FT:
+        return filter_field(t(label_key, lang), Input(
+            type="text", inputmode="decimal", name=name, value=filters.get(name, ""),
+            cls="form-input form-input--sm"), field_id=f"filter-{name}")
+
+    every = [("", t("doc.all", lang))]
+    panel = filter_panel(
+        base_url,
+        filter_field(t("label.search", lang), search, field_id="filter-q", wide=True),
+        filter_field(t("label.account", lang), account, field_id="filter-account"),
+        select_field("doc_type", t("th.type", lang), every + _doc_type_options(lang),
+                     filters.get("doc_type", ""), lang=lang),
+        select_field("status", t("label.status", lang), every + _status_options(lang),
+                     filters.get("status", ""), lang=lang),
+        amount("min_amount", "acct.filter_min_amount"),
+        amount("max_amount", "acct.filter_max_amount"),
+        hidden=carried, reset_href=href(base_url, carried), show_apply=True, lang=lang,
+    )
+    # The panel's styles are scoped to .list-page.
+    return Div(panel, cls="list-page mb-md")
+
+
+async def journal_accounts(token: str) -> list[dict]:
+    """The accounts the account filter offers, archived ones included: their entries are
+    still in the books. An unreadable chart leaves the filter empty, not the page."""
+    try:
+        return (await api.get_chart(token)).get("items", [])
+    except api.APIError as e:
+        if e.status == 401:
+            raise
+        return []
 
 
 def journal_rows(data: dict, *, items: bool, newest_first: bool = True) -> list[dict]:
@@ -158,7 +252,9 @@ def journal_rows(data: dict, *, items: bool, newest_first: bool = True) -> list[
         shared = {
             "ts": str(entry.get("ts") or "")[:10],
             "je_id": entry.get("je_id", ""),
+            "entry_no": entry.get("entry_no") or "",
             "doc_id": source.get("doc_id", ""),
+            "doc_ref": source.get("doc_ref", ""),
             "href": module.get("href", ""),
             "source": (source.get("doc_ref") or source.get("doc_id") or module.get("label")
                        or je_source_label(entry)),
@@ -168,6 +264,8 @@ def journal_rows(data: dict, *, items: bool, newest_first: bool = True) -> list[
             "status": entry.get("status"),
             "items_status": entry.get("items_status"),
             "origin": entry.get("origin"),
+            "reversed_by": entry.get("reversed_by"),
+            "reverses": entry.get("reverses"),
         }
         if not items:
             out.append({
@@ -180,20 +278,96 @@ def journal_rows(data: dict, *, items: bool, newest_first: bool = True) -> list[
     return out
 
 
+# Every reason the code stores when it voids a journal entry, by the pattern it is written in:
+# (pattern, translation key, key for when the named document has no number to show, parameter
+# names in group order). The document group is shown by number, never by internal id.
+_VOID_REASONS: tuple[tuple[re.Pattern, str, str | None, tuple[str, ...]], ...] = (
+    (re.compile(r"Reversed: (\S+) voided"), "acct.void_reason_voided", None, ("doc",)),
+    (re.compile(r"Reversed: (\S+) reverted to draft"), "acct.void_reason_reverted", None, ("doc",)),
+    (re.compile(r"Reversed: (\S+) unvoided"), "acct.void_reason_unvoided", None, ("doc",)),
+    (re.compile(r"Restored: (\S+) finalized again"), "acct.void_reason_restored", None, ("doc",)),
+    (re.compile(r"Refund or application (\d+) of (\S+) undone"), "acct.void_reason_payment_undone", None,
+     ("n", "doc")),
+    (re.compile(r"Settled on its invoice: (\S+)"), "acct.void_reason_settled_on_invoice", None, ("doc",)),
+    (re.compile(r"Reversed: (\S+) is held in the opening balances"), "acct.void_reason_in_opening", None,
+     ("doc",)),
+    (re.compile(r"Reversed: \S+ (\S+) stock adjustment undone"), "acct.void_reason_stock_adjustment_undone",
+     None, ("doc",)),
+    (re.compile(r"Reversed: supplier credit note (\S+) voided"), "acct.void_reason_supplier_note_voided",
+     "acct.void_reason_supplier_note_voided_unnamed", ("doc",)),
+    (re.compile(r"Voided by (.+)"), "acct.void_reason_voided_by", None, ("name",)),
+    (re.compile(r"Depreciation (\S+) reversed"), "acct.void_reason_depreciation_reversed", None, ("period",)),
+    (re.compile(r"Merge undone"), "acct.void_reason_merge_undone", None, ()),
+    (re.compile(r"Import undone"), "acct.void_reason_import_undone", None, ()),
+    (re.compile(r"Goods received undone"), "acct.void_reason_receipt_undone", None, ()),
+    (re.compile(r"Reconciliation line unmatched"), "acct.void_reason_reconciliation_unmatched", None, ()),
+    (re.compile(r"Undone"), "acct.void_reason_undone", None, ()),
+    (re.compile(r"Correction undone"), "acct.void_reason_correction_undone", None, ()),
+    (re.compile(r"Disposal undone"), "acct.void_reason_disposal_undone", None, ()),
+    (re.compile(r"Transfer undone"), "acct.void_reason_transfer_undone", None, ()),
+    (re.compile(r"Fund changed on the document this revenue is recognized from"),
+     "acct.void_reason_recognition_fund_changed", None, ()),
+    (re.compile(r"opening inventory amount updated"), "acct.void_reason_opening_inventory_updated", None, ()),
+)
+
+# What an internal id looks like in a stored reason: a prefixed entity id or a bare uuid.
+_INTERNAL_ID = re.compile(r"[a-z_]+:\S+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _doc_number(ident: str, row: dict) -> str | None:
+    """The number a reason's document reads by: the entry's own document's number, a list's
+    reference (a list's id is its reference), or the text itself when it is not an id. None
+    when it is an internal id with no number to show."""
+    doc_id, number = row.get("doc_id") or "", row.get("doc_ref") or ""
+    if ident == doc_id:
+        return number if number and number != doc_id else None
+    if ident.startswith("list:"):
+        return ident.removeprefix("list:")
+    return None if _INTERNAL_ID.fullmatch(ident) else ident
+
+
+def _void_reason_text(row: dict) -> str:
+    """The reason an entry was voided, in the reader's language and naming the document by
+    its number. Reasons are stored in English with the internal document id: each pattern the
+    code writes reads through its translation; any other text (typed by a person) is shown as
+    written, with the entry's document id swapped for its number."""
+    reason = row.get("void_reason") or ""
+    for pattern, key, unnamed_key, names in _VOID_REASONS:
+        found = pattern.fullmatch(reason)
+        if not found:
+            continue
+        params = dict(zip(names, found.groups()))
+        if "doc" in params:
+            number = _doc_number(params["doc"], row)
+            if number is None and unnamed_key:
+                return t(unnamed_key)
+            params["doc"] = number or t("acct.void_reason_the_document")
+        return t(key, **params)
+    doc_id, number = row.get("doc_id") or "", row.get("doc_ref") or ""
+    return reason.replace(doc_id, number) if doc_id and number else reason
+
+
 def _voided(row: dict) -> bool:
     return row.get("status") == "void"
 
 
-def _row(cells: list, row: dict, *, data_row: bool = False) -> FT:
+def _row(cells: list, row: dict, *, data_row: bool = False, anchor: bool = False, posted: bool = False) -> FT:
     """A table row, dimmed when the entry behind it was voided.
 
     The class attribute is written only when there is a class, so an ordinary row
     renders exactly as it did before this was shared. `data_row` marks the rows a
-    selection counts: one per entry, never one per posting.
+    selection counts: one per entry, never one per posting. `anchor` gives an entry's
+    heading row its entry_anchor id. `posted` marks the entry the page was opened at and
+    scrolls it into view: that row's id is the posted mark, so its entry_anchor sits in its
+    heading cell (_entry_cells).
     """
+    attrs = {"id": entry_anchor(row["je_id"])} if anchor and row.get("je_id") else {}
+    if posted:
+        attrs = {"id": "journal-posted-entry"}
     classes = " ".join(c for c in ("data-row" if data_row else "",
-                                   "payment-voided" if _voided(row) else "") if c)
-    return Tr(*cells, cls=classes) if classes else Tr(*cells)
+                                   "payment-voided" if _voided(row) else "",
+                                   "journal-row--posted" if posted else "") if c)
+    return Tr(*cells, cls=classes, **attrs) if classes else Tr(*cells, **attrs)
 
 
 def _source_cell(row: dict):
@@ -314,23 +488,48 @@ def journal_void_toast(result: dict) -> dict:
 FUND_CHANGE_PATH = "/accounting/journal/fund-change"
 
 
-def _entry_cells(row: dict, has_fx: bool, change_fund: dict | None = None) -> list:
+def _void_badge(row: dict) -> FT | None:
+    """The Voided mark on an entry's heading: the entry was voided (with its reason), or it
+    is a payment's entry a dated counter-entry reversed (``reversed_by``), linked to that
+    entry. None while the entry stands."""
+    if _voided(row):
+        reason = _void_reason_text(row)
+        return Span(f"{t('doc.voided')}: {reason}" if reason else t("doc.voided"), cls="badge badge--void")
+    if reversal := row.get("reversed_by"):
+        target = entry_url(reversal["je_id"], reversal["ts"], reversal["ts"])
+        return Span(f"{t('doc.voided')}: ", A(t("acct.reversed_by_entry", date=reversal["ts"]), href=safe_url(target)),
+                    cls="badge badge--void")
+    return None
+
+
+def _reverses_mark(row: dict) -> FT | None:
+    """On the counter-entry that reversed a payment's entry (``reverses``): the way back to
+    that entry. None on any other entry."""
+    if not (original := row.get("reverses")):
+        return None
+    target = entry_url(original["je_id"], original["ts"], original["ts"])
+    return Span(A(t("acct.reverses_entry", date=original["ts"]), href=safe_url(target)), cls="badge")
+
+
+def _entry_cells(row: dict, has_fx: bool, change_fund: dict | None = None, *, anchor: bool = False) -> list:
     """The heading row of an entry: what it is, with the figures left to its lines.
     ``change_fund`` (the view's params) offers Change fund on a posted entry from outside,
-    opening its panel under the row."""
+    opening its panel under the row. ``anchor`` puts the entry's permanent anchor in its
+    heading cell, for the row whose own id is taken (_row)."""
     memo_bits: list = [Span(row.get("memo", ""))] if row.get("memo") else []
-    if _voided(row):
-        reason = row.get("void_reason") or ""
-        memo_bits.append(Span(f"{t('doc.voided')}: {reason}" if reason else t("doc.voided"),
-                              cls="badge badge--void"))
+    if mark := _reverses_mark(row):
+        memo_bits.append(mark)
+    if badge := _void_badge(row):
+        memo_bits.append(badge)
     elif change_fund is not None and row.get("origin") and row.get("status") == "posted":
         memo_bits.append(Button(t("fund.change"), type="button", cls="btn btn--ghost btn--xs",
                                 hx_get=href(FUND_CHANGE_PATH, {"je": row["je_id"], **change_fund}),
                                 hx_target="closest tr", hx_swap="afterend"))
     cells = [
-        Td(row["ts"], cls="cell--mono"),
+        Td(row["ts"], Span(id=entry_anchor(row["je_id"])) if anchor and row.get("je_id") else None, cls="cell--mono"),
+        Td(row.get("entry_no", ""), cls="cell--mono"),
         Td(_source_cell(row)),
-        Td(*memo_bits, cls="cell--muted"),
+        Td(*[part for bit in memo_bits for part in (bit, " ")], cls="cell--muted cell--note"),
         Td("", cls="cell--number"),
         Td("", cls="cell--number"),
     ]
@@ -353,8 +552,9 @@ def _line_cells(row: dict, currency: str | None, has_fx: bool) -> list:
     cells = [
         Td(""),
         Td(""),
+        Td(""),
         Td(f"{row.get('account', '')} {row.get('name', '')}".strip(),
-           style="padding-left:2rem"),
+           cls="cell--note", style="padding-left:2rem"),
         Td(posting_money(debit, currency), cls="cell--number"),
         Td(posting_money(credit, currency), cls="cell--number"),
     ]
@@ -411,10 +611,11 @@ def _item_cells(row: dict, currency: str | None, has_fx: bool) -> list:
     qty = to_decimal(row.get("quantity"), tolerant=True)
     cells = [
         Td(row["ts"], cls="cell--mono"),
+        Td(row.get("entry_no", ""), cls="cell--mono"),
         Td(_source_cell(row)),
         Td(_item_or_note(row)),
         Td(f"{row.get('account', '')} {row.get('name', '')}".strip()),
-        Td(row.get("memo", ""), cls="cell--muted"),
+        Td(row.get("memo", ""), cls="cell--muted cell--note"),
         Td(fx_currency or currency or EMPTY, cls="cell--mono"),
         Td(f"{qty.normalize():f}" if qty else EMPTY, cls="cell--number"),
         Td(money_or_empty(row.get("unit_price"), fx_currency or currency), cls="cell--number"),
@@ -435,6 +636,7 @@ def _headers(*, items: bool, has_fx: bool, select: bool) -> list:
     if items:
         headers = [
             Th(t("th.date")),
+            Th(t("th.number")),
             Th(t("th.source")),
             Th(t("th.item")),
             Th(t("th.account")),
@@ -448,6 +650,7 @@ def _headers(*, items: bool, has_fx: bool, select: bool) -> list:
     else:
         headers = [
             Th(t("th.date")),
+            Th(t("th.number")),
             Th(t("th.source")),
             Th(t("th.description")),
             Th(t("th.debit"), cls="cell--number"),
@@ -469,7 +672,8 @@ def _headers(*, items: bool, has_fx: bool, select: bool) -> list:
 def journal_table(rows: list[dict], *, items: bool, currency: str | None = None,
                   params: dict | None = None,
                   filtered: bool = False, select: bool = False,
-                  period: tuple[str, str, str] | None = None, change_fund: bool = False) -> FT:
+                  period: tuple[str, str, str] | None = None, change_fund: bool = False,
+                  posted: str | None = None) -> FT:
     """The journal as a table, in whichever of its two shapes the caller asked for.
 
     `params` is the view the reader is looking at, carried into the selection
@@ -480,7 +684,8 @@ def journal_table(rows: list[dict], *, items: bool, currency: str | None = None,
     period with no entries in it, or filters that matched none of the entries there
     are. `period` is the (from, to, All time url) window on screen, so an empty
     period names itself and offers All time. `change_fund` offers Change fund on each
-    posted entry from outside.
+    posted entry from outside. `posted` is the id of the entry just posted, whose heading
+    row is marked so the reader finds it on the page.
     """
     if not rows:
         if filtered:
@@ -506,10 +711,11 @@ def journal_table(rows: list[dict], *, items: bool, currency: str | None = None,
             body.append(_row(cells, row, data_row=select and first_of_entry))
             continue
         if row["kind"] == "entry":
-            cells = _entry_cells(row, has_fx, params if change_fund else None)
+            is_posted = bool(posted) and row.get("je_id") == posted
+            cells = _entry_cells(row, has_fx, params if change_fund else None, anchor=is_posted)
             if select:
                 cells.insert(0, _select_cell(row, True))
-            body.append(_row(cells, row, data_row=select))
+            body.append(_row(cells, row, data_row=select, anchor=True, posted=is_posted))
             continue
         cells = _line_cells(row, currency, has_fx)
         if select:
@@ -519,7 +725,8 @@ def journal_table(rows: list[dict], *, items: bool, currency: str | None = None,
     return Table(
         Thead(Tr(*_headers(items=items, has_fx=has_fx, select=select))),
         Tbody(*body),
-        cls="data-table", id=JOURNAL_TABLE_ID,
+        # On screen (where rows are selected) the header stays at the top of the scrolling rows.
+        cls="data-table sticky-head" if select else "data-table", id=JOURNAL_TABLE_ID,
     )
 
 

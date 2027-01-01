@@ -47,10 +47,16 @@ from celerp.services.business_time import business_today
 from celerp_ai.ui_routes import QUESTION_POLL_S
 from celerp_subscriptions import billing as subscription_billing
 from celerp_labels.presets import PRESET_TEMPLATES
+from l10n_c_support import data_dir, first_location, governed  # noqa: F401 (fixture)
+from l10n_compliance_support import COUNTRY_MODULE, zz_modules  # noqa: F401 (fixture)
+from tax_money_support import line, ok, post, sale
 from test_helpers import grant_permission
+import test_l10n_tax_returns as tax_returns
+from test_l10n_tax_returns import _old_invoice as old_invoice, day as return_day, period as return_period
 from ui.i18n import t
 
 from .conftest import _test_db, clear_session_registry, htmx_idle, set_session_cookies
+from .test_l10n_b_journey import _run as run_seed
 
 pytestmark = pytest.mark.browser
 
@@ -121,6 +127,21 @@ _SHOWS_EMPTY_STATE: dict[str, str] = {
     "core.accounting-sync-accounts#2": "a new company's accounts have nothing to fix, the state the step describes",
     "fixed-assets.settings#1": _NO_TAX_REGIME,
     "fixed-assets.settings#3": _NO_TAX_REGIME,
+    "core.settings-tax-compliance#2": "the step adds the obligation, which a company without one does from this message",
+}
+# Days the capture company's own agreements and filings fall on, which a step shows whichever day it
+# runs: "<page id>#<step>": the days. A run on one of them is no sign of the run's own date.
+_FILING_DUE = frozenset({date(2027, 7, 20)})
+_MEMBERSHIPS_NEXT = frozenset({date(2027, 1, 1), date(2027, 2, 15), date(2027, 5, 11)})
+_OWN_DAYS: dict[str, frozenset[date]] = {
+    "core.settings-tax-compliance#1": _FILING_DUE,
+    "core.settings-tax-compliance#3": _FILING_DUE,
+    "core.settings-tax-compliance#4": _FILING_DUE,
+    # The next yearly bills of the memberships.
+    "subscriptions.overview#1": _MEMBERSHIPS_NEXT,
+    "subscriptions.overview#2": _MEMBERSHIPS_NEXT,
+    # The yearly billing periods.
+    "subscriptions.overview#4": frozenset({date(2026, 12, 31), date(2027, 1, 1), date(2027, 12, 31)}),
 }
 # Labels a step names that its picture leaves out, because they are not on the part of the
 # screen the step works in: "<page id>#<step>": {label name: why}. A label listed here that the picture does show
@@ -129,19 +150,25 @@ _SIDE_MENU = "the side menu entry that opens the pictured screen"
 _SETTINGS_MENU = "the Settings entry that opens the pictured screen"
 _BULK_OPTION = "an option of the bulk actions list, which the picture shows closed"
 _NAMED_ELSEWHERE: dict[str, dict[str, str]] = {
+    "core.settings#2": {"ci": "further down the same menu list, below the first screen"},
+    "manufacturing.make-from-recipe#1": {"add": "the menu of an item with no recipe yet; the pictured item has one"},
     "core.imports#3": {"src": "the wizard's step heading, above the form the picture shows whole"},
     "core.web-access#3": {"access": _SETTINGS_MENU},
     "backup.cloud-backup#1": {"access": _SETTINGS_MENU},
     "backup.cloud-backup#3": {"recovery": "the installation owner's recovery page, where the step sends the reader to restore"},
-    "connectors.connect-store#1": {"access": _SETTINGS_MENU},
+    "connectors.connect-store#1": {"access": _SETTINGS_MENU, "shopify": "the Shopify card on the Website Sync tab, which the step names"},
+    "connectors.connect-store#4": {
+        "sync_now": "the QuickBooks or Xero page, where the picture shows a store's preview",
+        "invoices": "the directions on the QuickBooks or Xero page"},
     "connectors.accountant-access#2": {"grants": "the list under the pictured form, below the first screen"},
-    "accounting.funds#9": {"reports": _SIDE_MENU},
     "accounting.reconcile#1": {"rec": _SIDE_MENU},
     "accounting.reconcile#3": {"another": "the bank's own page, which the preview replaces, holds it"},
     "ai.ask-questions#1": {"ai": _SIDE_MENU},
     "docs.payments#1": {"pay": _SIDE_MENU},
-    "docs.purchasing-documents#1": {"bill": _SIDE_MENU, "scn": _SIDE_MENU, "ci": _SIDE_MENU},
-    "docs.sales-documents#1": {"cn": _SIDE_MENU, "co": _SIDE_MENU},
+    "docs.purchasing-documents#1": {"bill": _SIDE_MENU, "scn": _SIDE_MENU, "ci": _SIDE_MENU,
+                                    "menu": "the menu settings page the step sends the owner to"},
+    "docs.sales-documents#1": {"cn": _SIDE_MENU, "co": _SIDE_MENU,
+                                "menu": "the menu settings page the step sends the owner to"},
     "labels.print-labels#1": {"inv": _SIDE_MENU},
     "subscriptions.overview#1": {"purch": _SIDE_MENU},
     "subscriptions.members#2": {"days": "a field of the agreement, not of the members list"},
@@ -151,13 +178,20 @@ _NAMED_ELSEWHERE: dict[str, dict[str, str]] = {
     "manufacturing.make-from-recipe#5": {"complete": _BULK_OPTION},
     "manufacturing.demand-planning#2": {"make": _BULK_OPTION, "finish": _BULK_OPTION},
     "manufacturing.demand-planning#4": {"req": "the bulk action that opens the pictured page"},
+    "core.tax-returns#3": {"classify": _BULK_OPTION, "exclude": _BULK_OPTION, "unmark": _BULK_OPTION},
+    "contacts.finance-company-details#2": {
+        "files": "the section under the tax numbers, below the part of the page the picture keeps",
+        "bill": "the address lists, below the part of the page the picture keeps",
+        "ship": "the address lists, below the part of the page the picture keeps"},
+    "core.settings-withholding-corrections#2": {"post": _BULK_OPTION},
+    "core.settings-withholding-corrections#3": {"undo": _BULK_OPTION},
 }
 # Pages whose steps add records (a sample import, a dropped bank statement, an AI conversation and
 # the item it adds): each is taken on a company of its own.
 _ADDS_RECORDS = {"core.imports", "accounting.reconcile", "ai.ask-questions", "ai.review-proposals"}
-# Pages open to the installation owner only, which show no company or person: taken as the
+# Pages that show something to the installation owner only, and no company or person: taken as the
 # suite's user, who owns the installation; the capture refuses a picture that names it.
-_INSTALLATION_PAGES = {"backup.local-backup"}
+_INSTALLATION_PAGES = {"backup.local-backup", "core.web-access"}
 # Steps about what an active Celerp Connect subscription or Celerp AI account shows: the
 # installation is given one through the seams the Connect and AI browser tests use, for that
 # step only, so the steps about the sales pages still show them.
@@ -208,13 +242,17 @@ _FREE_EMAIL_QUOTA = 50
 _FONT_PIN = (":root { --font: 'Liberation Sans', 'FreeSans', 'DejaVu Sans', 'Noto Color Emoji', sans-serif;"
              " --font-mono: 'Liberation Mono', 'DejaVu Sans Mono', monospace; }")
 _PINNED_FONTS = frozenset(re.findall(r"'([^']+)'", _FONT_PIN))
+# The app pins its top bar and a record's section tabs while the page scrolls, which would draw
+# them over the top of a pictured element scrolled into view. A picture shows the page's own
+# content, so both scroll with it.
+_UNPINNED_BARS = " .topbar, .detail-tabs { position: static !important; } :root { --topbar-h: 0px !important; }"
 _CAPTURE_PAGE_SCRIPT = """Object.defineProperty(window, "Chart", {configurable: true,
   set(chart) { chart.defaults.animation = false;
                Object.defineProperty(window, "Chart", {value: chart, writable: true, configurable: true}); }});
 window.open = url => { location.assign(url); return null; };
 document.addEventListener("DOMContentLoaded", () => { const pin = document.createElement("style");
   pin.textContent = %s;
-  document.head.append(pin); });""" % json.dumps(_FONT_PIN)
+  document.head.append(pin); });""" % json.dumps(_FONT_PIN + _UNPINNED_BARS)
 # A step on the assistant's screen is taken with the AI subscription; the two that picture what a
 # company without it sees are listed as None.
 _SUBSCRIBED: dict[str, str | None] = {
@@ -353,7 +391,14 @@ def _older_proposals():
 # - connect-store#4: a store's first sync preview reads the store, which is given a few products
 #   and orders through the seams tests/test_first_sync_preview_receipt.py uses.
 # - review-proposals#3 and #4: a change that can be tried again, and proposals past the first page.
+# - modules#1 to #3: the marketplace answers and lists nothing newer than what is installed, so
+#   the installed table carries no note that the catalog could not be reached.
+def _catalog_answers():
+    return patch("ui.marketplace_catalog.fetch_catalog", AsyncMock(return_value=([], False)))
+
+
 _STEP_STATE = {
+    **{f"core.modules#{n}": _catalog_answers for n in (1, 2, 3)},
     "core.imports#5": lambda: patch("celerp.importers.sample.SAMPLE_ARTIFACT", _sage50_set()),
     "connectors.connect-store#4": _store_reads,
     "ai.review-proposals#3": _answer_never_came,
@@ -572,7 +617,7 @@ async def seed_documents(client: httpx.AsyncClient, auth: dict, contacts: list[d
     # that the opening balances hold.
     vendor = next(c for c in contacts if c.get("contact_type") in ("vendor", "both"))
     goods = {"item_id": lines[0]["entity_id"], "sku": lines[0]["sku"], "name": lines[0]["name"]}
-    for doc_type, contact, number, line in (("invoice", customer, "OLD-INV-118", {"name": "Office supplies"}),
+    for doc_type, contact, number, sold in (("invoice", customer, "OLD-INV-118", {"name": "Office supplies"}),
                                             ("bill", vendor, "OLD-BILL-207", goods)):
         await _ok(await client.post("/docs/import", headers=auth, json={
             "entity_id": f"doc:{number}", "event_type": "doc.created", "source": "csv",
@@ -580,7 +625,7 @@ async def seed_documents(client: httpx.AsyncClient, auth: dict, contacts: list[d
                 "doc_type": doc_type, "ref_id": number, "contact_id": contact["id"], "currency": "USD",
                 "issue_date": f"{today.year - 1}-12-15", "status": "awaiting_payment",
                 "import_treatment": "opening_balances",
-                "line_items": [{**line, "quantity": 1, "unit_price": 400}],
+                "line_items": [{**sold, "quantity": 1, "unit_price": 400}],
                 "subtotal": 400, "total": 400, "amount_outstanding": 400}}))
 
 
@@ -739,8 +784,9 @@ def _run_off_loop(coro) -> None:
         raise error[0]
 
 
-def capture_company(api_server: str, api, email: str) -> dict:
-    """The capture company, filled with the same demo data every run, and the access and
+def capture_company(api_server: str, api, email: str, extra=None) -> dict:
+    """The capture company, filled with the same demo data every run (then by ``extra(client, token, today)``
+    when given), and the access and
     refresh tokens of its owner: a member named _CAPTURE_NAME who belongs to no other company, so a picture shows
     the same company, person and company list wherever it is taken."""
     r = api.post("/companies/me/users", json={"email": email, "name": _CAPTURE_NAME, "role": "viewer",
@@ -811,6 +857,8 @@ def capture_company(api_server: str, api, email: str) -> dict:
             company_id = (await _ok(await client.get("/companies/me", headers=auth)))["id"]
             await seed_ai_usage(company_id, user_id)
             await seed_company_copies(company_id)
+            if extra:
+                await extra(client, token, today)
             # The default label templates are created through their write route, so no
             # page's first read seeds them: which labels page reads first depends on test order.
             for preset in PRESET_TEMPLATES:
@@ -857,7 +905,8 @@ def _dated(value, started: datetime, until: datetime):
 def _date_records(company_id: str, started: datetime) -> None:
     """Dates what the seed wrote at the run's real time (record times, upload, receipt and
     approval times in the records' data) on _CAPTURE_DAY, so no picture depends on the day the
-    capture ran. Record times keep their order: the n-th becomes noon plus n seconds."""
+    capture ran. Record times keep their order: the n-th becomes noon plus n seconds, and records
+    of one time keep sharing it, so the app orders them as it does for a person."""
     until = datetime.now(timezone.utc)
     conn = _test_db()
     try:
@@ -875,7 +924,7 @@ def _date_records(company_id: str, started: datetime) -> None:
                     aware = kind.endswith("with time zone")
                     noon, start, end = ((t if aware else t.replace(tzinfo=None)) for t in (_CAPTURE_NOON, started, until))
                     cur.execute(f"UPDATE {table} SET {column} = %s + n * interval '1 second' FROM"
-                                f" (SELECT ctid AS row, row_number() OVER (ORDER BY {column}, ctid) AS n"
+                                f" (SELECT ctid AS row, rank() OVER (ORDER BY {column}) AS n"
                                 f"  FROM {table} WHERE {where} AND {column} BETWEEN %s AND %s) d"
                                 f" WHERE {table}.ctid = d.row", (noon, company_id, start, end))
                 elif kind == "date":
@@ -966,6 +1015,33 @@ async def seed_bank_statement(client: httpx.AsyncClient, auth: dict, today: date
         "match_pattern": "OFFICE RENT", "target_account_code": rent}))
 
 
+async def seed_withholding_corrections(client: httpx.AsyncClient, token: str, today: str) -> None:
+    """Two bills an earlier version posted a month before ``today`` with withholding as negative
+    tax, through the upgrade every company goes through; one is corrected on the company's today,
+    so the corrections page lists one bill waiting and one corrected."""
+    from jose import jwt
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from tax_legacy_support import old_bill, upgrade
+
+    claims = jwt.get_unverified_claims(token)
+    owner = {"company_id": uuid.UUID(claims["company_id"]), "user_id": uuid.UUID(claims["sub"])}
+    engine = create_async_engine(os.environ["DATABASE_URL"], poolclass=NullPool)
+    try:
+        issued = (date.fromisoformat(today) - timedelta(days=30)).isoformat()
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            with patch("tax_legacy_support.ISSUE", issued):
+                await old_bill(session, owner, ref="OLD-BILL-0001")  # fixed numbers: the pictures show them
+                corrected = await old_bill(session, owner, ref="OLD-BILL-0002")
+            await upgrade(session, owner)
+    finally:
+        await engine.dispose()
+    auth = {"Authorization": f"Bearer {token}"}
+    r = await client.post(f"/settings/taxes/withholding-corrections/{corrected}", headers=auth, json={"date": today})
+    assert r.status_code == 200, r.text
+
+
 def _records(company_id: str) -> int:
     """How many records the company holds: its ledger and its AI conversations."""
     conn = _test_db()
@@ -991,6 +1067,12 @@ def _today_written(day: date) -> set[str]:
     return days
 
 
+def _run_day_shown(text: str, days: set[date]) -> list[str]:
+    """Each way ``text`` writes one of ``days``; a month inside a longer date is not one."""
+    return sorted({d for day in days for d in _today_written(day)
+                   if re.search(rf"(?<!\d){re.escape(d)}(?!-?\d)", text)})
+
+
 def _pictured_text(target) -> str:
     """The text of the part of ``target`` a picture keeps."""
     return target.evaluate("""(el, maxHeight) => {
@@ -1004,6 +1086,82 @@ def _pictured_text(target) -> str:
         }
         return kept.join(" ");
     }""", _MAX_HEIGHT)
+
+
+# The help pages whose screens show only under a tax authority obligation and its country's
+# compliance module, captured on compliance_company instead of the demo company; the
+# steps (page id, step number) showing a company before its obligation stay on the demo company.
+_COMPLIANCE_PAGES = {"core.settings-tax-compliance", "core.tax-returns"}
+_BEFORE_OBLIGATION = {("core.settings-tax-compliance", 2)}
+# The help pages taken on a capture company of their own with records only they picture, so
+# the demo company's pictures do not change with them: page id -> what fills them in.
+_OWN_RECORDS = {"core.settings-withholding-corrections": seed_withholding_corrections}
+# The steps (page id, step number) taken on a capture company of their own for the same reason,
+# where the rest of their page pictures the demo company.
+_STEP_RECORDS = {("dashboard.overview", 3): seed_withholding_corrections}
+
+
+@pytest.fixture
+def compliance_company(api_server, zz_modules, data_dir, monkeypatch):  # noqa: F811
+    """A zzPH company under its fixture module's obligation, set up until its checklist reads
+    Ready (a branch with its permit, a credential, an approved and authorized baseline), with a
+    rule change coming, an invoice range running out, an invoice the authority has not answered,
+    the quarter before last filed and last quarter prepared, each with figures in its boxes and
+    last quarter with one unclassified and one excluded line."""
+    import celerp_l10n_zzph.compliance as zzph
+    from celerp.compliance.scheduler import send_due
+    from celerp.modules import loader
+
+    # Every date is counted from _CAPTURE_DAY, the day the pictures are taken on.
+    today = _CAPTURE_DAY
+    monkeypatch.setattr(tax_returns, "TODAY", today)
+    module = COUNTRY_MODULE["zzPH"]
+    manifest = next(m for m in loader._loaded if m["name"] == module)
+    monkeypatch.setitem(manifest, "rule_changes", [{
+        "version": "2", "schema_version": "2", "effective": (today + timedelta(days=30)).isoformat(),
+        "summary": "Invoices carry the buyer's branch code"}])
+
+    async def seed(client, session):
+        auth, codes = await tax_returns._ph(client, session)
+        h = auth["headers"]
+        # Each quarter has sales and a purchase under tagged codes, so its return has figures in its boxes.
+        for quarter in (-2, -1):
+            await tax_returns._issued(client, auth, "invoice", [line(1200.0, codes["vat"]), line(300.0, codes["exempt"])],
+                                      return_day(quarter))
+            await tax_returns._issued(client, auth, "bill", [line(400.0, codes["input"])], return_day(quarter, 15))
+        # The invoices an earlier version issued are in the books before the obligation starts:
+        # under it an invoice is issued only with Issue on the document.
+        excluded = await old_invoice(session, auth, return_day(-1), "OLD-1", "USD")
+        await old_invoice(session, auth, return_day(-1, 20), "OLD-2", "USD")
+        await governed(client, auth)
+        unanswered = await sale(client, auth, [line(100.0)], issue_date=today.isoformat(),
+                               from_location_id=await first_location(client, auth))
+        zzph.SCRIPT.update({"send": "timeout", "query": "timeout"})
+        try:
+            ok(await post(client, auth, f"/docs/{unanswered}/finalize"))
+            sent = datetime.now(timezone.utc)
+            await send_due(sent)
+            await send_due(sent + timedelta(minutes=24 * 60 + 1))
+        finally:
+            zzph.SCRIPT.clear()
+        ok(await client.patch("/docs/sequences/invoice", headers=h, json={"authority_range": {"invoice": {
+            "from": 1, "to": 100, "expires": (today + timedelta(days=400)).isoformat(), "reference": "ATP-0001"}}}))
+        ok(await client.patch("/docs/sequences/invoice", headers=h, json={"next": 95}))
+        filed = return_period("zzPH", -2)
+        ok(await client.post(f"/tax-returns/2550Q/{filed}/file", headers=h, json={
+            "idempotency_key": uuid.uuid4().hex, "digest": ok(await post(client, auth, f"/tax-returns/2550Q/{filed}/prepare"))["digest"]}))
+        prepared = return_period("zzPH", -1)
+        ret = ok(await post(client, auth, f"/tax-returns/2550Q/{prepared}/prepare"))
+        ok(await post(client, auth, f"/tax-returns/2550Q/{prepared}/lines/exclude", {
+            "doc_id": excluded, "line_index": 0, "reason": "Sold by the branch we closed", "digest": ret["digest"]}))
+        ok(await post(client, auth, f"/tax-returns/2550Q/{prepared}/prepare"))
+        return {"token": h["Authorization"].removeprefix("Bearer "), "refresh": None, "id": str(auth["company_id"])}
+
+    started = datetime.now(timezone.utc)
+    with _capture_clock():
+        company = run_seed(api_server, seed)
+    _date_records(company["id"], started)
+    return company
 
 
 def _run(page, action: dict) -> None:
@@ -1146,8 +1304,8 @@ def _put_pictures_in_place():
 # Chromium anti-aliases some thin lines (a dotted underline at a fractional pixel offset) a
 # little differently from one page load to the next, the same page and data giving one of a few
 # pictures that differ by a few shades. A pixel counts as changed past this many shades of 255
-# (the noise measured stays under 30; any changed text, line or colour is far past it).
-_RENDER_NOISE = 40
+# (the noise measured reaches 42; any changed text, line or colour is far past it).
+_RENDER_NOISE = 48
 
 
 # The read-only check compares 2x2 pixel averages: a font hinted a shade differently on another
@@ -1233,7 +1391,7 @@ def _capture_step(demo_page, help_page, step: dict, step_id: str, foreign: set[s
     if step_id not in _SHOWS_EMPTY_STATE and (shown := _empty_state_shown(target)):
         return shown
     text = _pictured_text(target)
-    if dated := sorted(d for day in _run_days(datetime.now(timezone.utc)) for d in _today_written(day) if d in text):
+    if dated := _run_day_shown(text, _run_days(datetime.now(timezone.utc)) - _OWN_DAYS.get(step_id, frozenset())):
         return [f"the day the capture ran: {dated}"]
     if named := sorted(n for n in foreign if n in text):
         return [f"not the capture company or user: {named}"]
@@ -1262,32 +1420,42 @@ def _capture_step(demo_page, help_page, step: dict, step_id: str, foreign: set[s
 
 
 @pytest.mark.parametrize("help_page", _PAGES, ids=[p.data.get("id", p.path.name) for p in _PAGES])
-def test_help_capture_every_page(page, browser_context, api_server, api, demo_company, suite_owner, help_page,
+def test_help_capture_every_page(request, page, browser_context, api_server, api, demo_company, suite_owner, help_page,
                                  tools_open_when_called, _pinned_fonts_installed):
     page_id = help_page.data["id"]
     # A page that adds records is taken on a company of its own, so no other page's picture
     # depends on which pages ran before it.
-    company = (capture_company(api_server, api, _CAPTURE_EMAIL.replace("@", f"+{page_id}@"))
-               if page_id in _ADDS_RECORDS
-               else suite_owner if page_id in _INSTALLATION_PAGES else demo_company)
-    # The access token lives minutes and the session fixtures that hold it outlive it, so the
-    # refresh cookie goes beside it, as a sign-in sets both.
-    set_session_cookies(browser_context, company["token"], company["refresh"])
+    company = (capture_company(api_server, api, _CAPTURE_EMAIL.replace("@", f"+{page_id}@"), _OWN_RECORDS.get(page_id))
+               if page_id in _ADDS_RECORDS | set(_OWN_RECORDS)
+               else suite_owner if page_id in _INSTALLATION_PAGES
+               else request.getfixturevalue("compliance_company") if page_id in _COMPLIANCE_PAGES else demo_company)
     page.add_init_script(_CAPTURE_PAGE_SCRIPT)
     # The browser's time zone is pinned too: the company setup suggests a country from it.
     page.context.new_cdp_session(page).send("Emulation.setTimezoneOverride", {"timezoneId": _CAPTURE_ZONE})
     records = _records(company["id"])
     with _store_connected(company["id"]) if company is demo_company else contextlib.nullcontext():
-        wrong = _capture_steps(page, help_page, page_id, suite_owner)
+        def company_of(n: int) -> dict:
+            if (page_id, n) in _BEFORE_OBLIGATION:
+                return demo_company
+            if extra := _STEP_RECORDS.get((page_id, n)):
+                return capture_company(api_server, api, _CAPTURE_EMAIL.replace("@", f"+{page_id}-{n}@"), extra)
+            return company
+
+        wrong = _capture_steps(page, help_page, page_id, suite_owner, company_of)
     assert not wrong, "steps picturing a screen other than the one their text describes:\n" + "\n".join(wrong)
     assert page_id in _ADDS_RECORDS or _records(company["id"]) == records, (
         f"{page_id} added records to the capture company: list it in _ADDS_RECORDS")
 
 
-def _capture_steps(page, help_page, page_id: str, suite_owner: dict) -> list[str]:
+def _capture_steps(page, help_page, page_id: str, suite_owner: dict, company_of) -> list[str]:
+    """What is wrong with each step's screen, each taken signed in to ``company_of(step number)``."""
     wrong = []
     for n, step in enumerate(help_page.data["steps"], 1):
         step_id = f"{page_id}#{n}"
+        # The access token lives minutes and the session fixtures that hold it outlive it, so the
+        # refresh cookie goes beside it, as a sign-in sets both.
+        company = company_of(n)
+        set_session_cookies(page.context, company["token"], company["refresh"])
         # The installed modules as the app finds them, from the bundled tree (the suite's
         # process runs with none, which the modules page would picture as none installed).
         with _capture_clock(), _subscription(_SUBSCRIBED.get(step_id, _AI if step["capture"]["route"].startswith("/ai") else None)), \
@@ -1333,7 +1501,12 @@ _LIST_INTRO = "the list page holds both the sidebar entry and its New button"
 _SAME_VISUAL = {
     frozenset({"core.companies#1", "core.companies#2"}): "the company card holds the list, New and the client list link",
     frozenset({"core.help#2", "core.help#3"}): "the help index holds the search box and the guide list",
-    frozenset({"core.modules#1", "core.modules#2"}): "the modules page holds the installed list and its toggles",
+    frozenset({"core.modules#1", "core.modules#2", "core.modules#3"}):
+        "the modules page holds the installed list, its toggles and its version column",
+    frozenset({"core.settings-tax-compliance#1", "core.settings-tax-compliance#3", "core.settings-tax-compliance#4"}):
+        "the tax compliance page holds the authority summary, the branch button, the checklist and what is coming up",
+    frozenset({"core.tax-returns#2", "core.tax-returns#4", "core.tax-returns#6"}):
+        "the prepared return holds its boxes and the Prepare, Mark filed and Export buttons",
     frozenset({"ai.usage-settings#3", "core.users#2"}): "the role matrix holds the assistant permission row",
     frozenset({"manufacturing.demand-planning#1", "manufacturing.make-from-recipe#2"}):
         "the demand planning board lists the open lines waiting to be made",
@@ -1428,6 +1601,39 @@ def test_text_drawn_in_a_font_outside_the_pin_is_refused(page):
       <p style="font-family: 'Liberation Serif'">Serif text</p></main>""")
     assert _unpinned_fonts(page, page.locator("#t")) == ["Liberation Serif"]
     assert _unpinned_fonts(page, page.locator("#t p").first) == []
+
+
+def test_records_written_together_still_share_one_time_once_dated(api_server):
+    """Entries of one transaction share their time and the journal lists them by event number: dating
+    them apart by where the database happens to keep the rows gave the same data two pictures."""
+    company_id, started = str(uuid.uuid4()), datetime.now(timezone.utc)
+    together, later = started + timedelta(microseconds=1), started + timedelta(microseconds=2)
+    conn = _test_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO companies (id, name, slug, settings, is_active, created_at)"
+                        " VALUES (%s, 'Dated together', %s, '{}', true, %s)", (company_id, company_id, started))
+            for version, (name, at) in enumerate((("first", together), ("second", together), ("third", later)), 1):
+                cur.execute("INSERT INTO projections (company_id, entity_id, entity_type, state, version, created_at,"
+                            " updated_at) VALUES (%s, %s, 'journal_entry', '{}', %s, %s, %s)",
+                            (company_id, name, version, at, at))
+            _date_records(company_id, started)
+            cur.execute("SELECT entity_id, created_at FROM projections WHERE company_id = %s", (company_id,))
+            dated = dict(cur.fetchall())
+            cur.execute("DELETE FROM projections WHERE company_id = %s", (company_id,))
+            cur.execute("DELETE FROM companies WHERE id = %s", (company_id,))
+    finally:
+        conn.close()
+    assert dated["first"] == dated["second"] < dated["third"]
+    assert dated["third"].astimezone(timezone.utc).date() == _CAPTURE_DAY
+
+
+def test_a_month_inside_another_date_is_not_the_day_the_capture_ran():
+    ran = {date(_CAPTURE_DAY.year, 12, 11)}
+    assert _run_day_shown(f"{_CAPTURE_DAY.year}-01-01 - {_CAPTURE_DAY.year}-12-31", ran) == []
+    assert _run_day_shown(f"Period {_CAPTURE_DAY.year}-12 is open", ran) == [f"{_CAPTURE_DAY.year}-12"]
+    assert _run_day_shown(f"Sent {_CAPTURE_DAY.year}-12-11T09:30", ran) == [f"{_CAPTURE_DAY.year}-12-11"]
+    assert _run_day_shown(f"Due 12/11/{_CAPTURE_DAY.year}", ran) == [f"12/11/{_CAPTURE_DAY.year}"]
 
 
 def test_a_label_named_in_a_sentence_is_not_evidence_of_the_screen(page):

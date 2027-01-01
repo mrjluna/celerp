@@ -19,7 +19,7 @@ _WEB_ACCESS = {lang: json.loads((_LOCALES / f"{lang}.json").read_text(encoding="
 
 # Every message that sends the user to Web Access names it, in English and Thai.
 _NAMES_WEB_ACCESS = [
-    "error.connect_account_first", "error.relay_sign_in_failed", "error.billing_portal_failed",
+    "error.connect_account_first", "error.relay_sign_in_failed", "error.no_subscription",
     "error.connector_not_here", "error.relay_signed_out", "error.connector_multi_company",
     "error.connector_company_invalid", "error.connector_other_company", "error.connector_legacy_conflict",
     "error.connector_not_connected", "error.connector_sync_error",
@@ -67,6 +67,8 @@ def test_other_company_names_the_connector():
 @pytest.mark.asyncio
 async def test_unconfirmed_disconnect_names_the_connector(monkeypatch):
     from celerp.connectors import remote_state
+    from celerp.config import settings
+    monkeypatch.setattr(settings, "gateway_token", "instance-key")
     monkeypatch.setattr("celerp.gateway.state.relay_http_url", lambda: "http://127.0.0.1:9")
     with pytest.raises(remote_state.ConnectorRemoteCleanupError) as exc:
         await remote_state.revoke_connector_remote_state("c1", "woocommerce")

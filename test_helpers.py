@@ -178,7 +178,10 @@ def make_test_token(
     NOT cryptographically signed - only used so that get_role() can decode
     the role claim from the base64 payload. Signature verification never runs in tests.
     """
-    payload_dict: dict = {"sub": user_id, "company_id": company_id, "role": role, "exp": 9999999999}
+    from celerp.services.auth import AUTH_TOKEN_VERSION
+
+    payload_dict: dict = {"sub": user_id, "company_id": company_id, "role": role, "exp": 9999999999,
+                          "type": "access", "auth_ver": AUTH_TOKEN_VERSION}
     if modules is not None:
         payload_dict["modules"] = modules
     payload = json.dumps(payload_dict)
@@ -267,7 +270,7 @@ async def ui_signed_in(token: str):
         return AsyncClient(transport=ASGITransport(app=app), base_url="http://test",
                            headers={"Authorization": f"Bearer {tok}"}, follow_redirects=True)
 
-    with patch("ui.api_client._client", _bridged):
+    with patch("ui.api_client._client", _bridged), patch("ui.api_client._bulk_api_client", _bridged):
         async with AsyncClient(transport=ASGITransport(app=ui_app), base_url="http://ui",
                                follow_redirects=False, cookies={"celerp_token": token}) as ui, \
                 _bridged(token) as api:
@@ -357,6 +360,53 @@ async def own_sessions_on(session):
     return block_sessions(async_sessionmaker(bind=await session.connection(), class_=AsyncSession,
                                              expire_on_commit=False, join_transaction_mode="create_savepoint"),
                           shared)
+
+
+TAX_LIST_PATHS = {"sales": "/companies/me/taxes", "purchase": "/companies/me/purchasing-taxes"}
+
+
+async def save_taxes(client, headers: dict, rows: list[dict], side: str = "sales"):
+    """PATCH ``rows`` as the whole ``side`` tax list, edited from the list stored now (its
+    fingerprint read first); a row given one bare ``rate`` is sent as one open version. Returns
+    the response, so a test can assert a refusal."""
+    path = TAX_LIST_PATHS[side]
+    current = (await client.get(path, headers=headers)).json()
+    return await client.patch(path, headers=headers, json=tax_list_body(current, rows))
+
+
+def new_rows(rows: list[dict]) -> list[dict]:
+    """``rows`` (pack rows, say) as taxes typed in by hand: without their ids, so the list writer
+    mints new ones instead of refusing an id the company's list does not hold."""
+    return [{k: v for k, v in row.items() if k != "id"} for row in rows]
+
+
+def tax_list_body(current: list[dict], rows: list[dict]) -> dict:
+    """The PATCH body saving ``rows`` (with_versions) over the stored list ``current``, carrying
+    ``current``'s fingerprint."""
+    from celerp.localization.taxcodes import list_fingerprint
+    return {"taxes": with_versions(rows), "fingerprint": list_fingerprint(current)}
+
+
+def with_versions(rows: list[dict]) -> list[dict]:
+    """``rows`` as a tax list holds them: a row given one bare ``rate`` becomes one open version."""
+    return [{**{k: v for k, v in row.items() if k != "rate"}, "versions": [{"rate": row["rate"]}]}
+            if "rate" in row and "versions" not in row else row for row in rows]
+
+
+def line_snapshot(code: str, rate: float, **fields) -> dict:
+    """The tax a line carries (line_tax) for a code with no report tags, not cash basis and
+    otherwise only ``fields`` (``code_id``, ``category``, ``order``...) set."""
+    from celerp.localization.taxcodes import LineTaxSnapshot
+    return LineTaxSnapshot(code=code, rate=rate, report_tags=[], cash_basis=False, **fields).model_dump(mode="json")
+
+
+def rate_today(row: dict) -> float:
+    """The rate of a stored tax list row in force today (the company's day is not needed: every
+    test row has one open version unless the test dates it itself)."""
+    import datetime as dt
+
+    from celerp.localization.taxcodes import TaxCode, rate_on
+    return rate_on(TaxCode.model_validate(row), dt.date.today())
 
 
 TZ = "Pacific/Kiritimati"  # the timezone of the company company_auth creates
@@ -919,3 +969,19 @@ def fastest_cpu_seconds(*runs, times: int = 3) -> list[float]:
             finally:
                 gc.enable()
     return took
+
+
+# The countries whose tax catalog has no default, and why. Every other country has exactly one.
+NO_DEFAULT_TAX = {
+    "AF": "no value added tax in force; the seller's own receipts are taxed, not the invoice line",
+    "IQ": "sales tax falls on listed goods and services only",
+    "LY": "no general sales tax or value added tax",
+    "SY": "a consumption levy on listed goods and services, at a rate for each",
+}
+
+
+def assert_default_tax(country: str, taxes: list[dict]) -> None:
+    """Assert the one default rule: the default is the country's standard code, and a country
+    named in NO_DEFAULT_TAX has none, so its new lines carry no tax until the user picks one."""
+    found = [tax["category"] for tax in taxes if tax.get("is_default")]
+    assert found == ([] if country in NO_DEFAULT_TAX else ["standard"]), (country, found)

@@ -91,7 +91,7 @@ _FRESH = textwrap.dedent("""
         from celerp.routers.health import connector_authorize_url
         settings.gateway_token = "gateway-token"
         out["authorize.woocommerce"] = await attempt(lambda: connector_authorize_url(
-            "woocommerce", shop="https://shop.test", company_id=uuid.uuid4(), session=None))
+            "woocommerce", company_id=uuid.uuid4(), session=None))
         print("RESULT " + json.dumps(out))
 
     asyncio.run(main())
@@ -908,13 +908,16 @@ _DOCS_UI = "ui/routes/documents.py"
 # boundary, with why it cannot run while that module has not started.
 _REVIEWED: dict[tuple[str, str], str] = {
     **{(_UPSERT_PY, name): _UPSERT for name in (
-        "upsert_item", "upsert_order_from_shopify", "upsert_invoice_from_quickbooks",
+        "upsert_item", "upsert_order_from_shopify", "draw_shopify_order_stock", "upsert_invoice_from_quickbooks",
         "upsert_invoice_from_xero", "upsert_order_from_woocommerce",
         "woocommerce_reconciliation_signature", "list_imported_woocommerce_order_ids",
+        "invoices_awaiting_issue", "issued_change_attention",
         "hold_missing_woocommerce_order", "upsert_contact_from_shopify",
         "upsert_contact_from_quickbooks", "upsert_contact_from_xero",
-        "import_store_product", "list_items_with_external_id",
-        "list_item_for_external_identity", "list_items_modified_since_last_sync",
+        "unless_deleted", "import_store_product", "to_link", "hold_unknown_stock", "list_items_with_external_id",
+        "_shown_to_first_sync",
+        "list_item_for_external_identity", "list_items_modified_since_last_sync", "items_awaiting_shop_sync",
+        "repeated_sku_entries",
         "record_link_push", "list_unsynced_invoices", "invoice_for_push", "mark_doc_pushed",
         "upsert_invoice_from_stripe", "upsert_credit_note_from_stripe", "stripe_invoice_adoption",
         "stripe_invoices_settled", "stripe_payment_books", "update_contact_from_stripe", "place_stripe_invoice",
@@ -924,14 +927,24 @@ _REVIEWED: dict[tuple[str, str], str] = {
         "called only from the Stripe opening balance route, which checks Accounting first (require_on)",
     (_UPSERT_PY, "mark_stripe_balance_move"):
         "called only from the Stripe balance move mark route, which checks Accounting first (require_on)",
+    ("default_modules/celerp-connectors/celerp_connectors/routes.py", "_set_shopify_sync"):
+        "switches items the first sync's preview or the item sync route has just read through Inventory",
     ("celerp/connectors/product_links.py", "detach_product_links"):
         "imports Inventory only while it runs in this process, after "
         "refuse_while_links_cannot_detach has judged the company",
     ("celerp/connectors/product_links.py", "woocommerce_order_anchor_ids"):
         "reached from WooCommerce item sync, marked needs_modules for Inventory, and from "
         "Documents, which needs Inventory",
+    ("celerp/connectors/product_links.py", "linked_identities"):
+        "imports Inventory only while it runs; without it no item is linked and no stock is sent",
     ("celerp/migrations/env.py", "<module>"):
         "registers each module's tables for schema migrations, skipping a module that is not there",
+    ("celerp/compliance/checklist.py", "_ending_ranges"):
+        "imports Documents only while it runs in this process (is_running), and lists no "
+        "ranges otherwise, since only Documents numbers from them",
+    ("celerp/services/counter_upgrade.py", "_numbering"):
+        "a schema migration step: imports the Documents copy shipped with this release, which "
+        "every install has, since migrations run before any module loads",
     ("celerp/services/auto_je.py", "doc_lot_pool"):
         "costs a document line from its lots: reached from Documents, which needs Inventory, and "
         "from the boot COGS backfill, which fails without writing and retries at a later boot",
@@ -965,14 +978,31 @@ _REVIEWED: dict[tuple[str, str], str] = {
     ("celerp/services/peer_payments.py", "validate_source_payments"): _PEER,
     ("celerp/services/peer_payments.py", "apply_source_payments"): _PEER,
     ("celerp/services/peer_refunds.py", "replay_source_refunds"): _PEER,
-    ("ui/routes/contacts.py", "setup_routes"): _OWN_UI,
+    ("celerp/compliance/guard.py", "refuse_unchecked_issue"):
+        "reads which statuses Documents counts as not issued; the event engine calls it only for a "
+        "document event, which Documents' own projection applies, so it runs only while Documents runs",
+    ("celerp/compliance/gate.py", "output_digest"):
+        "computes a fiscal fixture's money by the document rule and writes nothing; where Documents "
+        "cannot be imported the fixture counts as could not compare (gate.compare), which holds the "
+        "release and refuses governed issue",
+    ("ui/routes/contacts.py", "_contact_import_records"): _OWN_UI,
+    ("ui/routes/subscriptions_import.py", "_subscription_records"): _OWN_UI,
     **{(_DOCS_UI, name): _OWN_UI for name in (
         "_hold_refusal", "_physical_lots", "_drawable_lots", "_doc_line_actions",
-        "_writeoff_account_choices", "_payment_section", "_doc_detail", "_line_skip_strings",
-        "_preview_confirm", "_lot_taken_text", "_doc_funds", "_list_total_notice", "setup_routes")},
+        "_writeoff_account_choices", "_payment_actions", "_doc_detail", "_line_skip_strings",
+        "_preview_confirm", "_lot_taken_text", "_doc_funds", "_list_total_notice", "_credited_charges",
+        "_payment_direction", "_doc_view_class", "_list_status_cards", "_doc_status_cards", "setup_routes")},
     **{(_DOCS_UI, name): "builds document lines from selected items; called only from Inventory's "
        "own bulk actions (ui/routes/inventory.py), so it runs only while Inventory runs"
        for name in ("_line_items_from_inventory", "_reorder_po_line")},
+    ("celerp/exchange/en16931.py", "exported"):
+        "states an issued document as an e-invoice; its callers are Documents' own export route and "
+        "issue checks (celerp_docs.routes, celerp_docs.statutory, compliance.guard.pre_issue_refusal, "
+        "called only from Documents' issue route), so it runs only while Documents runs",
+    ("celerp/exchange/en16931.py", "_discount_shares"):
+        "spreads a document's header discount for from_document, whose callers are exported and "
+        "check_recomputed (called only from Documents' share route, celerp_docs.routes_share), "
+        "so it runs only while Documents runs",
     ("celerp/output/doc_print.py", "render_doc_print_html"):
         "its list-totals step runs only for a list; its callers are Documents' share route "
         "(celerp_docs.routes_share) and Documents' own print page, so it runs only while Documents runs",
@@ -1043,9 +1073,9 @@ def test_every_connector_method_reaching_a_module_refuses_without_it():
 
 
 @pytest.mark.asyncio
-async def test_the_connect_button_posts_the_shop_it_authorizes():
-    """Connecting claims the connector, so the button posts: the shop typed
-    into its form reaches the claim, and a GET of the same path is refused."""
+async def test_the_connect_button_posts_the_authorization():
+    """Connecting claims the connector, so the button posts and a GET of the same
+    path is refused."""
     from unittest.mock import AsyncMock, patch
 
     from httpx import ASGITransport, AsyncClient
@@ -1057,9 +1087,7 @@ async def test_the_connect_button_posts_the_shop_it_authorizes():
              "id": "00000000-0000-0000-0000-000000000002", "settings": {}, "current_role": "owner"})):
         async with AsyncClient(transport=ASGITransport(app=ui_app), base_url="http://ui") as ui:
             ui.cookies.update({"celerp_token": make_test_token(role="owner")})
-            r = await ui.post("/settings/connectors/shopify/oauth-redirect",
-                              data={"shop": "my-store.myshopify.com"})
-            read = await ui.get("/settings/connectors/shopify/oauth-redirect")
+            r = await ui.post("/settings/connectors/quickbooks/oauth-redirect")
+            read = await ui.get("/settings/connectors/quickbooks/oauth-redirect")
     assert r.status_code == 200 and "https://shop.example/oauth" in r.text
-    assert authorize.await_args.kwargs["shop"] == "my-store.myshopify.com"
     assert read.status_code in (404, 405)

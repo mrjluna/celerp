@@ -87,7 +87,7 @@ async def test_starting_the_first_sync_from_its_preview_runs_it_under_a_renewed_
     from celerp.connectors import first_sync
 
     monkeypatch.setattr(first_sync, "_preview_products", AsyncMock())  # the store has no products
-    page = await store_owner.ui.get(f"/settings/connectors/{PLATFORM}/first-sync")
+    page = await store_owner.ui.get(f"/settings/connectors/{PLATFORM}/first-sync", params={"fragment": "1"})
     version = re.search(r'name="preview_version" value="([0-9a-f]{64})"', page.text).group(1)
     before = set(background._BG_TASKS)
     r = await store_owner.ui.post(f"/settings/connectors/{PLATFORM}/first-sync",
@@ -163,7 +163,7 @@ async def test_the_first_sync_preview_its_summary_and_the_status_poll_read_throu
     await connected(store_owner.cid, PLATFORM, {"products": "inbound"}, first_sync="pending")
     monkeypatch.setattr(first_sync, "_preview_products", AsyncMock())  # the store has no products
 
-    r = await store_owner.ui.get(f"/settings/connectors/{PLATFORM}/first-sync")
+    r = await store_owner.ui.get(f"/settings/connectors/{PLATFORM}/first-sync", params={"fragment": "1"})
     assert r.status_code == 200, r.text
     assert f'hx-post="/settings/connectors/{PLATFORM}/first-sync"' in r.text
 
@@ -330,7 +330,8 @@ async def test_the_first_import_day_never_falls_on_or_before_the_opening_balance
     assert raised["start_notice"] == ("Your opening balances already cover everything up to 2026-05-25, "
                                       "so the import starts on 2026-05-26.")
     assert handed["preview"] == datetime(2026, 5, 26, tzinfo=ZoneInfo("UTC"))
-    page = await store_owner.ui.get(f"/settings/connectors/{PLATFORM}/first-sync", params={"orders_from": "2026-05-20"})
+    page = await store_owner.ui.get(f"/settings/connectors/{PLATFORM}/first-sync",
+                                    params={"orders_from": "2026-05-20", "fragment": "1"})
     assert raised["start_notice"] in page.text and 'value="2026-05-26"' in page.text
 
     before = set(background._BG_TASKS)
@@ -430,8 +431,10 @@ async def test_no_import_starts_before_a_company_that_took_card_payments_on_the_
 _ORDER_DATE_FILTERS = {
     "woocommerce": ("celerp.connectors.woocommerce.WooCommerceConnector._paginate",
                     lambda sql, args, kw: (kw["params"]["after"], kw["params"]["dates_are_gmt"])),
-    "shopify": ("celerp.connectors.shopify.ShopifyConnector._paginate",
-                lambda sql, args, kw: kw["params"]["created_at_min"]),
+    # Shopify's GraphQL order connection; its search also carries the updated_at boundary.
+    "shopify": ("celerp.connectors.shopify.ShopifyConnector._read_all",
+                lambda sql, args, kw: re.search(r"created_at:>='[^']*'", args[3]).group()
+                if args[2].root == "orders" else None),
     "xero": ("celerp.connectors.xero.XeroConnector._paginate", lambda sql, args, kw: kw["where"]),
     "quickbooks": ("celerp.connectors.quickbooks._query",
                    lambda sql, args, kw: re.search(r"TxnDate >= '[^']*'", sql).group()),

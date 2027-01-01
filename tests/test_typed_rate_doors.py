@@ -18,11 +18,17 @@ HOSTILE = ["12_50", "nan", "inf", "-Infinity", "1e3", "12 50"]
 _MEMO = {"entity_id": "doc:M1", "doc_type": "memo", "status": "paid", "memo_fixed_amounts": {"tax": 7},
          "currency": "USD"}
 
+_TAXES = [{"name": "VAT", "tax_type": "sales", "versions": [{"rate": 7.0}]}]
+
 # door: (method, url, form, {api mock: return}, the write, read the figure from its call)
 DOORS = {
+    # The rate cell edits the version in force on the company's today.
     "tax rate cell": ("PATCH", "/settings/taxes/0/rate", {}, {
-        "get_taxes": [{"name": "VAT", "rate": 7.0, "tax_type": "sales"}], "patch_taxes": None},
-        "patch_taxes", lambda c: c.args[1][0]["rate"]),
+        "get_taxes": _TAXES, "get_company": {"timezone": "UTC"}, "patch_taxes": None},
+        "patch_taxes", lambda c: c.args[1][0]["versions"][0]["rate"]),
+    "tax version rate cell": ("PATCH", "/settings/taxes/0/versions/0/rate", {}, {
+        "get_taxes": _TAXES, "get_company": {"timezone": "UTC"}, "patch_taxes": None},
+        "patch_taxes", lambda c: c.args[1][0]["versions"][0]["rate"]),
     "price-list multiplier": ("PATCH", "/settings/price-lists/1/multiplier", {}, {
         "get_price_lists": [{"name": "Retail"}, {"name": "Trade", "base": "Retail"}], "patch_price_lists": None},
         "patch_price_lists", lambda c: c.args[1][1]["multiplier"]),
@@ -40,7 +46,7 @@ DOORS = {
     "payment conversion rate": ("POST", "/docs/doc:I1/payment", {"amount": "10", "idempotency_key": "k"}, {
         "record_payment": {"ok": True}}, "record_payment", lambda c: c.args[2]["conversion_rate"]),
     "manual journal line rate": ("POST", "/accounting/journal/new", {
-        "ts": "2026-01-02", "account_0": "1000", "debit_0": "10", "currency_0": "EUR",
+        "ts": "2026-01-02", "date_from": "2026-01-01", "account_0": "1000", "debit_0": "10", "currency_0": "EUR",
         "account_1": "4000", "credit_1": "10"}, {"create_journal_entry": None},
         "create_journal_entry", lambda c: c.args[1]["entries"][0]["rate"]),
     "bank answer rate": ("POST", "/accounting/reconcile/bank/b1/resolve-line", {
@@ -123,6 +129,7 @@ async def _paste(col: str, text: str):
     mocks = {"get_doc": AsyncMock(return_value={"entity_id": "doc:1", "doc_type": "invoice", "line_items": [],
                                                 "version": 1}),
              "list_items": AsyncMock(return_value={"items": []}), "get_document_taxes": AsyncMock(return_value=[]),
+             "get_line_tax_component": AsyncMock(return_value=None),
              "patch_doc": AsyncMock(return_value={"event_id": "e"})}
     csv = f'description,{col}\nFirst,\nSecond,"{text}"\n'.encode()
     with patch.multiple("ui.api_client", **mocks):

@@ -9,6 +9,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from .inline_edit import open_item_menu
+
+from .conftest import answer_in_app
 
 
 pytestmark = pytest.mark.browser
@@ -35,7 +38,7 @@ def test_full_manufacturing_journey(page, ui_server, api):
     ring = api.post("/items", json={"status": "available", "sku": "JNY-RING", "name": "18K Ring", "quantity": 0, "sell_by": "piece"}).json()["id"]
 
     # 2. Define the recipe on the item (Phase 1).
-    page.goto(f"{ui_server}/inventory/{ring}?tab=manufacturing", wait_until="domcontentloaded")
+    page.goto(f"{ui_server}/inventory/{ring}?tab=manufacturing&recipe=new", wait_until="domcontentloaded")
     page.wait_for_selector("#recipe-form", timeout=10000)
     def _set_cell(data_col, value):
         for attempt in range(2):  # retry once: successive edits can race the prior swap
@@ -146,6 +149,7 @@ def test_full_manufacturing_journey(page, ui_server, api):
     _act("start")
     _wait_status("in_progress")
     _act("complete")
+    answer_in_app(page)
     _wait_status("completed")
     # Completed work orders are hidden by default via the Status filter (no toggle), but the row is
     # still rendered (just filtered out of view) — confirm it exists and is hidden. The API can
@@ -189,7 +193,8 @@ def test_full_manufacturing_journey(page, ui_server, api):
     api.post(f"/items/{ring}/files?document_tag=product_images",
              files={"file": ("ring.png", png, "image/png")})
     page.goto(f"{ui_server}/inventory/{ring}?tab=manufacturing", wait_until="domcontentloaded")
-    icon = page.locator("a[title='Print production worksheet']")
+    open_item_menu(page, "More")
+    icon = page.locator("a", has_text="Print production worksheet")
     icon.wait_for(state="visible", timeout=10000)
     with page.expect_popup() as popup_info:
         icon.click()

@@ -24,6 +24,7 @@ from ui.api_client import APIError
 from ui.components.currency import currency_options
 from ui.components.funds import chosen_fund, fund_options, funds_in_use, journal_change_panel
 from celerp.services.peer_lines import UNRESTRICTED
+from ui.components.list_page import list_footer
 from ui.components.operation_key import FIELD as OPERATION_KEY_FIELD, key_reused
 from ui.components.shell import base_shell, no_access_banner, no_access_text, page_header, page_title, toast_header
 from ui.components.report_kit import (
@@ -32,11 +33,12 @@ from ui.components.report_kit import (
     plain_error_response as _plain_error_response, print_shell as _print_shell,
 )
 from ui.components.journal import (
-    journal_bulk_toolbar, journal_csv_rows, journal_export_name, journal_filter_bar,
-    journal_filter_qs, journal_filter_words, journal_filters, journal_print_subtitle,
-    FUND_CHANGE_PATH, JOURNAL_TABLE_ID, journal_rows, journal_table, journal_void_toast,
+    journal_bulk_toolbar, journal_csv_rows, journal_export_name, journal_filter_bar, journal_pager, journal_paging,
+    entry_url, journal_filter_qs, journal_filter_words, journal_filters, journal_print_subtitle, journal_accounts,
+    FUND_CHANGE_PATH, JOURNAL_TABLE_ID, journal_rows, journal_table, journal_url, journal_void_toast,
 )
 from ui.components.table import (
+    breadcrumbs,
     EMPTY, PARTY_PRELOAD, PARTY_SEARCH_URL, empty_state_cta, fmt_money, party_options,
     searchable_select,
 )
@@ -48,7 +50,8 @@ from ui.routes.documents import _action_error
 from ui.routes.financial_reports import MOVED_TABS, REPORTS, ledger_path, report_nav
 from ui.routes.recognition import PAGE as RECOGNITION_PAGE
 from ui.routes.reports import (
-    _company_today, _date_filter_bar, _page_or_fragment, _parse_dates,
+    CompanySettingsUnavailable, _company_today, _date_filter_bar, _get_company, _page_or_fragment, _parse_dates,
+    _resolve_preset,
 )
 from celerp.services.money import CURRENCY_DP, DEFAULT_DP, SIDES, currency_dp, to_float
 from ui.components.encode import html_response, js_value, safe_url
@@ -113,6 +116,7 @@ def setup_routes(app):
                        if k != "tab"]
             return RedirectResponse(
                 _href(REPORTS[MOVED_TABS[tab]][0], carried), status_code=302)
+        bars: list = []
         actions = ()
         try:
             company = await api.get_company(token)
@@ -120,7 +124,6 @@ def setup_routes(app):
             d_from, d_to, preset = _parse_dates(request, company)
             filters = journal_filters(request)
             params = {**_date_params(d_from, d_to), **filters}
-            data = await api.get_journal(token, params)
             # What the period is, in the terms the reader set it: a preset stays a
             # preset through a filter change, so the button they picked stays lit.
             carried = ({"preset": preset} if preset and preset != "custom"
@@ -132,22 +135,40 @@ def setup_routes(app):
                 A(t("page.revenue_recognition"), href=safe_url(RECOGNITION_PAGE), cls="btn btn--secondary"),
                 *report_action_buttons("/accounting/print/journal", "/accounting/export/journal/csv", params),
             )
-            content = Div(
+            bars = [
                 report_nav("journal", d_from or "", d_to or "", company),
                 _date_filter_bar("/accounting", d_from, d_to, preset,
                                  settings_link="/settings/general?tab=company",
                                  extra_params=journal_filter_qs(filters)),
                 journal_filter_bar("/accounting", filters, carried,
-                                   get_lang(request)),
-                _journal_totals(data, currency,
-                                filter_words=journal_filter_words(filters, get_lang(request)),
-                                clear_href=_href("/accounting", carried)),
-                journal_bulk_toolbar(params, carried),
-                journal_table(journal_rows(data, items=False), items=False, currency=currency,
-                              params=params, select=True,
-                              filtered=bool(data.get("filtered")),
-                              period=(d_from, d_to, "/accounting?preset=all"),
-                              change_fund=await _changes_fund(request, token, company, data)),
+                                   await journal_accounts(token), get_lang(request)),
+            ]
+            limit, offset = journal_paging(request)
+            # The entry just posted (ACC-013): the journal opens on the page that holds it, however
+            # far back its date puts it, with its row marked.
+            posted = request.query_params.get("entry") or None
+            data = await api.get_journal(token, {**params, "limit": limit, "offset": offset,
+                                                 **({"entry": posted} if posted else {})})
+            offset = int(data.get("offset") or 0)
+            # The page is part of the view the toolbar and the table re-read after a void; print
+            # and export (`params`) ask for every entry.
+            view = {**params, "limit": limit, "offset": offset}
+            content = Div(
+                *bars,
+                journal_bulk_toolbar(view, carried),
+                # The table scrolls sideways in its own box; a void swaps the table inside it. On a
+                # tall window only the rows scroll, over the pinned totals and pager (GEN-069).
+                Div(Div(journal_table(journal_rows(data, items=False), items=False, currency=currency,
+                                      params=view, select=True, posted=posted,
+                                      filtered=bool(data.get("filtered")),
+                                      period=(d_from, d_to, "/accounting?preset=all"),
+                                      change_fund=await _changes_fund(request, token, company, data)),
+                        cls="table-scroll-wrap"),
+                    list_footer(_journal_totals(data, currency,
+                                                filter_words=journal_filter_words(filters, get_lang(request)),
+                                                clear_href=_href("/accounting", carried)),
+                                journal_pager("/accounting", carried, filters, data, limit, offset)),
+                    data_list_fill="1"),
             )
         except APIError as e:
             actions = ()
@@ -157,11 +178,15 @@ def setup_routes(app):
                 content = no_access_banner(e)
             else:
                 content = Div(e.detail or t("acct.error_loading_data"), cls="error-banner")
+                if e.status == 422:
+                    # A refused filter is corrected in the form, so the form stays.
+                    content = Div(*bars, content)
 
         # The journal answers HX-Request with the page body alone, like every other
         # report page, so a caller can swap it into #main-content.
         return await _page_or_fragment(
             request,
+            breadcrumbs([(t("nav.dashboard"), "/dashboard"), (t("page.accounting", get_lang(request)), None)]),
             page_header(t("page.accounting", get_lang(request)), *actions),
             content,
             title=page_title("page.accounting"),
@@ -217,6 +242,7 @@ def setup_routes(app):
                              for k in SIDES if isinstance(line.get(k), float)}}
                  for line in lines]
         return await base_shell(
+            breadcrumbs([(t("page.accounting"), "/accounting"), (t("acct.new_journal_entry", get_lang(request)), None)]),
             page_header(t("acct.new_journal_entry", get_lang(request))),
             _journal_entry_form(accounts, ts, memo, lines, idem_token, error,
                                 date_from=date_from, date_to=date_to,
@@ -317,24 +343,42 @@ def setup_routes(app):
         except ValueError:
             error = t("acct.err_amounts_numeric")
 
+        # Opened directly, the form carries no range and the journal falls back to This FY. That
+        # window is read before the entry posts, so a failed read refuses the post here, with the
+        # form kept, and never follows an entry that did post with an error page.
+        fy_window: tuple[str, str] | None = None
+        if error is None and ts and not (d_from or d_to):
+            try:
+                fy_window = _resolve_preset("this_fy", await _get_company(token))
+            except CompanySettingsUnavailable:
+                error = t("error.company_settings_unavailable")
+            except APIError as e:  # only a 401 comes through: the session has ended
+                api.raise_if_signed_out(e)
+                error = api.error_message(e)
+
         if error is None:
             try:
-                await api.create_journal_entry(token, {
+                created = await api.create_journal_entry(token, {
                     "ts": ts,
                     "memo": memo,
                     "entries": entries,
                     "idempotency_token": idem_token,
                 })
-                # Land on the journal with the entry guaranteed visible: keep the
-                # filter the user came from, widened to include the posted date.
-                if ts:
+                # Land on the journal at the entry: keep the period the user came
+                # from, widened to include the posted date.
+                if fy_window:
+                    # This FY is kept when it holds the entry, else a range from the entry's date.
+                    fy_from, fy_to = fy_window
+                    if not fy_from <= ts <= fy_to:
+                        d_from, d_to = ts, max(ts, fy_to)
+                elif ts:
                     if d_from and ts < d_from:
                         d_from = ts
                     if d_to and ts > d_to:
                         d_to = ts
-                return RedirectResponse(
-                    _href("/accounting", {"tab": "journal", "from": d_from, "to": d_to}),
-                    status_code=303)
+                # A back-dated entry can sit pages behind the newest: the entry's address opens
+                # the page that holds it (ACC-013).
+                return RedirectResponse(entry_url(created["je_id"], d_from, d_to), status_code=303)
             except APIError as e:
                 api.raise_if_signed_out(e)
                 if key_reused(e):
@@ -376,7 +420,8 @@ def setup_routes(app):
         d_to = request.query_params.get("date_to", "")
         preset = request.query_params.get("preset", "")
         filters = journal_filters(request)
-        params = {**_date_params(d_from, d_to), **filters}
+        limit, offset = journal_paging(request)
+        params = {**_date_params(d_from, d_to), **filters, "limit": limit, "offset": offset}
         company = await api.get_company(token)
         currency = company.get("currency")
         data = (await api.get_extended_journal(token, params) if items
@@ -395,7 +440,9 @@ def setup_routes(app):
             data, currency, oob=True,
             filter_words=journal_filter_words(filters, get_lang(request)),
             clear_href=_href(base, carried))
-        return html_response((table, totals), headers=headers)
+        # The count and the pages follow the rows: a void can take an entry out of a filtered view.
+        pager = journal_pager(base, carried, filters, data, limit, offset, oob=True)
+        return html_response((table, totals, pager), headers=headers)
 
     async def _fund_change_panel(request: Request, token: str, je_id: str, *, kept=None, error: str | None = None,
                                  fill: str = ""):
@@ -621,6 +668,13 @@ function celerpJeFmt(v, cur) {
     return v.toLocaleString(undefined, {minimumFractionDigits: celerpJeDpOf(cur),
                                         maximumFractionDigits: celerpJeDpOf(cur)});
 }
+// A refusal and the live balance message share one place under the lines. The refusal
+// stands until the lines are worked on again.
+function celerpJeEdited() {
+    var refusal = document.getElementById('je-error');
+    if (refusal) refusal.remove();
+    celerpJeTotals();
+}
 function celerpJeAddLine() {
     var tpl = document.getElementById('je-line-tpl').content.cloneNode(true);
     tpl.querySelectorAll('[name]').forEach(function(el) {
@@ -641,11 +695,11 @@ function celerpJeAddLine() {
     // row's own visible cells and can be changed there like any other line.
     var lead = celerpJeLeadFx();
     if (lead) celerpJeSpreadFx(lead.currency, lead.rate);
-    celerpJeTotals();
+    celerpJeEdited();
 }
 function celerpJeRemoveLine(btn) {
     btn.closest('tr').remove();
-    celerpJeTotals();
+    celerpJeEdited();
 }
 function celerpJeRows() {
     return Array.prototype.slice.call(document.querySelectorAll('#je-lines tr'));
@@ -745,7 +799,7 @@ function celerpJeTotals() {
     // to an even amount is the user's own line to write, not a silent posting.
     var note = document.getElementById('je-imbalance-note');
     var gap = Math.abs(totalDebit - totalCredit);
-    if (gap && (totalDebit > 0 || totalCredit > 0)) {
+    if (gap && !document.getElementById('je-error')) {
         var short = totalDebit > totalCredit ? _celerpJeCfg.credit : _celerpJeCfg.debit;
         note.textContent = _celerpJeCfg.imbalanceNote
             .replace('{currency}', celerpJeBase)
@@ -761,14 +815,13 @@ function celerpJeInit() {
     // line's currency back to blank is the case that needs it: the combobox
     // empties its hidden input without firing change, and a stale conversion
     // left on screen is worse than no conversion at all.
-    document.getElementById('je-lines').addEventListener('input', celerpJeTotals);
+    document.getElementById('je-lines').addEventListener('input', celerpJeEdited);
     celerpJeFxToggle(document.getElementById('je-fx-reveal'));
 }
 if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', celerpJeInit); } else { celerpJeInit(); }
 """
 
     return Div(
-        Div(error, cls="error-banner") if error else None,
         Form(
             Div(
                 Div(
@@ -800,7 +853,6 @@ if (document.readyState === 'loading') { document.addEventListener('DOMContentLo
                 # that looks like it was never touched.
                 open=any_fx,
             ),
-            Div("", id="je-imbalance-note", cls="report-section"),
             Template(_je_line_row("__IDX__", {}, acct_opts, contact_opts, fund_opts), id="je-line-tpl"),
             Table(
                 Thead(Tr(
@@ -835,13 +887,18 @@ if (document.readyState === 'loading') { document.addEventListener('DOMContentLo
                 ),
                 cls="flex-row flex-between mt-md",
             ),
+            Div(
+                Div(error, id="je-error", cls="error-banner") if error else None,
+                Div("", id="je-imbalance-note"),
+                cls="je-message",
+            ),
             Input(type="hidden", name="idempotency_token", value=idem_token),
             Input(type="hidden", name="date_from", value=date_from),
             Input(type="hidden", name="date_to", value=date_to),
             Div(
                 Button(t("btn.post"), type="submit", cls="btn btn--primary"),
                 A(t("btn.cancel"),
-                  href=safe_url(_href("/accounting", {"tab": "journal", "from": date_from, "to": date_to})),
+                  href=safe_url(journal_url(date_from, date_to)),
                   cls="btn btn--secondary"),
                 cls="flex-row gap-sm",
             ),

@@ -93,11 +93,21 @@ async def test_removing_a_tag_keeps_the_others(client):
     assert (await client.get(f"/crm/contacts/{cid}", headers=h)).json()["tags"] == ["export"]
 
 
-async def test_company_own_contact_is_marked_and_opens_company_details(client):
+async def test_company_own_contact_is_on_both_lists_uneditable_and_opens_company_details(client):
+    from bs4 import BeautifulSoup
     h = {"Authorization": f"Bearer {await register_admin(client)}"}
     sid = await _self_contact_id(client, h)
-    listing = (await ui_request(h, "GET", "/contacts/customers")).text
-    assert "Your company" in listing and f'href="/contacts/{sid}"' in listing
+    cid = await _customer(client, h, contact_type="both")
+    for route in ("/contacts/customers", "/contacts/vendors"):
+        listing = (await ui_request(h, "GET", route)).text
+        # An ordinary contact is edited in place; the company's own row is listed, linked and not.
+        assert f'hx-get="/contacts/{cid}/field/' in listing
+        assert f'hx-get="/contacts/{sid}/field/' not in listing
+        soup = BeautifulSoup(listing, "html.parser")
+        (own_row,) = [r for r in soup.select("tr.data-row") if r.select_one(f'a[href="/contacts/{sid}"]')]
+        assert own_row.select_one("input.row-select").has_attr("disabled")
+        assert not own_row.select("[hx-get]")
+        assert soup.select_one(f'p.form-hint a[href="/contacts/{sid}"]') is not None
     r = await ui_request(h, "GET", f"/contacts/{sid}", follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == "/finance/company-details"
     details = (await ui_request(h, "GET", "/finance/company-details")).text
@@ -170,17 +180,4 @@ async def test_company_contact_is_displayed_without_edit_actions_for_an_operator
     editable = (await ui_request(operator, "GET", f"/contacts/{cid}")).text
     assert f'hx-get="/contacts/{cid}/field/email/edit"' in editable
 
-async def test_company_contact_list_row_is_view_only(client):
-    h = {"Authorization": f"Bearer {await register_admin(client)}"}
-    sid = await _self_contact_id(client, h)
-    cid = await _customer(client, h)
-    marker = f'id="row-{sid.replace(":", "-")}"'
-    for route in ("/contacts/customers", "/contacts/vendors"):
-        listing = (await ui_request(h, "GET", route)).text
-        assert marker in listing
-        row = listing.split(marker, 1)[1].split("</tr>", 1)[0]
-        assert "disabled" in row
-        assert f'hx-get="/contacts/{sid}/field/' not in row
-    listing = (await ui_request(h, "GET", "/contacts/customers")).text
-    other = listing.split(f'id="row-{cid.replace(":", "-")}"', 1)[1].split("</tr>", 1)[0]
-    assert f'hx-get="/contacts/{cid}/field/' in other
+

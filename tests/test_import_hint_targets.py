@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 import pytest
+from ui.routes.csv_import import TABLE_ACCEPT
 
 _EN = json.loads((Path(__file__).parent.parent / "ui" / "locales" / "en.json").read_text())
 
@@ -102,7 +103,7 @@ async def test_a_failed_upload_keeps_the_import_page_header(owner_ui, home):
     back = re.search(rf'<a[^>]*href="{re.escape(home)}"[^>]*>([^<]*)</a>', actions)
     assert back and _html.unescape(back.group(1)).strip() == _EN["btn.back"], actions
     assert f'href="{home}/import/template"' in actions and _EN["btn.download_template"] in actions, actions
-    assert 'accept=".csv,.xlsx"' in r.text and "error" in r.text.lower()
+    assert f'accept="{TABLE_ACCEPT}"' in r.text and "error" in r.text.lower()
 
 # Each list page's search label is one complete keyed sentence per page and per
 # filter, never a lower-cased label dropped into a template ("available-Bestand
@@ -111,7 +112,9 @@ _DE = json.loads((Path(__file__).parent.parent / "ui" / "locales" / "de.json").r
 _SEARCH_LABELS = [
     ("/inventory", "inventory.search_available", "Search available inventory"),
     ("/inventory?status=sold", "inventory.search_sold", "Search sold inventory"),
+    ("/inventory?status=disposed", "inventory.search_disposed", "Search disposed inventory"),
     ("/inventory?status=memo_out", "inventory.search_memo_out", "Search memo out inventory"),
+    ("/inventory?status=disposed", "inventory.search_disposed", "Search disposed inventory"),
     ("/inventory?status=nonsense", "inventory.search_any", "Search inventory"),
     ("/docs", "documents.search_all", "Search documents"),
     ("/docs?type=invoice", "documents.search_invoice", "Search invoices"),
@@ -126,8 +129,10 @@ _SEARCH_LABELS = [
 
 def _search_label(html: str) -> str:
     # The list pages on the list page kit (GEN-012) label the search box in their filters panel.
-    m = (re.search(r'<small class="search-scope-label">(.*?)</small>', html, re.S)
-         or re.search(r'<label for="search-input" class="filter-field-label">(.*?)</label>', html, re.S))
+    # A search box in the header carries its label inside it as its accessible name (GEN-075).
+    m = (re.search(r'<label for="search-input" class="filter-field-label">(.*?)</label>', html, re.S)
+         or re.search(r'<input[^>]*id="search-input"[^>]*aria-label="([^"]*)"', html, re.S)
+         or re.search(r'<input[^>]*aria-label="([^"]*)"[^>]*id="search-input"', html, re.S))
     assert m, "the page has a search label"
     return m.group(1).strip()
 
@@ -171,7 +176,7 @@ async def test_every_import_target_takes_csv_or_xlsx_and_offers_a_template(owner
     href = re.search(r'<a[^>]*data-import-hint[^>]*>', _header_actions(r.text)).group(0)
     target = re.search(r'href="([^"]+)"', href).group(1)
     page = (await owner_ui.get(target)).text
-    assert 'accept=".csv,.xlsx"' in page, target
+    assert f'accept="{TABLE_ACCEPT}"' in page, target
     assert _EN["btn.download_template"] in page, target
 
 

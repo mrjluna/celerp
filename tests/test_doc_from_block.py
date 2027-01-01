@@ -14,6 +14,7 @@ from fasthtml.common import to_xml
 from httpx import ASGITransport, AsyncClient
 
 from celerp.output.document_context import prepare_document_output
+from celerp.services.list_behavior import SUPPLIER_DOC_TYPES
 from ui.i18n import t
 from ui.routes.documents import _doc_detail
 
@@ -35,18 +36,19 @@ def _doc(doc_type: str, **fields) -> dict:
     return base | fields
 
 
-def _from_block(html: str) -> str:
-    start = html.index(t("page.from"))
+def _from_block(html: str, doc_type: str = "invoice") -> str:
+    """The company's own card: who a purchase bills, who any other document is from."""
+    start = html.index(t("documents.party_bill_to" if doc_type in SUPPLIER_DOC_TYPES else "page.from"))
     return html[start:html.index(t("page.ship_to"), start)]
 
 
 def _website_cell(block: str) -> re.Match | None:
-    return re.search(r'<div[^>]*hx-get="/(?:docs|lists)/[^"]+/field/company_website/edit"[^>]*>([^<]*)</div>', block)
+    return re.search(r'<div[^>]*hx-get="/(?:docs|lists)/[^"]+/field/company_website/edit"[^>]*>\s*(?:<span class="cell-empty">)?([^<]*)(?:</span>)?\s*</div>', block)
 
 
 @pytest.mark.parametrize("doc_type", ["invoice", "quotation", "memo", "bill", "purchase_order", "list"])
 def test_from_block_shows_the_website_on_every_doc_type(doc_type):
-    block = _from_block(to_xml(_doc_detail(_doc(doc_type, company_website="https://seller.example"))))
+    block = _from_block(to_xml(_doc_detail(_doc(doc_type, company_website="https://seller.example"))), doc_type)
     assert t("doc.website") in block
     cell = _website_cell(block)
     assert cell and cell.group(1).strip() == "https://seller.example", block
@@ -74,7 +76,7 @@ async def test_website_edits_through_the_document_field_route(ui_client):
 
 def test_document_identity_carries_all_five_contact_values():
     out = prepare_document_output({}, company={"name": "Seller Co"}, self_contact={
-        "company_name": "Seller Co", "billing_address": "1 Road", "tax_id": "TX1",
+        "company_name": "Seller Co", "billing_address": "1 Road", "tax_ids": [{"scheme": "other", "number": "TX1", "label": "", "valid_from": None}],
         "phone": "+66 2 555 0100", "email": "sales@seller.example", "website": "https://seller.example",
     })
     assert (out["company_address"], out["company_tax_id"], out["company_phone"], out["company_email"], out["company_website"]) == (

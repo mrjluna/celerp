@@ -6,7 +6,8 @@ A store link keeps, per field, a fingerprint of the value both sides last held: 
 value last imported from the store or last sent to it. A side whose value no longer
 matches the fingerprint changed it since. Inbound applies a field only when the store
 changed it; outbound sends a field only when Celerp changed it. A missing fingerprint
-counts as changed, never as unchanged.
+counts as changed, never as unchanged. A field both sides changed is held on the link
+(``HELD_KEY``) while it waits on a person, and outbound never sends it until they decide.
 """
 from __future__ import annotations
 
@@ -18,6 +19,14 @@ from celerp.services.money import to_decimal
 # Item fields a store link carries, by their item state key.
 PRODUCT_FIELDS = ("sku", "name", "description", "sale_price")
 LINK_KEY = "field_fingerprints"
+HELD_KEY = "fields_held"
+
+
+def outgoing_fields(state: dict) -> dict:
+    """The value a store is sent for each of PRODUCT_FIELDS from an item's ``state``: its own,
+    and for the price the Retail list's when the item has no sale price of its own."""
+    return {**{key: state.get(key) for key in PRODUCT_FIELDS},
+            "sale_price": state.get("sale_price", state.get("retail_price"))}
 
 
 def _normal(value):
@@ -43,6 +52,12 @@ def changed_since(link: dict, field: str, value) -> bool:
     """Whether ``value`` differs from what the link last agreed on for ``field``."""
     last = (link.get(LINK_KEY) or {}).get(field)
     return last is None or last != fingerprint(value)
+
+
+def goes_out(link: dict, field: str, value) -> bool:
+    """Whether outbound sends Celerp's ``value`` for ``field``: Celerp changed it since the
+    link last agreed, and the field is not held in a conflict waiting on a person."""
+    return field not in (link.get(HELD_KEY) or ()) and changed_since(link, field, value)
 
 
 def _amount_text(value) -> str:

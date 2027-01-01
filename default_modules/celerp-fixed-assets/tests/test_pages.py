@@ -7,6 +7,7 @@ import html
 import json
 import re
 import uuid
+from datetime import date
 from decimal import Decimal
 from urllib.parse import quote
 
@@ -154,6 +155,19 @@ async def test_add_an_opening_asset_by_hand(owner_ui):
     page = await owner_ui.get(href)
     assert page.status_code == 200 and "Warehouse" in page.text
     assert t("fixed_assets.movement.opening") in page.text and t("fixed_assets.origin.opening") in page.text
+    # A record page: its content keeps within the detail width on a wide window (GEN-026).
+    assert BeautifulSoup(page.text, "html.parser").select_one(".detail-page") is not None
+
+
+async def test_an_opening_review_shows_what_was_already_written_off(owner_ui):
+    await _demo(owner_ui)
+    await _start(owner_ui)
+    vehicles = next(c for c in (await owner_ui.api.get(f"{API}/classes")).json()["items"] if c["name"] == "Vehicles")
+    review = (await _review(owner_ui, "add-asset", {
+        "kind": "opening", "name": "Forklift", "class_id": vehicles["id"], "available_date": "2020-01-01",
+        "cost": "10000", "accumulated_depreciation": "3000", "accumulated_impairment": "500"})).text
+    for label, amount in (("accumulated_depreciation", "3,000.00"), ("accumulated_impairment", "500.00")):
+        assert re.search(rf">{t(f'fixed_assets.{label}')}</th>\s*<td[^>]*>[^<]*{amount}", review), review
 
 
 async def test_a_review_whose_figures_changed_is_refused_on_confirm(owner_ui):
@@ -337,11 +351,15 @@ async def test_forms_open_on_the_companys_today_not_the_servers(owner_ui):
 async def test_runs_page_reviews_posts_and_reverses_a_run(owner_ui):
     await _demo(owner_ui)
     await owner_ui.post("/fixed-assets/start")
-    empty = await owner_ui.get("/fixed-assets/runs")
-    assert empty.status_code == 200 and t("fixed_assets.runs_empty") in empty.text
-    assert "fixed_assets." not in empty.text, "every label on the page reads as words"
+    unset = await owner_ui.get("/fixed-assets/runs")
+    assert unset.status_code == 200 and 'id="fa-first-period"' in unset.text
+    assert 'name="back" value="/fixed-assets/runs"' in unset.text, "confirming the month comes back here"
+    assert 'name="month"' not in unset.text and t("fixed_assets.runs_empty") not in unset.text, "no month can be run yet"
 
     await _managed_car(owner_ui)
+    empty = await owner_ui.get("/fixed-assets/runs")
+    assert 'name="month"' in empty.text and t("fixed_assets.runs_empty") in empty.text
+    assert "fixed_assets." not in empty.text, "every label on the page reads as words"
     review = await owner_ui.post("/fixed-assets/op/run/review",
                                  data={"month": "2026-09", "idempotency_key": str(uuid.uuid4())})
     assert "2026-08" in review.text and "2026-09" in review.text and "6400" in review.text
@@ -364,6 +382,20 @@ async def test_runs_page_reviews_posts_and_reverses_a_run(owner_ui):
     assert await _review_and_confirm(owner_ui, "reverse-run", {"month": "2026-09"}) == "/fixed-assets/runs/2026-09"
     runs = {r["month"]: r["status"] for r in (await owner_ui.api.get(f"{API}/runs")).json()["items"]}
     assert runs == {"2026-08": "posted", "2026-09": "reversed"}
+
+
+async def test_runs_page_says_when_the_first_month_opens(owner_ui):
+    await _demo(owner_ui)
+    await owner_ui.post("/fixed-assets/start")
+    today = date.fromisoformat((await owner_ui.api.get(f"{API}/setup")).json()["today"])
+    r = await owner_ui.api.patch(f"{API}/settings", json={"first_managed_period": today.replace(day=1).isoformat()})
+    assert r.status_code == 200, r.text
+    page = (await owner_ui.get("/fixed-assets/runs")).text
+    assert 'id="fa-run-opens"' in page and f'value="{today:%Y-%m}"' in page, page
+    assert t("fixed_assets.runs_empty") not in page, "it asks for a month that has ended, and none can be run"
+    refused = await owner_ui.post("/fixed-assets/op/run/review",
+                                  data={"month": f"{today:%Y-%m}", "idempotency_key": str(uuid.uuid4())})
+    assert "No month can be run yet." in refused.text and "data-field" not in refused.text
 
 
 async def test_asset_page_shows_what_holds_it_and_takes_skips_and_readings(owner_ui):
@@ -739,7 +771,8 @@ async def test_u38_a_sale_credit_note_names_and_links_the_invoice_it_credits(own
     href = await _review_and_confirm(owner_ui, "sale-credit", {"asset_id": car, "kind": "adjust", "amount": "1000",
                                                               "date": "2026-10-20"})
     page = (await owner_ui.get(href)).text
-    bar = page[page.index('class="doc-meta-bar"'):page.index('class="doc-row"')]
+    # The summary strip names the credited invoice and links it (the meta bar no longer repeats it).
+    bar = page[page.index('class="doc-summary-strip"'):page.index('class="doc-row"')]
     assert doc_type_label("invoice") in bar
     assert re.search(rf'<a href="/docs/{re.escape(invoice_id)}"[^>]*>\s*{re.escape(number)}\s*</a>', bar), bar
 
@@ -1325,7 +1358,7 @@ async def test_r2_21_a_file_sent_after_a_switch_in_another_tab_is_refused_and_ne
     upload = await owner_ui.post(f"/fixed-assets/assets/{car}/files", headers=headers, files=pdf)
     assert said in html.unescape(re.sub(r"<[^>]+>", "", upload.text)), upload.text
     receipt = await owner_ui.post(f"/fixed-assets/maintenance/{entry.json()['id']}/files", headers=headers, files=pdf)
-    assert _toast(receipt) == said
+    assert receipt.status_code == 409 and said in html.unescape(re.sub(r"<[^>]+>", "", receipt.text)), receipt.text
     problem = await owner_ui.post(f"/fixed-assets/mine/{car}/problems", headers=headers, data={"text": "Dent"},
                                   files={"photo": ("dent.png", b"\x89PNG", "image/png")})
     assert _toast(problem) == said
@@ -1484,6 +1517,27 @@ async def test_r3_an_upload_without_a_file_is_an_error_reply_so_the_files_sectio
                                 data={"document_tag": "warranties"})
     assert reply.status_code == 400 and _says(reply, t("msg.upload_failed")), (reply.status_code, reply.text)
     assert 'class="flash flash--error"' in reply.text
+
+
+async def test_the_register_fills_the_window_over_a_footer_that_counts_the_assets(owner_ui):
+    """GEN-069: the register's rows and a pinned footer sit in the box that fills a tall window;
+    the footer counts every asset the filters match, over the rows per page and the pager."""
+    await _demo(owner_ui)
+    await _start(owner_ui)
+    classes = (await owner_ui.api.get(f"{API}/classes")).json()["items"]
+    buildings = next(c for c in classes if c["name"] == "Buildings")
+    cutover = (await owner_ui.api.get(f"{API}/setup")).json()["settings"]["cutover"]
+    await _review_and_confirm(owner_ui, "add-asset", {
+        "kind": "opening", "name": "Warehouse", "class_id": buildings["id"],
+        "available_date": "2020-01-01" if not cutover or cutover > "2020-01-01" else cutover,
+        "cost": "120000", "accumulated_depreciation": "15000"})
+    page = await owner_ui.get("/fixed-assets")
+    soup = BeautifulSoup(page.text, "html.parser")
+    box = soup.select_one("[data-list-fill]")
+    assert box is not None and box.select_one(".table-scroll-wrap #fa-register.sticky-head") is not None
+    footer = box.select_one(".list-footer")
+    assert footer.select_one(".list-footer-selected") is not None
+    assert t("label.list_count", label=t("fixed_assets.title"), count=1) in footer.get_text(" ", strip=True)
 
 
 @pytest.mark.parametrize("currency", ["USD", "JPY", "BHD"])

@@ -8,8 +8,9 @@ import contextlib
 import logging
 import os
 import time
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -260,6 +261,29 @@ async def cloud_billing_portal() -> dict:
     return {"portal_url": url}
 
 
+@settings_router.post("/cloud/checkout-handoff", dependencies=[Depends(require_install_owner)], openapi_extra=agent_excluded("secret"))
+async def cloud_checkout_handoff(purpose: Literal["subscribe", "topup"] = Body(embed=True)) -> dict:
+    """A single-use token that opens the website checkout for this installation's account,
+    with the id it is bound to. The token is null when there is no account here to buy for."""
+    import httpx
+    from celerp.config import ensure_instance_id
+    from celerp.services.cloud_entitlement import authenticated_request
+    try:
+        response = await authenticated_request(
+            "POST", "/billing/checkout-handoff", json={"purpose": purpose}, total_s=8.0)
+        if response is None:
+            return {"instance_id": None, "handoff_token": None}
+        token = response.json().get("handoff_token") if response.status_code == 200 else None
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=t("error.relay_unreachable")) from exc
+    except (RuntimeError, ValueError) as exc:
+        logger.warning("checkout handoff failed: %s", exc)
+        token = None
+    if not token:
+        raise HTTPException(status_code=502, detail=t("commercial.checkout_unavailable_body"))
+    return {"instance_id": ensure_instance_id(), "handoff_token": token}
+
+
 @settings_router.get("/backup-active", openapi_extra={"x-celerp-agent": True, "x-celerp-agent-any-role": True}, summary="Show whether a cloud backup is running right now.")
 async def backup_active() -> dict:
     """Whether a backup is running. Writes pause for every login while one does, so any
@@ -287,7 +311,7 @@ async def backup_status() -> dict:
         "subscription_tier": tier,
         "subscription_status": subscription_status,
         "enc_ok": bool(settings.backup_encryption_key),
-        "db": {"ok": db.ok, "error": db.error, "size_bytes": db.size_bytes,
+        "db": {"ok": db.ok, "error": db.error, "size_bytes": db.size_bytes, "warnings": db.warnings,
                "last_run": db.last_run.isoformat() if db.last_run else None},
         "next_db_utc": next_db.isoformat() if next_db else None,
     }
@@ -414,7 +438,7 @@ async def cloud_activate_api(payload: dict | None = None) -> dict:
                 jwt, authenticated_iid = await fetch_relay_auth(
                     c, api_key=api_key)
             except RelayCredentialError as exc:
-                if exc.status_code not in (401, 403):
+                if not exc.refused:
                     return {"error": "Could not verify the stored relay credential. Try again."}
                 if verifier:
                     return await _verifier_activate(c)
@@ -802,7 +826,7 @@ async def account_methods_api(
                 try:
                     jwt, authenticated_iid = await fetch_relay_auth(c, api_key=api_key)
                 except RelayCredentialError as exc:
-                    if exc.status_code in (401, 403):
+                    if exc.refused:
                         needs_activation_challenge = True
                     else:
                         google = False
@@ -933,7 +957,7 @@ async def account_status_api(
             try:
                 jwt, authenticated_iid = await fetch_relay_auth(c, api_key=api_key)
             except RelayCredentialError as exc:
-                if exc.status_code not in (401, 403):
+                if not exc.refused:
                     raise
             else:
                 if not is_foreign_relay_identity(authenticated_iid, iid):
@@ -1050,7 +1074,7 @@ async def cloud_send_otp_api(payload: dict) -> dict:
                 jwt, authenticated_iid = await fetch_relay_auth(
                     c, api_key=api_key)
             except RelayCredentialError as exc:
-                if exc.status_code not in (401, 403):
+                if not exc.refused:
                     raise
             else:
                 if not authenticated_iid or authenticated_iid == iid:
@@ -1119,7 +1143,7 @@ async def cloud_claim_api(payload: dict) -> dict:
                 jwt, authenticated_iid = await fetch_relay_auth(
                     c, api_key=api_key)
             except RelayCredentialError as exc:
-                if exc.status_code not in (401, 403):
+                if not exc.refused:
                     raise
             else:
                 if not authenticated_iid or authenticated_iid == iid:
@@ -1244,6 +1268,9 @@ async def connectors_catalog_api(
                 session, company_id, name
             )
             connector["can_reset"] = install_owner and ownership == OWNERSHIP_UNASSIGNED
+            if name in _linked_connectors():
+                # This Celerp connects these by a link code, whatever the catalog lists.
+                connector["auth_type"] = "store_link"
             if connector.get("connected") and ownership != OWNERSHIP_OWNED:
                 connector["connected"] = False
         return {"connectors": connectors}
@@ -1257,6 +1284,11 @@ async def connectors_catalog_api(
         return {"error": detail or "Connectors need an active Celerp Connect plan.",
                 "needs_plan": True, "connectors": []}
     return {"error": f"Relay returned {r.status_code}.", "connectors": []}
+
+
+def _linked_connectors() -> frozenset[str]:
+    from celerp.connectors.registry import all_connectors
+    return frozenset(c.name for c in all_connectors() if c.connects_by_link)
 
 
 async def _relay_connectors(api_key: str):
@@ -1304,7 +1336,6 @@ async def _relay_reports_connected(api_key: str, platform: str) -> bool | None:
 @needs_modules_for("platform", PRODUCT_CHANNEL_MODULES)
 async def connector_authorize_url(
     platform: str,
-    shop: str = "",
     company_id=Depends(get_current_company_id),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -1330,6 +1361,9 @@ async def connector_authorize_url(
         connector = get_connector(platform)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=t("connectors.unknown_connector", platform=platform)) from exc
+    if connector.connects_by_link:
+        from celerp.accounting_roles import refused
+        raise refused(409, "connectors.connects_by_link")
 
     category = getattr(connector.category, "value", connector.category)
     default_frequency = (
@@ -1392,8 +1426,6 @@ async def connector_authorize_url(
     async def _authorize(c):
         jwt, authenticated_iid = await fetch_relay_auth(c, api_key=api_key)
         params = {"instance_id": authenticated_iid or iid}
-        if shop:
-            params["shop"] = shop
         return await c.get(
             f"{relay_base}/oauth/{platform}/authorize",
             params=params,

@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from .conftest import htmx_idle
 
 pytestmark = pytest.mark.browser
 
@@ -88,3 +89,24 @@ def test_inventory_attribute_funnel(page, ui_server, api):
         f"stone_type funnel should leave only Ruby: {body2[:300]}"
     )
     page.screenshot(path=str(SHOTS / "inventory-attribute-funnel.png"), full_page=True)
+
+
+@pytest.mark.parametrize("path", ["/inventory", "/inventory?status=sold", "/inventory?status=archived", "/inventory?status=disposed"])
+@pytest.mark.parametrize("width", [1440, 390])
+def test_inventory_status_cards_fill_the_row_and_no_type_row(page, ui_server, api, path, width):
+    """INV-008 / INV-009 / INV-005: every inventory view has no type tabs row, and its status cards
+    share the full row width (wrapping at phone width) like the sales lists."""
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{ui_server}{path}", wait_until="domcontentloaded")
+    page.wait_for_selector(".list-page .status-card")
+    assert page.locator("#inventory-type-tabs").count() == 0
+    # Read in one pass after the page has settled: parts that load late move the cards down.
+    htmx_idle(page)
+    row, cards = page.evaluate("""() => {
+        const box = e => { const r = e.getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; };
+        return [box(document.querySelector('.list-page .status-cards')),
+                [...document.querySelectorAll('.list-page .status-card')].map(box)];
+    }""")
+    first_line = [c for c in cards if abs(c["y"] - cards[0]["y"]) < 2]
+    assert abs((first_line[-1]["x"] + first_line[-1]["width"]) - (row["x"] + row["width"])) < 2, (row, cards)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

@@ -164,11 +164,13 @@ BOOKS_CURRENCY_READERS = {
     ("routes.py", "transfer_entries"): "a writer reading back the source line it just built",
     ("routes.py", "cash_flow"): "the cash flow statement, books currency over every cash account",
     ("routes.py", "matches"): "journal search matching a typed figure against books-currency amounts",
+    ("routes.py", "_posting_matches"): "journal amount filter measuring each posting's books-currency figure, as the journal shows it",
     ("routes.py", "_line_party"): "which side of a note application a control line is on, not how much",
     ("migration_sink.py", "reconcile"): "migration totals against the source books, books currency",
     ("donors.py", "donor_history"): "a donor's gifts as the gift income postings booked them, books currency",
     ("fund_reports.py", "check_fund_reconciliation"): "each fund's balances against the ledger, books currency, every account",
     ("recognition.py", "roll_forward"): "the deferred revenue accounts, books currency",
+    ("csv_parser.py", "parse_bank_csv"): "which column of a bank's file holds its debits, not a journal line",
 }
 _AMOUNTS = {"debit", "credit", "fx_debit", "fx_credit"}
 _BANK_READING = {"_bank_amounts", "_bank_line_amounts", "bank_balance"}

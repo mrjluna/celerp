@@ -161,12 +161,20 @@ _SPREADERS = {
     ("celerp/services/money.py", "_amount_shares"): "booked_shares: an amount over parts by what each booked, the rest by size",
     ("celerp/services/money.py", "_units_share"): "booked_shares in units: one part's running share of what it booked",
     ("celerp/services/landed_cost.py", "allocate_landed_cost"): "a bill's landed cost over its goods lines",
+    (_AJE, "_returned_pending"): "a supplier return's cash-basis tax over the accounts it is due on, by what the returned lines charged there",
+    ("celerp/compliance/returns.py", "_to_books"): "a document's booked tax on each tax account over the return rows that post to it",
+    ("celerp/compliance/returns.py", "_payment_rows"): "the tax withheld on one payment, as its entry booked it, over the codes withheld",
+    ("default_modules/celerp-docs/celerp_docs/doc_money.py", "drawn_line_money"): "a memo line's amount, over the units a draw bills and the rest",
+    ("celerp/compliance/returns.py", "_adjustments"): "a document's later tax movement on a tax account over its own tax lines that post to it",
+    ("celerp/compliance/returns.py", "give"): "_adjustments' one spread: movement naming a document line over that line's rows on the role, the rest over the lines on the role when they all place alike",
+    ("celerp/compliance/returns.py", "_rerated"): "the tax a re-rated credit note's earlier issue entries moved in the period beyond its rows, over the note's lines on the role by their rate difference",
     ("default_modules/celerp-docs/celerp_docs/routes.py", "tax_share"): "a bill line's tax over the returns of its goods to the supplier",
     (_AJE, "_inventory_lines"): "a lot's value over its inventory accounts",
     (_AJE, "void_landed_capitalisation"): "a purchase's landed cost already sold, over the sales by the landed cost their shipped units carried",
     (_AJE, "_clearing_lines"): "landed cost over its clearing roles",
     (_AJE, "bill_line_charges"): "a bill's discount and tax over its lines",
     (_AJE, "create_for_supplier_return"): "what a return takes off a bill in another currency",
+    (_AJE, "_by_doc_line"): "one account's part of the input tax a supplier return takes back over the document lines behind it, by what each takes back",
     (_AJE, "_legacy_cogs_truth"): "an older fulfilment entry's relief beyond its other lots over the lots placed since",
     (_AJE, "_line_allocations"): "a sale's net and revenue over its lines",
     (_AJE, "_stamp_gifts"): "a revenue line over its gift part and the rest",
@@ -182,6 +190,10 @@ _SPREADERS = {
     (_INV, "kept"): "carve_cost's share of one amount",
     ("default_modules/celerp-docs/celerp_docs/consignment_buy.py", "_lot_costs"): "a consignment bill line's cost over the lots it buys",
     ("celerp/importers/adapters/odoo/book.py", "read_stock"): "an Odoo stock move's value over its move lines, and a valuation layer over the lots and locations holding the product",
+    ("celerp/exchange/en16931.py", "_discount_shares"): "the one spread of an issued e-invoice's header discount: what the bases its lines' taxes take leave of it, over the VAT groups and then their lines",
+    ("default_modules/celerp-docs/celerp_docs/doc_money.py", "_stated_difference"):
+        "the one place a document's stated VAT group tax is laid on the group's line and shipping taxes: the difference from their own rounded amounts, by base, keeping each its base's sign",
+    ("celerp/exchange/en16931.py", "_taxed_part"):"an e-invoice amount over the part a tax's base fraction reaches and the rest",
     ("celerp/importers/adapters/exports/sage50.py", "_spread_taxes"): "a Sage 50 tax agency's line over the invoice lines it was charged on",
     (_JA, "_shares_within"): "an amount over the funds holding a pooled account, or a note's application over the funds both records hold open, pro rata to each balance",
     (_JA, "fund_open_shares"): "a settlement over the weights of an explicit fund allocation",
@@ -195,8 +207,12 @@ _SPREADERS = {
 # booked stands, and only a part never booked is spread, by its size, inside its own scope.
 _BOOKED_READERS = {
     (_JA, "fund_open_shares"): "a settlement of a document over what it posted to each fund, less what earlier settlements took",
+    (_AJE, "kept"): "a bill's withheld tax over the part of its total a supplier return takes off",
+    ("celerp/services/cash_basis.py", "_still_pending"): "a fund's pending cash-basis tax over the part of the document still outstanding",
     (_AJE, "_identified"): "a sale's cost of sales over the lots it was booked on",
     (_AJE, "release_credit_note_open"): "a credit note's tax over the part of its total left open when its invoice is void",
+    (_AJE, "_open_share_taxes"): "each tax a credit note charges over the part of its total left open when its invoice is void",
+    (_AJE, "cut"): "_open_share_taxes' share of one charged tax",
     (_AJE, "unshipped_claims"): "an allocated lot's claim over the parts its goods were split into, by the value each carries",
     (_AJE, "_take"): "a cost claim taken off the lots that hold it",
     (_AJE, "_recognized_by_account"): "what a sale recognised per account, partly shipped",
@@ -216,6 +232,8 @@ _BOOKED_READERS = {
     ("celerp/services/fulfill.py", "returned_cost"): "a lot's relief over the units that come back",
     ("celerp/services/lot_origin.py", "_value_by_fund"): "a bill's landed cost on a lot moved to another stock account, over the funds recorded to hold it there",
     ("celerp/services/landed_cost.py", "landed_received"): "what is left of a bill's charge over a receipt's parcels",
+    ("celerp/services/line_taxes.py", "discounted_line_amounts"): "a document's lines less its header discount, by what each line charges",
+    ("default_modules/celerp-docs/celerp_docs/doc_service.py", "_quickbooks_lines_net_of_tax"): "a QuickBooks invoice's total without its tax, over the lines and discount whose prices hold it",
     (_DOCS, "return_consignment_items"): "a bill line's charge over its units sent back to the supplier",
     (_INV, "restated_return"): "a lot's cost corrections over the goods going back to the supplier, shrinkage booked the other way",
     (_DOCS, "_freight_since_receipt"): "a bill's landed cost sent back, off the other lots of the lineage by what each holds",
@@ -651,6 +669,31 @@ async def test_refinalize_after_revert_puts_the_freight_back_where_it_was(client
     # (0.50 each, capped at what the lot held), so none of it stays on the lot either way.
     assert _doc_pools(await _state(session, auth, lot), doc) == pools == {}
     await assert_settled(client, session, auth)
+
+
+async def test_a_return_booked_without_its_freight_entry_still_lets_the_bill_go_back(client, session, auth):
+    """The same goods where the return's own freight entry was never booked, as an earlier release
+    left it: the bill still goes back to its order, and the freight the return took comes off
+    stock shrinkage."""
+    from sqlalchemy import delete
+
+    from celerp.models.projections import Projection
+
+    await _seed(session, auth)
+    lot = await _opening(client, auth, 2, 1.0)
+    doc = await _po_into(client, auth, lot, 2, 0.25, shipping=1.0)
+    await _sell(client, auth, lot, 1)
+    r = await _return(client, auth, doc, lot, 2)
+    assert r.status_code == 200, r.text
+    gone = await session.execute(delete(Projection).where(
+        Projection.company_id == auth["company_id"], Projection.entity_id.like(f"je:auto:{doc}:landed-rtn:%")))
+    assert gone.rowcount == 1
+    await session.commit()
+    before = await _b(session, auth, "5100", "6970")
+    r = await _post(client, auth, doc, "revert-to-draft")
+    assert r.status_code == 200, r.text
+    after = await _b(session, auth, "5100", "6970")
+    assert (round(before["5100"] - after["5100"], 2), round(before["6970"] - after["6970"], 2)) == (0.25, 0.75)
 
 
 async def _cost_of_sales(session, auth, doc: str) -> float:

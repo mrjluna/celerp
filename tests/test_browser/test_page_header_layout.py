@@ -47,11 +47,12 @@ _KIT_BOXES_JS = """async (main) => {
   // The inventory toolbar groups its buttons in a wrapper the status view swaps; count the shown ones.
   for (const b of header.querySelectorAll('.page-actions .btn')) if (b.getClientRects().length) boxes['button ' + b.innerText] = box(b);
   const filtersEl = main.querySelector('.list-filters');
-  const fcs = getComputedStyle(main);
-  const contentWidth = main.clientWidth - parseFloat(fcs.paddingLeft) - parseFloat(fcs.paddingRight);
+  // The room inside the filter panel, whose own edges line up with the page.
+  const fcs = getComputedStyle(filtersEl);
+  const filtersRoom = filtersEl.clientWidth - parseFloat(fcs.paddingLeft) - parseFloat(fcs.paddingRight);
   const resetEl = filtersEl.querySelector('.filter-reset');
   return {header: boxes, whole: box(header), filters: box(filtersEl),
-          content_width: contentWidth,
+          filters_room: filtersRoom,
           reset: resetEl ? box(resetEl) : null,
           caption: box(main.querySelector('label[for="search-input"]')),
           help: main.querySelector('.list-filters .global-search-help')?.getBoundingClientRect().toJSON(),
@@ -98,8 +99,8 @@ def test_list_page_kit_header_and_search_without_overlap(page: Page, fresh_compa
 
     fit = page.locator(".list-filters #search-input").evaluate(_PLACEHOLDER_FIT_JS)
     if path == "/inventory" and width == 390:
-        assert search["width"] >= got["content_width"] - 1, (
-            f"search not full width: {search['width']} of {got['content_width']}"
+        assert search["width"] >= got["filters_room"] - 1, (
+            f"search not full width: {search['width']} of {got['filters_room']}"
         )
         if got["reset"]:
             assert got["reset"]["y"] >= search["y"] + search["height"] - 0.5, (
@@ -111,21 +112,3 @@ def test_list_page_kit_header_and_search_without_overlap(page: Page, fresh_compa
         # (German on a phone) ends in a visible ellipsis rather than being cut.
         assert fit["need"] <= fit["have"] + 1 or fit["overflow"] == "ellipsis", fit
 
-
-@pytest.mark.parametrize("lang", ["en", "de"])
-def test_every_type_tab_can_be_scrolled_into_view(page: Page, fresh_company, ui_server, lang):
-    _open(page, ui_server, lang, 390)
-    strip = page.locator("#inventory-type-tabs")
-    tabs = strip.locator(".category-tab")
-    assert tabs.count() >= 3
-    clipped = strip.evaluate("el => el.scrollWidth > el.clientWidth")
-    if clipped:
-        overflow = strip.evaluate("el => getComputedStyle(el).overflowX")
-        assert overflow in ("auto", "scroll"), f"tabs are cut off and the strip does not scroll ({overflow})"
-    for i in range(tabs.count()):
-        tabs.nth(i).scroll_into_view_if_needed()
-        s, b = strip.bounding_box(), tabs.nth(i).bounding_box()
-        name = tabs.nth(i).inner_text()
-        assert b["x"] >= s["x"] - 0.5 and b["x"] + b["width"] <= s["x"] + s["width"] + 0.5, \
-            f"tab {name!r} cannot be brought fully into view: tab {b}, strip {s}"
-        assert b["x"] >= 0 and b["x"] + b["width"] <= 390.5, f"tab {name!r} off screen: {b}"

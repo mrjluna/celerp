@@ -56,7 +56,7 @@ async def test_contact_list_is_on_the_list_kit(kind):
     assert panel.select_one("a.filter-reset")["href"] == f"/contacts/{kind}s"
     # The header keeps every action; the old in-header search is gone.
     header = page.select_one(".page-header")
-    assert header.select_one("button[hx-post^='/contacts/create']") is not None
+    assert header.select_one("button[hx-get^='/contacts/create']") is not None
     assert header.select_one(f"a[href='/contacts/{kind}s/export/csv']") is not None
     assert header.select_one("a[href='/crm/import/contacts']") is not None
     assert header.select_one("input[name=q]") is None and header.select_one(".search-scope") is None
@@ -71,5 +71,6 @@ async def test_contact_search_still_returns_the_same_contacts():
     assert fake.await_args.args[1]["q"] == "beta"
     assert "Beta Ltd" in r.text and "Acme Corp" not in r.text
     r, fake = await _get("/contacts/customers", {"q": "beta"})
-    assert fake.await_args.args[1]["q"] == "beta"
+    # One read for the rows, and one without the search for the card that counts every customer.
+    assert [call.args[1].get("q") for call in fake.await_args_list] == ["beta", None]
     assert "Beta Ltd" in r.text and "Acme Corp" not in r.text

@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from celerp.models.company import Company, Location, User
 from celerp.models.projections import Projection
 from celerp.services import demo
+from test_helpers import tax_list_body
 
 pytestmark = pytest.mark.asyncio
 
@@ -231,14 +232,17 @@ async def test_category_library_apply_never_reverts_a_type_change(committed_engi
 
 async def test_settings_writer_and_type_change_both_land(committed_engine, monkeypatch):
     from celerp.routers.companies import TaxRatesPatch, patch_taxes
+    from celerp.tax_regimes import sales_taxes
 
     factory = _factory(committed_engine)
     company_id, user_id = await _seed(factory)
     taxes = [{"name": "Local VAT", "rate": 7.0, "tax_type": "sales", "is_default": True, "description": ""}]
+    body = tax_list_body(sales_taxes(await _stored_settings(factory, company_id)), taxes)
 
     await _race(
         committed_engine, lambda s: _hold_first_call(monkeypatch, s, "commit"),
-        lambda s: patch_taxes(payload=TaxRatesPatch(taxes=taxes), company_id=company_id, _=None, session=s),
+        lambda s: patch_taxes(payload=TaxRatesPatch(**body), company_id=company_id,
+                              user=types.SimpleNamespace(id=user_id), _=None, session=s),
         _type_change(company_id, user_id),
     )
 
@@ -301,6 +305,26 @@ async def test_concurrent_list_duplicates_get_distinct_numbers(committed_engine,
 
     copies = [st["ref_id"] for st in await _states(factory, company_id, "list") if st.get("source_list_id")]
     assert len(copies) == 2 and len(set(copies)) == 2, copies
+
+
+async def test_two_identical_write_off_requests_at_once_both_name_the_one_list(committed_engine, monkeypatch):
+    from celerp_docs.routes import WriteoffCreateBody, create_writeoff_list
+
+    factory = _factory(committed_engine)
+    company_id, user_id = await _seed(factory)
+    async with factory() as s:
+        item = (await demo.demo_item_ids(s, company_id))[0]
+    answers = []
+
+    async def write_off(s):
+        answers.append(await create_writeoff_list(
+            WriteoffCreateBody(entity_ids=[item], idempotency_key="one-click"), company_id=company_id, _=None,
+            user=types.SimpleNamespace(id=user_id), session=s))
+
+    await _race(committed_engine, lambda s: _hold_first_call(monkeypatch, s, "commit"), write_off, write_off)
+
+    made = [st["ref_id"] for st in await _states(factory, company_id, "list")]
+    assert len(made) == 1 and [a["ref_id"] for a in answers] == made * 2, (answers, made)
 
 
 @pytest.mark.parametrize("doc_type", ("debit_note", "production_order", "subscription_invoice", "subscription_po"))

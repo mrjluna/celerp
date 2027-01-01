@@ -304,6 +304,16 @@ def _peer_lines_keys() -> list[str]:
 
 
 _DYNAMIC_KEY_SITES = {
+    # celerp/localization/identity.py: _refuse(key, row, ...) wraps refusal(key, row=...) for
+    # the tax number row rule
+    "celerp/localization/identity.py": [
+        "tax_id.err_row_date", "tax_id.err_row_scheme", "tax_id.err_row_label",
+        "tax_id.err_row_number", "tax_id.err_row_duplicate",
+    ],
+    # doc_service.py: _figure(value, service, name) names the figure an invoice lacks
+    "default_modules/celerp-docs/celerp_docs/doc_service.py": [
+        "connectors.figure_line", "connectors.figure_total", "connectors.figure_balance",
+    ],
     # statement_reader.py: _too_long names each over-long field by its label key from _LINE_LIMITS
     # and _HEADER_LIMITS
     "default_modules/celerp-accounting/celerp_accounting/statement_reader.py": [
@@ -321,6 +331,11 @@ _DYNAMIC_KEY_SITES = {
         "older_stock.undo.no_move", "posting.older_stock.never_inventory", "posting.older_stock.no_item",
         "posting.older_stock.not_in_chart",
     ],
+    # celerp_backup/routes.py: export_local repeats the export's own reason, with a link to the
+    # download without the cloud attachments
+    "default_modules/celerp-backup/celerp_backup/routes.py": [
+        "error.backup_cloud_files_unreadable", "error.backup_disk_full",
+    ],
     # celerp/services/module_journals.py: _refuse(status, key, message) wraps refusal(key, ...)
     "celerp/services/module_journals.py": [
         "module_journal.accounting_off", "module_journal.caller", "module_journal.key",
@@ -328,6 +343,11 @@ _DYNAMIC_KEY_SITES = {
         "module_journal.moves_more_than_recognized", "module_journal.not_found",
         "module_journal.source", "module_journal.unbalanced", "module_journal.unknown_operation",
         "posting.destination.not_in_chart",
+    ],
+    # celerp/services/account_roles.py: map_added_role(..., refusal_key) refuses a turn-on under
+    # the key its caller passes; every caller passes one of these literals
+    "celerp/services/account_roles.py": [
+        "tax.turn_on_role_unmapped", "acct.err_suspense_unmapped", "fund.turn_on_role_unmapped",
     ],
     # celerp/error_body.py: as_refusal answers a t() text as its own key's refusal; t()
     # read that key from the catalog, so there is no key here to check

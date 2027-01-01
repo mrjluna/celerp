@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -12,11 +13,14 @@ from urllib.parse import quote
 import httpx
 from starlette.responses import PlainTextResponse
 
+from celerp.accounting_roles import WITHHOLDING_CORRECTIONS_PATH
+from celerp.compliance.obligation import KEY as COMPLIANCE_KEY
 from celerp.capacity import MODULE_SETTLE_SECONDS, REQUEST_DB_POOL_SIZE
 from celerp.services.auth import CALLER_HEADER, CONNECT_HEADER, connect_caller, is_loopback
 from celerp.services.company_settings import BOOKS_KEYS, GENERAL
-from celerp.tax_regimes import doc_side
+from celerp.tax_regimes import doc_side, taxes_on
 from ui.i18n import current_lang, refusal_text, t
+from ui.import_runs import current, live_token, report, stopping
 from celerp.services.money import to_float
 from ui.components.operation_key import FIELD
 
@@ -238,7 +242,7 @@ class _LocalAsyncClient(httpx.AsyncClient):
 def _local_client(
     token: str | None = None,
     *,
-    timeout: float | httpx.Timeout = 10.0,
+    timeout: float | httpx.Timeout | None = 10.0,
     follow_redirects: bool = True,
     bulk: bool = False,
     headers: dict | None = None,
@@ -357,7 +361,7 @@ async def _api_client(token: str, timeout: float | httpx.Timeout = 10.0):
     connection failures.
     """
     async with _local_error_mapping():
-        async with _client(token, timeout=timeout) as c:
+        async with _client(await live_token(token), timeout=timeout) as c:
             yield c
 
 
@@ -399,7 +403,7 @@ async def _bulk_api_client(token: str, timeout: float | httpx.Timeout = 10.0):
     """
     async with _local_error_mapping():
         async with _local_client(
-            token,
+            await live_token(token),
             timeout=timeout,
             follow_redirects=True,
             bulk=True,
@@ -490,6 +494,18 @@ def error_text(r: httpx.Response, fallback: str) -> str:
     return refusal_text(body.get("detail") if isinstance(body, dict) else None) or fallback
 
 
+def recovery_running(e: APIError) -> bool:
+    """Whether the API refused because a System Recovery is running: it answers again by
+    itself when the recovery ends (celerp.middleware.RecoveryMaintenanceMiddleware)."""
+    return isinstance(e.data, dict) and e.data.get("message_key") == "error.recovery_running"
+
+
+def recovery_interrupted(e: APIError) -> bool:
+    """Whether the API refused because a System Recovery stopped before its end: it answers
+    again only after Celerp is restarted."""
+    return isinstance(e.data, dict) and e.data.get("message_key") == "error.recovery_incomplete"
+
+
 def typed_amount(text) -> float:
     """An amount typed in a form, read through money's one reader (money.money_number) and kept
     as typed (money.typed_float): a figure no float keeps exactly raises money's refusal naming it
@@ -530,15 +546,20 @@ def typed_count(text) -> int:
     return TypeAdapter(WholeCount).validate_python(text.strip() if isinstance(text, str) else text)
 
 
+def response_error(r: httpx.Response) -> APIError:
+    """The APIError an error response stands for, once its body is read."""
+    try:
+        body = r.json()
+    except Exception:
+        body = None
+    return _api_error(r.status_code, body, r.text)
+
+
 def _raise(r: httpx.Response) -> httpx.Response:
     if r.is_redirect:
         raise APIError(r.status_code, t("error.unexpected_redirect"))
     if r.is_error:
-        try:
-            body = r.json()
-        except Exception:
-            body = None
-        err = _api_error(r.status_code, body, r.text)
+        err = response_error(r)
         detail = err.detail
         if r.status_code == 401:
             # 401 is expected during fresh init / token expiry; not a warning
@@ -557,22 +578,115 @@ def _raise(r: httpx.Response) -> httpx.Response:
 # Generic helpers
 # ---------------------------------------------------------------------------
 
+# The most records an import route takes in one request (each route's ``records`` limit).
+IMPORT_GROUP = 500
+# Sent whole, whatever its size: an account's parent can be anywhere in the chart file.
+_WHOLE_FILE_IMPORTS = "/accounting/accounts/import/"
+
+
+async def _post_import(token: str, path: str, payload: dict) -> dict:
+    """POST one import payload. Timeout is set high (300s) because it involves many DB writes
+    server-side; the request holds its connection for the whole write, so it rides the bulk
+    pool rather than pinning an interactive slot a page fan-out needs."""
+    async with _bulk_api_client(token, timeout=300.0) as c:
+        return _raise(await c.post(path, json=payload)).json()
+
+
+def _later_rows(error, by: int):
+    """A group's refusal with the file rows it names (``import.row_n``) counted from the
+    start of the file, ``by`` rows before the group."""
+    if not isinstance(error, dict) or not isinstance(error.get("params"), dict):
+        return error
+    params = {k: _later_rows(v, by) for k, v in error["params"].items()}
+    if error.get("message_key") in ("import.row_n", "import.row_n_code"):
+        params["n"] += by
+    return {**error, "params": params}
+
+
+def import_uncertain(e: APIError, n: int, total: int) -> str:
+    """What an import page says when ``e`` leaves it unknown whether the last ``n`` of ``total``
+    records were saved (a time-out, a lost connection, a server fault); "" when the API refused
+    them, so nothing of them was saved."""
+    return t("import.group_uncertain", n=n, total=total, reason=error_message(e)) if e.status >= 500 else ""
+
+
+def import_stopped(done: int, total: int) -> str:
+    """What an import page says when the person stopped it after ``done`` of ``total`` records."""
+    return t("import.stopped", done=f"{done:,}", total=f"{total:,}") if done else t("import.stopped_early")
+
+
 async def batch_import(token: str, path: str, records: list[dict], upsert: bool = False,
                        fund_choices: dict | None = None) -> dict:
     """POST a CIF batch import payload to an API path, with the funds an import screen chose
     for its records when given.
 
     This is intentionally generic so UI routes can reuse it for items/docs/lists/crm/etc.
-    Timeout is set high (300s) because large batches involve many DB writes server-side.
-    A large import holds its connection for the whole write, so it rides the bulk pool
-    rather than pinning an interactive slot a page fan-out needs.
+    More than IMPORT_GROUP records go in groups of that size, each saved on its own, and the
+    answer adds the groups up. A refused group is reported in ``errors`` and the next ones
+    still go; after a group whose outcome is unknown (import_uncertain) nothing more is sent, and
+    the message is in ``errors`` and in ``uncertain``, as it is when the person stopped the import
+    (import_stopped). A sign-in that ends after the first group
+    stops there and the answer says how many are left; before it, it is raised, and so are the
+    refusal of a file sent whole and any failure of a preview, which saves nothing.
     """
-    async with _bulk_api_client(token, timeout=300.0) as c:
-        payload = {"records": records, "upsert": upsert}
-        if fund_choices:
-            payload["fund_choices"] = fund_choices
-        r = _raise(await c.post(path, json=payload))
-        return r.json()
+    def payload(group: list[dict]) -> dict:
+        body = {"records": group, "upsert": upsert}
+        if fund_choices and len(group) < len(records):
+            ids = {r.get("entity_id") for r in group}
+            chosen = {
+                "records": {k: v for k, v in (fund_choices.get("records") or {}).items() if k in ids},
+                "lines": {k: v for k, v in (fund_choices.get("lines") or {}).items() if k.rpartition(":")[0] in ids}}
+            return {**body, "fund_choices": chosen} if any(chosen.values()) else body
+        return {**body, "fund_choices": fund_choices} if fund_choices else body
+
+    total = len(records)
+    counts = dict(created=0, skipped=0)
+    preview = path.endswith("/preview")
+    if not preview:
+        if stopping():
+            stopped = import_stopped(0, total)
+            return {**counts, "errors": [stopped], "uncertain": stopped}
+        together = total <= IMPORT_GROUP or path.startswith(_WHOLE_FILE_IMPORTS)
+        report("sending" if together else "saving", 0, total)
+    if total <= IMPORT_GROUP or path.startswith(_WHOLE_FILE_IMPORTS):
+        try:
+            return await _post_import(token, path, payload(records))
+        except APIError as e:
+            uncertain = "" if preview else import_uncertain(e, total, total)
+            if not uncertain:
+                raise
+            return {**counts, "errors": [uncertain], "uncertain": uncertain}
+    errors: list = []
+    refused: dict[str, int] = {}
+    uncertain = ""
+    for start in range(0, total, IMPORT_GROUP):
+        group = records[start:start + IMPORT_GROUP]
+        if start and not preview:
+            report("saving", start, total)
+            if stopping():
+                errors.append(uncertain := import_stopped(start, total))
+                break
+        try:
+            result = await _post_import(token, path, payload(group))
+        except APIError as e:
+            if preview or not start:
+                raise_if_signed_out(e)
+            if uncertain := import_uncertain(e, total - start, total):
+                errors.append(uncertain)
+                break
+            reason = error_message(e)
+            if signed_out(e):
+                refused[reason] = refused.get(reason, 0) + total - start
+                break
+            refused[reason] = refused.get(reason, 0) + len(group)
+            continue
+        for key, n in result.items():
+            if isinstance(n, int):
+                counts[key] = counts.get(key, 0) + n
+        errors += [_later_rows(e, start) for e in result.get("errors") or []]
+    # What stopped whole groups comes first: the result page lists only the first reasons.
+    return {**counts, "uncertain": uncertain, "errors": [
+        *(t("import.group_refused", n=n, total=total, reason=reason) for reason, n in refused.items()), *errors]}
 
 
 async def plan_import_rows(
@@ -582,7 +696,7 @@ async def plan_import_rows(
     every blocker, the locations that would be created, the row counts, rows
     that read as totals, SKUs shared by several rows, and the hash a commit of
     exactly these rows and decisions must echo."""
-    async with _bulk_api_client(token, timeout=300.0) as c:
+    async with _bulk_api_client(token, timeout=1800.0) as c:
         r = _raise(await c.post(
             "/items/import/rows/preview",
             json={"rows": rows, "upsert": upsert, "idempotency_key": idempotency_key,
@@ -605,13 +719,36 @@ async def import_rows(
     ``preview_hash`` the server also refuses, with 409 ``preview_stale``, a
     commit that no longer matches its own preview. Rides the
     bulk pool for the same reason batch_import does: a large import holds its
-    write connection.
+    write connection. The import running in this context, if any, is told how far
+    it is.
     """
     body = {"rows": rows, "upsert": upsert, "idempotency_key": idempotency_key, "preview_hash": preview_hash,
             "decisions": decisions or {}}
-    async with _bulk_api_client(token, timeout=300.0) as c:
-        r = _raise(await c.post("/items/import/rows", json=body))
-        return r.json()
+    asking = asyncio.create_task(_report_prepared(token, idempotency_key)) if idempotency_key and current.get() else None
+    try:
+        async with _bulk_api_client(token, timeout=1800.0) as c:
+            r = _raise(await c.post("/items/import/rows", json=body))
+            return r.json()
+    finally:
+        if asking:
+            asking.cancel()
+
+
+async def _report_prepared(token: str, idempotency_key: str) -> None:
+    """Report how far a running item import is, every two seconds until cancelled, and pass on that
+    the person stopped it: the API then ends it with 409 ``import_stopped`` and saves nothing."""
+    while True:
+        await asyncio.sleep(2)
+        try:
+            async with _api_client(await live_token(token)) as c:
+                if stopping():
+                    _raise(await c.post("/items/import/rows/stop", params={"idempotency_key": idempotency_key}))
+                at = _raise(await c.get("/items/import/rows/progress",
+                                        params={"idempotency_key": idempotency_key})).json()
+        except (APIError, httpx.HTTPError):
+            continue  # the import itself says what went wrong
+        if at:
+            report(at["phase"], at["done"], at["total"])
 
 
 # ---------------------------------------------------------------------------
@@ -621,15 +758,12 @@ async def import_rows(
 async def bootstrap_status() -> bool:
     """Returns True if the system has been bootstrapped (any user exists).
 
-    Raises APIError(503) if the API connection is refused, or APIError(504) on
-    timeout — callers should catch both and render a friendly "API not running"
-    page rather than a 500.
+    Raises APIError when the API cannot be reached or answers with an error (an
+    unfinished System Recovery answers 503): only a successful answer says that nobody
+    is set up. Callers catch it and show what the API said, with a way to try again.
     """
     async with _anon_api_client(timeout=5.0) as c:
-        r = await c.get("/auth/bootstrap-status")
-        if r.is_error:
-            return False
-        return r.json().get("bootstrapped", False)
+        return _raise(await c.get("/auth/bootstrap-status")).json()["bootstrapped"]
 
 
 async def has_data(token: str) -> bool:
@@ -1009,9 +1143,9 @@ async def reactivate_company(token: str, company_id: str) -> dict:
 def _flatten_company(data: dict) -> dict:
     """Flatten settings sub-fields into top-level for UI convenience."""
     settings = data.get("settings") or {}
-    for k in ("currency", "timezone", "fiscal_year_start", "opening_balance_date", "tax_id", "phone", "address", "vertical", "email",
-              "reorder_alerts_enabled", "reorder_alert_email", "inventory_method", "stripe_deposit_account", "stripe_payout_bank",
-              "woocommerce_deposit_account", "line_item_identifier"):
+    for k in ("currency", "timezone", "fiscal_year_start", "opening_balance_date", "tax_ids", "country", "phone", "address", "vertical", "email",
+              "document_language", "reorder_alerts_enabled", "reorder_alert_email", "inventory_method", "stripe_deposit_account",
+              "stripe_payout_bank", "woocommerce_deposit_account", "line_item_identifier"):
         if k not in data:
             data[k] = settings.get(k)
     # Expose dashboard preferences at top level
@@ -1206,6 +1340,23 @@ async def get_commercial_state(token: str, timeout: float = 3.0) -> dict:
         return _raise(await c.get("/companies/commercial-state")).json()
 
 
+async def get_company_logo(token: str) -> tuple[bytes, str, str]:
+    """The company's own logo, its media type and its file name."""
+    async with _api_client(token) as c:
+        r = _raise(await c.get("/companies/me/logo"))
+        return r.content, r.headers["content-type"], r.headers["etag"].strip('"')
+
+
+async def set_company_logo(token: str, content: bytes, filename: str, content_type: str) -> dict:
+    async with _bulk_api_client(token) as c:
+        return _raise(await c.post("/companies/me/logo", files={"file": (filename, content, content_type)})).json()
+
+
+async def remove_company_logo(token: str) -> None:
+    async with _api_client(token) as c:
+        _raise(await c.delete("/companies/me/logo"))
+
+
 async def patch_company(token: str, data: dict) -> dict:
     """Patch company. Only the changed settings keys are sent (the API merges them),
     so keys owned by dedicated endpoints are never echoed back through this door; the
@@ -1236,6 +1387,77 @@ async def patch_company(token: str, data: dict) -> dict:
         raw = _raise(await c.get("/companies/me")).json()
     _invalidate_inventory_metadata()
     return _flatten_company(raw)
+
+
+async def localization_preview(token: str) -> dict:
+    """POST /settings/taxes/localization/preview: what applying the company's country pack
+    changes (``diff``) and the ``fingerprint`` that binds a confirm to it."""
+    async with _api_client(token) as c:
+        return _raise(await c.post("/settings/taxes/localization/preview")).json()
+
+
+async def localization_confirm(token: str, binding: str, idempotency_key: str) -> dict:
+    """POST /settings/taxes/localization/confirm: apply the previewed pack; a retry with the
+    same ``idempotency_key`` applies it once. Returns the ``operation_id`` Undo takes."""
+    async with _api_client(token) as c:
+        return _raise(await c.post("/settings/taxes/localization/confirm",
+                                   json={"binding": binding, "idempotency_key": idempotency_key})).json()
+
+
+async def localization_undo(token: str, operation_id: str) -> dict:
+    """POST /settings/taxes/localization/undo: put back what an update changed; ``kept`` names
+    the codes left as they are because they were edited since."""
+    async with _api_client(token) as c:
+        return _raise(await c.post("/settings/taxes/localization/undo", json={"operation_id": operation_id})).json()
+
+
+async def rate_review_get(token: str, operation_id: str) -> dict:
+    """GET /settings/taxes/rate-review/{operation_id}: the items the update gives a different tax
+    code by HS code (``items``) and the ``fingerprint`` an apply sends back as its binding."""
+    async with _api_client(token) as c:
+        return _raise(await c.get(f"/settings/taxes/rate-review/{_segment(operation_id)}")).json()
+
+
+async def rate_review_apply(token: str, operation_id: str, item_ids: list[str], binding: str) -> dict:
+    """POST /settings/taxes/rate-review/{operation_id}/apply: give the ticked items their proposed
+    code; ``skipped`` lists the ids left as they are because they were edited since."""
+    async with _api_client(token) as c:
+        return _raise(await c.post(f"/settings/taxes/rate-review/{_segment(operation_id)}/apply",
+                                   json={"item_ids": item_ids, "binding": binding})).json()
+
+
+async def rate_review_undo(token: str, operation_id: str) -> dict:
+    """POST /settings/taxes/rate-review/{operation_id}/undo: put back the codes the review wrote;
+    ``kept`` lists the ids left as they are because they were edited since."""
+    async with _api_client(token) as c:
+        return _raise(await c.post(f"/settings/taxes/rate-review/{_segment(operation_id)}/undo")).json()
+
+
+async def dismiss_tax_upgrade_notice(token: str, dismissed: bool = True) -> dict:
+    """POST /settings/taxes/upgrade-notice/dismiss: hide the tax codes upgrade notice for the
+    company, or show it again."""
+    async with _api_client(token) as c:
+        return _raise(await c.post("/settings/taxes/upgrade-notice/dismiss", json={"dismissed": dismissed})).json()
+
+
+async def withholding_corrections(token: str) -> dict:
+    """GET /settings/taxes/withholding-corrections: the bills from before tax codes still waiting
+    for their withholding correction (``bills``) and those corrected (``corrected``)."""
+    async with _api_client(token) as c:
+        return _raise(await c.get(WITHHOLDING_CORRECTIONS_PATH)).json()
+
+
+async def withholding_correct(token: str, doc_id: str, day: str) -> dict:
+    """POST /settings/taxes/withholding-corrections/{doc_id}: post the bill's correction on ``day``."""
+    async with _api_client(token) as c:
+        return _raise(await c.post(f"{WITHHOLDING_CORRECTIONS_PATH}/{_segment(doc_id)}",
+                                   json={"date": day})).json()
+
+
+async def withholding_correction_undo(token: str, doc_id: str) -> dict:
+    """POST /settings/taxes/withholding-corrections/{doc_id}/undo: reverse the bill's correction."""
+    async with _api_client(token) as c:
+        return _raise(await c.post(f"{WITHHOLDING_CORRECTIONS_PATH}/{_segment(doc_id)}/undo")).json()
 
 
 async def set_business_type(token: str, vertical: str) -> dict:
@@ -1393,14 +1615,154 @@ async def reset_user_password(token: str, user_id: str, new_password: str) -> di
                                    json={"new_password": new_password})).json()
 
 
+async def get_line_tax_component(token: str, contact_id: str | None, doc_type: str | None) -> str | None:
+    """The tax component a new line on a document of this type to the contact takes by the
+    pack's subdivision rules (celerp.localization.subdivision), None for the company defaults."""
+    params = {key: value for key, value in (("contact_id", contact_id), ("doc_type", doc_type)) if value}
+    async with _api_client(token) as c:
+        return _raise(await c.get("/companies/me/line-tax-component", params=params)).json()["component"]
+
+
 async def get_taxes(token: str) -> list[dict]:
     async with _api_client(token) as c:
         return _raise(await c.get("/companies/me/taxes")).json()
 
 
-async def patch_taxes(token: str, taxes: list[dict]) -> dict:
+async def compliance_credentials(token: str) -> list[dict]:
+    """GET /compliance/credentials: the company's credentials by label and fingerprint, newest first."""
     async with _api_client(token) as c:
-        return _raise(await c.patch("/companies/me/taxes", json={"taxes": taxes})).json()
+        return _raise(await c.get("/compliance/credentials")).json()
+
+
+async def _compliance_credential_post(token: str, path: str, form: dict,
+                                      file: tuple[str, bytes, str] | None) -> dict:
+    async with _api_client(token) as c:
+        return _raise(await c.post(path, data=form, files={"file": file} if file else None)).json()
+
+
+async def compliance_credential_add(token: str, form: dict, file: tuple[str, bytes, str] | None) -> dict:
+    """POST a new credential: ``form`` holds label, module and a pasted ``secret``; ``file`` the
+    uploaded one as (name, bytes, type)."""
+    return await _compliance_credential_post(token, "/compliance/credentials", form, file)
+
+
+async def compliance_credential_replace(token: str, handle: str, form: dict,
+                                        file: tuple[str, bytes, str] | None) -> dict:
+    """POST a replacement of credential ``handle``, with ``form`` and ``file`` as for an add."""
+    return await _compliance_credential_post(token, f"/compliance/credentials/{_segment(handle)}/replace", form, file)
+
+
+async def compliance_credential_delete(token: str, handle: str) -> dict:
+    async with _api_client(token) as c:
+        return _raise(await c.delete(f"/compliance/credentials/{_segment(handle)}")).json()
+
+
+async def compliance_obligation(token: str) -> dict:
+    """GET /compliance/obligation: ``{tax_compliance, digest}``."""
+    async with _api_client(token) as c:
+        return _raise(await c.get("/compliance/obligation")).json()
+
+
+async def compliance_checklist(token: str) -> dict:
+    """GET /compliance/checklist: ``{ready, items, rule_changes, ranges}``."""
+    async with _api_client(token) as c:
+        return _raise(await c.get("/compliance/checklist")).json()
+
+
+async def compliance_obligation_save(token: str, value: dict, digest: str) -> dict:
+    """PUT the whole tax compliance key, with the digest of the value it was edited from."""
+    async with _api_client(token) as c:
+        return _raise(await c.put("/compliance/obligation", json={COMPLIANCE_KEY: value, "digest": digest})).json()
+
+
+async def compliance_branch_add(token: str, body: dict) -> dict:
+    """POST a new branch."""
+    async with _api_client(token) as c:
+        return _raise(await c.post("/compliance/branches", json=body)).json()
+
+
+async def compliance_branch_update(token: str, branch_id: str, body: dict) -> dict:
+    """PATCH branch ``branch_id`` with ``body``."""
+    async with _api_client(token) as c:
+        return _raise(await c.patch(f"/compliance/branches/{_segment(branch_id)}", json=body)).json()
+
+
+async def compliance_records(token: str) -> list[dict]:
+    """GET /compliance/records: the approval trail, newest first."""
+    async with _api_client(token) as c:
+        return _raise(await c.get("/compliance/records")).json()
+
+
+async def compliance_approval(token: str) -> dict:
+    """GET /compliance/approval: the module, approved and waiting versions, and its submissions."""
+    async with _api_client(token) as c:
+        return _raise(await c.get("/compliance/approval")).json()
+
+
+async def compliance_record_add(token: str, body: dict) -> dict:
+    """POST /compliance/records: an approval, classification, submission or authorization."""
+    async with _api_client(token) as c:
+        return _raise(await c.post("/compliance/records", json=body)).json()
+
+
+async def compliance_operations(token: str, params: dict) -> list[dict]:
+    """GET /compliance/operations: the statutory operations, newest first, filtered by state, from and to."""
+    async with _api_client(token) as c:
+        return _raise(await c.get("/compliance/operations", params={k: v for k, v in params.items() if v})).json()
+
+
+async def compliance_chain(token: str) -> list[dict]:
+    """GET /compliance/operations/chain: the records whose link to the record before them is broken."""
+    async with _api_client(token) as c:
+        return _raise(await c.get("/compliance/operations/chain")).json()
+
+
+async def compliance_outcome(token: str, operation_id: str, body: dict) -> dict:
+    """POST /compliance/operations/{operation_id}/outcome: the authority's answer recorded by an admin."""
+    async with _api_client(token) as c:
+        return _raise(await c.post(f"/compliance/operations/{_segment(operation_id)}/outcome", json=body)).json()
+
+
+def _tax_return_path(rtype: str, period: str, action: str = "") -> str:
+    return f"/tax-returns/{_segment(rtype)}/{_segment(period)}" + (f"/{_segment(action)}" if action else "")
+
+
+async def tax_returns(token: str, params: dict) -> dict:
+    """GET /tax-returns: the company's return types, its prepared or filed returns (filtered
+    by ``params``) and any module that could not list its types."""
+    async with _api_client(token) as c:
+        return _raise(await c.get("/tax-returns", params=params)).json()
+
+
+async def tax_return_periods(token: str, rtype: str) -> dict:
+    """GET /tax-returns/{type}/periods: ``periods``, the module's periods of a return type, newest first."""
+    async with _api_client(token) as c:
+        return _raise(await c.get(f"/tax-returns/{_segment(rtype)}/periods")).json()
+
+
+async def tax_return(token: str, rtype: str, period: str, box: str | None = None) -> dict:
+    """GET one tax return's figures, or one box's lines with ``box``."""
+    async with _api_client(token) as c:
+        return _raise(await c.get(_tax_return_path(rtype, period), params={"box": box} if box else {})).json()
+
+
+async def tax_return_action(token: str, rtype: str, period: str, action: str, body: dict | None = None) -> dict:
+    """POST a tax return action (prepare, file, amend, record, lines/classify, lines/exclude,
+    lines/unmark); the answer is the return as it stands after it."""
+    async with _api_client(token) as c:
+        return _raise(await c.post(_tax_return_path(rtype, period, action), json=body)).json()
+
+
+async def tax_return_export(token: str, rtype: str, period: str) -> httpx.Response:
+    """GET .../export: the module's file of the return as the API sent it."""
+    async with _api_client(token) as c:
+        return _raise(await c.get(_tax_return_path(rtype, period, "export")))
+
+
+async def patch_taxes(token: str, taxes: list[dict], fingerprint: str) -> dict:
+    """Save the whole list, edited from the list whose list_fingerprint is ``fingerprint``."""
+    async with _api_client(token) as c:
+        return _raise(await c.patch("/companies/me/taxes", json={"taxes": taxes, "fingerprint": fingerprint})).json()
 
 
 async def get_payment_terms(token: str) -> list[dict]:
@@ -1418,15 +1780,17 @@ async def get_purchasing_taxes(token: str) -> list[dict]:
         return _raise(await c.get("/companies/me/purchasing-taxes")).json()
 
 
-async def patch_purchasing_taxes(token: str, taxes: list[dict]) -> dict:
+async def patch_purchasing_taxes(token: str, taxes: list[dict], fingerprint: str) -> dict:
+    """Save the whole list, edited from the list whose list_fingerprint is ``fingerprint``."""
     async with _api_client(token) as c:
-        return _raise(await c.patch("/companies/me/purchasing-taxes", json={"taxes": taxes})).json()
+        return _raise(await c.patch("/companies/me/purchasing-taxes", json={"taxes": taxes, "fingerprint": fingerprint})).json()
 
 
-async def get_document_taxes(token: str, doc_type: str | None) -> list[dict]:
-    """The tax list a document of this type draws from: purchasing taxes for a purchase
-    document, sales taxes for any other."""
-    return await (get_purchasing_taxes(token) if doc_side(doc_type) == "purchase" else get_taxes(token))
+async def get_document_taxes(token: str, doc_type: str | None, day: dt.date) -> list[dict]:
+    """The tax list a document of this type draws from as it charges on ``day`` (taxes_on):
+    purchasing taxes for a purchase document, sales taxes for any other."""
+    stored = await (get_purchasing_taxes(token) if doc_side(doc_type) == "purchase" else get_taxes(token))
+    return taxes_on(stored, day)
 
 
 async def get_purchasing_payment_terms(token: str) -> list[dict]:
@@ -1771,15 +2135,22 @@ async def import_shared_doc(token: str, share_page: str) -> str:
     return _received_doc_path(r)
 
 
-async def import_doc_bundle(token: str, filename: str, content: BinaryIO) -> str:
-    """Import a downloaded .celerp bundle; returns its Received entry's UI path."""
+async def _import_received_file(token: str, path: str, field: str, filename: str, content: BinaryIO,
+                                mime: str) -> str:
     async with _local_error_mapping():
         async with _local_client(token, timeout=30.0, follow_redirects=False, bulk=True) as c:
-            r = await c.post(
-                "/docs/import-bundle",
-                files={"bundle": (filename, content, "application/json")},
-            )
+            r = await c.post(path, files={field: (filename, content, mime)})
     return _received_doc_path(r)
+
+
+async def import_doc_bundle(token: str, filename: str, content: BinaryIO) -> str:
+    """Import a downloaded .celerp bundle; returns its Received entry's UI path."""
+    return await _import_received_file(token, "/docs/import-bundle", "bundle", filename, content, "application/json")
+
+
+async def import_einvoice(token: str, filename: str, content: BinaryIO) -> str:
+    """Import a supplier's UBL or CII e-invoice; returns its Received entry's UI path."""
+    return await _import_received_file(token, "/docs/import-einvoice", "file", filename, content, "application/xml")
 
 
 async def list_received(token: str) -> list[dict]:
@@ -1968,9 +2339,11 @@ async def patch_doc_sequence(token: str, doc_type: str, data: dict) -> dict:
         return _raise(await c.patch(f"/docs/sequences/{doc_type}", json=data)).json()
 
 
-async def finalize_doc(token: str, entity_id: str) -> dict:
+async def finalize_doc(token: str, entity_id: str, issued_elsewhere: dict | None = None) -> dict:
+    """``issued_elsewhere``: where an invoice an accounting system issued stands with the tax
+    authority (provenance, authority_reference)."""
     async with _api_client(token) as c:
-        return _raise(await c.post(f"/docs/{entity_id}/finalize")).json()
+        return _raise(await c.post(f"/docs/{entity_id}/finalize", json=issued_elsewhere)).json()
 
 
 async def send_doc(token: str, entity_id: str, data: dict | None = None) -> dict:
@@ -2180,6 +2553,13 @@ async def get_extended_journal(token: str, params: dict | None = None) -> dict:
         return _raise(await c.get("/accounting/extended-journal", params=params or {})).json()
 
 
+async def get_related_records(token: str, entity_id: str) -> dict:
+    """{"created_from": [...], "created_to": [...]} for a document or list."""
+    base = "/lists" if entity_id.startswith("list:") else "/docs"
+    async with _api_client(token) as c:
+        return _raise(await c.get(f"{base}/{entity_id}/related")).json()
+
+
 async def get_doc_gl_impact(token: str, doc_id: str) -> dict:
     async with _api_client(token) as c:
         return _raise(await c.get(f"/accounting/journal/by-doc/{doc_id}")).json()
@@ -2246,14 +2626,16 @@ async def read_statement(token: str, data: dict) -> dict:
 
 
 async def statement_preview(token: str, job_id: str, statements: list[dict] | None = None,
-                            column_map: dict | None = None) -> dict:
+                            column_map: dict | None = None, reading: dict | None = None) -> dict:
     """The reading job's statements checked for import; ``statements`` re-checks them
-    with edited header figures, ``column_map`` with a tabular file's columns named."""
+    with edited header figures, ``column_map`` with a tabular file's columns named and
+    ``reading`` with the answers to what the file leaves open."""
     path = f"{_RECON}/statement-preview/{_segment(job_id)}"
     async with _api_client(token) as c:
         if statements is None:
             return _raise(await c.get(path)).json()
-        return _raise(await c.post(path, json={"statements": statements, "column_map": column_map})).json()
+        return _raise(await c.post(path, json={"statements": statements, "column_map": column_map,
+                                               "reading": reading})).json()
 
 
 async def import_statement(token: str, data: dict) -> dict:
@@ -2343,14 +2725,14 @@ async def delete_recon_rule(token: str, rule_id: str) -> dict:
 # Reports
 # ---------------------------------------------------------------------------
 
-async def get_ar_aging(token: str, params: dict | None = None) -> dict:
+async def get_ar_aging(token: str) -> dict:
     async with _api_client(token) as c:
-        return _raise(await c.get("/reports/ar-aging", params=params or {})).json()
+        return _raise(await c.get("/reports/ar-aging")).json()
 
 
-async def get_ap_aging(token: str, params: dict | None = None) -> dict:
+async def get_ap_aging(token: str) -> dict:
     async with _api_client(token) as c:
-        return _raise(await c.get("/reports/ap-aging", params=params or {})).json()
+        return _raise(await c.get("/reports/ap-aging")).json()
 
 
 async def get_sales_report(token: str, params: dict | None = None) -> dict:
@@ -2759,7 +3141,7 @@ async def update_mfg_settings(token: str, mfg: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 async def _stream_get(token: str, path: str, *, params: dict | None = None,
-                      timeout_message: str):
+                      timeout_message: str, first_byte_timeout: float = 300.0):
     """GET a streaming endpoint on the BULK transport, body streamed not buffered.
     Returns (chunk_iterator, headers).
 
@@ -2774,7 +3156,7 @@ async def _stream_get(token: str, path: str, *, params: dict | None = None,
     shows a real download progress bar. PoolTimeout (bulk pool saturated -> 503
     retryable) is caught before TimeoutException (slow upstream -> 504), the same
     order the shared error mapping uses, because PoolTimeout subclasses it."""
-    client = _local_client(token, timeout=httpx.Timeout(300.0, connect=10.0), bulk=True)
+    client = _local_client(token, timeout=httpx.Timeout(first_byte_timeout, connect=10.0), bulk=True)
     try:
         resp = await client.send(client.build_request("GET", path, params=params or {}), stream=True)
     except httpx.PoolTimeout as exc:
@@ -2853,9 +3235,11 @@ async def export_contacts_csv(token: str, params: dict | None = None) -> bytes:
 # Lists
 # ---------------------------------------------------------------------------
 
-async def numbered_ids(token: str, resource: str, number: str, doc_type: str | None = None) -> list[str]:
-    """Ids of the ``resource`` ("docs" or "lists") records numbered exactly ``number``."""
-    params = {"number": number, **({"doc_type": doc_type} if doc_type else {})}
+async def numbered_ids(token: str, resource: str, number: str, doc_type: str | None = None,
+                       contact: str | None = None) -> list[str]:
+    """Ids of the ``resource`` ("docs" or "lists") records numbered exactly ``number``, of
+    ``contact`` when given (documents only)."""
+    params = {k: v for k, v in (("number", number), ("doc_type", doc_type), ("contact", contact)) if v}
     async with _api_client(token) as c:
         return _raise(await c.get(f"/{resource}/numbered", params=params)).json()["ids"]
 
@@ -2972,7 +3356,9 @@ async def set_audit_count(token: str, entity_id: str, item_id: str, counted_qty:
 # ── Inventory write-offs (a list_type=writeoff on the unified /lists lifecycle) ──
 async def create_writeoff(token: str, entity_ids: list[str]) -> dict:
     async with _api_client(token) as c:
-        return _raise(await c.post("/lists/writeoff", json={"entity_ids": entity_ids})).json()
+        # The page writes off what it shows: each line starts with its item's on-hand to write off.
+        return _raise(await c.post("/lists/writeoff", json={"entity_ids": entity_ids,
+                                                            "quantities_from_selection": True})).json()
 
 
 async def set_writeoff_line(token: str, entity_id: str, *, line_id: str | None = None, item_id: str | None = None, qty_out: float | None = None, account: str | None = None, comment: str | None = None) -> dict:
@@ -2986,9 +3372,11 @@ async def set_writeoff_line(token: str, entity_id: str, *, line_id: str | None =
         return _raise(await c.post(f"/lists/{entity_id}/writeoff-line", json=body)).json()
 
 
-async def move_transfer(token: str, entity_id: str, to_location_id: str) -> dict:
+async def move_transfer(token: str, entity_id: str, to_location_id: str | None = None,
+                        expected_version: int | None = None) -> dict:
     async with _api_client(token) as c:
-        return _raise(await c.post(f"/lists/{entity_id}/move", json={"to_location_id": to_location_id})).json()
+        return _raise(await c.post(f"/lists/{entity_id}/move", json={
+            "to_location_id": to_location_id, "expected_version": expected_version})).json()
 
 
 async def set_scanned(token: str, entity_id: str, line_ids: list[str], scanned: bool = True) -> dict:
@@ -3164,6 +3552,18 @@ async def receive_po(token: str, entity_id: str, data: dict) -> dict:
 async def adjust_item(token: str, entity_id: str, new_qty: float) -> dict:
     async with _api_client(token) as c:
         return _raise(await c.post(f"/items/{entity_id}/adjust", json={"new_qty": new_qty})).json()
+
+
+async def return_item_to_vendor(token: str, entity_id: str, quantity: float, reason: str | None, **key) -> dict:
+    """Send goods back to the supplier: on the document that brought them in, or, when no one
+    document did, by taking them off the quantity on hand."""
+    source_doc = (await get_item(token, entity_id)).get("source_doc")
+    if source_doc:
+        return await return_goods(token, source_doc, {
+            "items": [{"item_id": entity_id, "quantity_returned": quantity}], "notes": reason, **key})
+    async with _api_client(token) as c:
+        return _raise(await c.post(f"/items/{entity_id}/adjust",
+                                   json={"returned_qty": quantity, "reason": reason, **key})).json()
 
 
 async def transfer_item(token: str, entity_id: str, location_id: str) -> dict:
@@ -3500,6 +3900,12 @@ async def delete_doc_file(token: str, entity_id: str, file_id: str, *, resource:
 async def download_doc_file(token: str, entity_id: str, file_id: str, *, resource: str = "docs") -> httpx.Response:
     async with _bulk_api_client(token) as c:
         return _raise(await c.get(f"/{resource}/{entity_id}/files/{file_id}"))
+
+
+async def download_doc_einvoice(token: str, entity_id: str, fmt: str) -> httpx.Response:
+    """An issued invoice or credit note as a UBL or CII e-invoice (``fmt`` "ubl" or "cii")."""
+    async with _bulk_api_client(token) as c:
+        return _raise(await c.get(f"/docs/{_segment(entity_id)}/{_segment(fmt)}"))
 
 
 async def download_item_file(token: str, entity_id: str, file_id: str) -> httpx.Response:
@@ -3936,7 +4342,7 @@ async def list_import_batches(token: str) -> dict:
 
 async def undo_import_batch(token: str, batch_id: str) -> dict:
     """POST /items/import/batches/{batch_id}/undo — undo an import batch."""
-    async with _api_client(token) as c:
+    async with _bulk_api_client(token, timeout=1800.0) as c:
         return _raise(await c.post(f"/items/import/batches/{batch_id}/undo")).json()
 
 
@@ -4323,6 +4729,13 @@ async def get_billing_portal_url(token: str) -> str:
         return _raise(await c.post("/settings/cloud/billing-portal")).json()["portal_url"]
 
 
+async def get_checkout_handoff(token: str, purpose: str) -> dict:
+    """POST /settings/cloud/checkout-handoff - {instance_id, handoff_token} for the website
+    checkout; both null when this installation has no Celerp account yet."""
+    async with _api_client(token) as c:
+        return _raise(await c.post("/settings/cloud/checkout-handoff", json={"purpose": purpose})).json()
+
+
 async def get_backup_active(token: str) -> bool:
     """GET /settings/backup-active - whether a backup is running (writes paused)."""
     async with _api_client(token) as c:
@@ -4353,7 +4766,7 @@ async def trigger_backup(token: str) -> None:
         _raise(await c.post("/backup/trigger"))
 
 
-async def export_backup(token: str, backup_id: str | None = None):
+async def export_backup(token: str, backup_id: str | None = None, *, cloud_files: bool = True):
     """GET /backup/export[/{backup_id}], streamed on the bulk transport.
     Returns (chunk_iterator, headers).
 
@@ -4361,13 +4774,14 @@ async def export_backup(token: str, backup_id: str | None = None):
     cloud snapshot the server reassembles on the fly. Either archive can be many GB
     (DB dump + attachments), so it rides the shared streaming helper on the bulk
     pool: it is never buffered in memory and never holds an interactive connection
-    slot. The server builds the archive before the first byte, so the helper's read
-    timeout is generous; once bytes flow, each chunk just needs to arrive within it.
+    slot. The server builds the archive before the first byte, copying every attachment
+    kept in cloud storage into it, so it may take up to an hour; once bytes flow, each chunk
+    just needs to arrive within it. ``cloud_files=False`` leaves those attachments out.
     """
     url = f"/backup/export/{backup_id}" if backup_id else "/backup/export"
     return await _stream_get(
-        token, url,
-        timeout_message=t("api.backup_timed_out"))
+        token, url, params=None if cloud_files else {"cloud_files": "false"},
+        timeout_message=t("api.backup_timed_out"), first_byte_timeout=3600.0)
 
 
 async def disconnect_relay(token: str) -> dict:
@@ -4507,13 +4921,10 @@ async def get_connectors_catalog(token: str) -> tuple[list[dict], str, bool]:
     return data.get("connectors", []), data.get("error", ""), bool(data.get("needs_plan"))
 
 
-async def get_connector_authorize_url(token: str, platform: str, shop: str = "") -> dict:
+async def get_connector_authorize_url(token: str, platform: str) -> dict:
     """POST /settings/connectors/{platform}/authorize-url - claims the connector, returns {authorize_url} or {error}."""
-    params = {}
-    if shop:
-        params["shop"] = shop
     async with _api_client(token) as c:
-        return _raise(await c.post(f"/settings/connectors/{platform}/authorize-url", params=params)).json()
+        return _raise(await c.post(f"/settings/connectors/{platform}/authorize-url")).json()
 
 
 async def store_connector_credentials(
@@ -4573,6 +4984,44 @@ async def delete_connector_credentials(token: str, platform: str, *, force: bool
         return _raise(await c.delete(f"/connectors/{platform}/credentials", params=params)).json()
 
 
+async def shopify_link(token: str) -> dict:
+    """GET /connectors/shopify/link - the linked Shopify store and its scopes."""
+    async with _api_client(token) as c:
+        return _raise(await c.get("/connectors/shopify/link")).json()
+
+
+async def shopify_link_code(token: str, shop: str) -> dict:
+    """POST /connectors/shopify/link/codes - a link code and the store's connect screen."""
+    async with _api_client(token) as c:
+        return _raise(await c.post("/connectors/shopify/link/codes",
+                                   json={"shop": shop})).json()
+
+
+async def shopify_link_redeem(token: str, code: str) -> dict:
+    """POST /connectors/shopify/link/redeem - link the store whose Shopify app showed the code."""
+    async with _api_client(token) as c:
+        return _raise(await c.post("/connectors/shopify/link/redeem",
+                                   json={"code": code})).json()
+
+
+async def shopify_link_follow(token: str) -> dict:
+    """POST /connectors/shopify/link/follow - start over with another store linked in Shopify."""
+    async with _api_client(token) as c:
+        return _raise(await c.post("/connectors/shopify/link/follow")).json()
+
+
+async def shopify_privacy_export(token: str, params: list[tuple[str, str]]) -> bytes:
+    """GET /crm/contacts/shopify-privacy-export - what the company holds for a Shopify customer, as CSV."""
+    async with _api_client(token) as c:
+        return _raise(await c.get("/crm/contacts/shopify-privacy-export", params=params)).content
+
+
+async def shopify_unlink(token: str) -> dict:
+    """DELETE /connectors/shopify/link - unlink the store."""
+    async with _api_client(token) as c:
+        return _raise(await c.delete("/connectors/shopify/link")).json()
+
+
 async def reset_unassigned_connector(token: str, platform: str, *, force: bool = False) -> dict:
     """DELETE /connectors/{platform}/unassigned - disconnect a connection no
     company owns, for the whole installation. Returns {"ok": True} or
@@ -4582,12 +5031,12 @@ async def reset_unassigned_connector(token: str, platform: str, *, force: bool =
         return _raise(await c.delete(f"/connectors/{platform}/unassigned", params=params)).json()
 
 
-async def set_woocommerce_order_reconciled(
-    token: str, order_id: str, signature: str | None
+async def set_order_reconciled(
+    token: str, platform: str, order_id: str, signature: str | None
 ) -> dict:
-    """Mark (signature) or unmark (None) a WooCommerce order on the connector's
-    attention list as reconciled by hand. Returns {"entry": <updated entry>}."""
-    return await _set_reconciled(token, f"/connectors/woocommerce/orders/{order_id}/reconciled", signature)
+    """Mark (signature) or unmark (None) an order on ``platform``'s attention list as
+    reconciled by hand. Returns {"entry": <updated entry>}."""
+    return await _set_reconciled(token, f"/connectors/{platform}/orders/{order_id}/reconciled", signature)
 
 
 async def set_stripe_balance_move_reconciled(
@@ -4649,10 +5098,14 @@ async def resolve_product_conflict(token: str, platform: str, record_id: str, ke
         )).json()
 
 
+# Reading a store for its first sync's preview: Start reads it again, so both wait this long.
+_FIRST_SYNC_READ_TIMEOUT = 180.0
+
+
 async def get_first_sync_preview(token: str, platform: str, orders_from: str | None) -> dict:
     """What starting the connection's first sync would do (read only on both sides)."""
     params = {"orders_from": orders_from} if orders_from else None
-    async with _api_client(token, timeout=60.0) as c:
+    async with _api_client(token, timeout=_FIRST_SYNC_READ_TIMEOUT) as c:
         return _raise(await c.get(f"/connectors/{platform}/first-sync/preview", params=params)).json()
 
 
@@ -4660,7 +5113,7 @@ async def start_first_sync(token: str, platform: str, directions: dict, match: s
                            orders_from: str | None, preview_version: str) -> dict:
     """Start the connection's first sync with the choices made on its preview, naming the
     preview version the person reviewed."""
-    async with _api_client(token) as c:
+    async with _api_client(token, timeout=_FIRST_SYNC_READ_TIMEOUT) as c:
         return _raise(await c.post(f"/connectors/{platform}/first-sync", json={
             "directions": directions, "match": match, "orders_from": orders_from or None,
             "preview_version": preview_version,
@@ -4851,10 +5304,13 @@ async def migration_pack(token: str, run_id: str):
 
 # ── Company backups ──────────────────────────────────────────────────────────
 
-async def company_backup_download(token: str, run_id: str | None = None):
+async def company_backup_download(token: str, run_id: str | None = None, *, without_files: bool = False):
     """GET the session company's backup file, streamed. ``run_id`` names a completed
-    migration run of that company, whose provenance the API adds. Returns (chunk_iterator, headers)."""
-    return await _stream_get(token, "/company-backups/download", params={"run_id": run_id} if run_id else None,
+    migration run of that company, whose provenance the API adds; ``without_files`` leaves
+    out attached files that cannot be read. Returns (chunk_iterator, headers)."""
+    return await _stream_get(token, "/company-backups/download",
+                             params={**({"run_id": run_id} if run_id else {}),
+                                     **({"without_files": "true"} if without_files else {})},
                              timeout_message=timeout_message())
 
 
@@ -5230,8 +5686,10 @@ async def fixed_assets_get(token: str, path: str, params: dict | None = None) ->
 
 
 async def fixed_assets_send(token: str, method: str, path: str, data: dict) -> dict:
-    """Write to the fixed assets API (POST or PATCH); ``path`` is relative to it."""
-    async with _api_client(token) as c:
+    """Write to the fixed assets API (POST or PATCH); ``path`` is relative to it. A register is
+    reviewed, imported and undone whole: at the 10,000 assets one import may hold, 4 to 6
+    minutes on a fast computer."""
+    async with _bulk_api_client(token, timeout=1800.0) if path.startswith("/imports") else _api_client(token) as c:
         return _raise(await c.request(method, f"{_FIXED_ASSETS_API}{path}", json=data)).json()
 
 

@@ -491,8 +491,12 @@ def receipt_of(key: str) -> str:
 
 
 def refundable(payment: dict, currency: str) -> Decimal:
-    """What is left of a payment entry to give back."""
-    return round_money(payment.get("amount") or 0, currency) - round_money(payment.get("refunded") or 0, currency)
+    """What is left of a payment entry to give back. The tax the payer withheld from it
+    (``withheld``: part of its ``amount`` that went to the tax authority) never came through
+    the bank, so it is never given back."""
+    withheld = money_total(round_money(w.get("amount") or 0, currency) for w in payment.get("withheld") or [])
+    return (round_money(payment.get("amount") or 0, currency) - withheld
+            - round_money(payment.get("refunded") or 0, currency))
 
 
 def stripe_refund_key(refund_id: str, cycle: int, transition: str) -> str:
@@ -3375,13 +3379,21 @@ async def report_recoveries(session) -> int | None:
             return None
         recovery.generation = generation
         await session.commit()
-    return await session.scalar(select(func.max(PaymentRecovery.generation))) or 0
+    # Books an earlier version restored may still hold another computer's higher generations.
+    return await session.scalar(select(PaymentRecovery.generation).order_by(
+        PaymentRecovery.created_at.desc()).limit(1)) or 0
 
 
-def record_recovery(session, company_ids: list) -> None:
+async def record_recovery(session, company_ids: list) -> None:
     """Record, in the restore's own transaction, that a System Recovery restore brought
     back *company_ids*; ``report_recoveries`` tells Celerp Connect, which delivers again
-    every payment the installation ever recorded."""
+    every payment the installation ever recorded. The restores the backup itself lists
+    may be another computer's, and this one covers every company, so they are dropped
+    first, in a transaction of their own: ``report_recoveries`` updates these rows on a
+    second connection, so nothing waits for another lock while it holds one of them. A
+    restore stopped between the two is finished from its start."""
+    await session.execute(delete(PaymentRecovery))
+    await session.commit()
     session.add(PaymentRecovery(recovery_id=uuid.uuid4(), company_ids=sorted(str(c) for c in company_ids)))
 
 
@@ -3534,15 +3546,18 @@ async def disconnect() -> dict | None:
 
 async def billing_portal_url() -> str | None:
     """Stripe Billing Portal URL for the merchant's Celerp subscription (cancel,
-    change card, invoices). None if the relay is unreachable or no billing
-    account is linked to this instance."""
+    change card, invoices). None if the portal cannot be opened right now; a 404
+    refusal when this account has no subscription."""
+    from fastapi import HTTPException
     from celerp.services.cloud_entitlement import authenticated_request
     try:
         response = await authenticated_request("POST", "/billing/portal", json={})
     except Exception as exc:
         log.warning("billing portal request failed: %s", exc)
         return None
-    if response is None or response.status_code != 200:
+    if response is None or response.status_code == 404:
+        raise HTTPException(status_code=404, detail=t("error.no_subscription"))
+    if response.status_code != 200:
         return None
     data = response.json()
     return data.get("portal_url") if isinstance(data, dict) else None

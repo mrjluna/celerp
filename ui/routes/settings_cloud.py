@@ -26,6 +26,7 @@ from ui.routes.settings import (
     _check_permission,
     _token,
     _cloud_relay_tab,
+    _manage_subscription_link,
     claim_notice_text,
 )
 from ui.routes.settings_general import _section_breadcrumb
@@ -116,22 +117,41 @@ async def _commercial_state(request: Request) -> dict:
     return state
 
 
+# The element holding the Web Access tab bar and the panel under it, as the tabs swap it.
+CLOUD_TABBED_ID = "cloud-tabbed"
+
+
 def _is_owner_admin(request: Request) -> bool:
     return _get_role(request) in ("owner", "admin")
 
 
-def _can_claim_partner(request: Request, token_bound: bool) -> bool:
-    """Every unmanaged install with a cloud identity can adopt a partner, with Web Access on or
-    off; a partner-managed install already has one."""
+def _can_claim_partner(request: Request) -> bool:
+    """Every unmanaged install can adopt a partner, with Web Access on or off; a
+    partner-managed install already has one."""
     from celerp.gateway.state import get_commercial_mode
-    return (_is_owner_admin(request)
-            and get_commercial_mode() != "partner_managed" and token_bound)
+    return _is_owner_admin(request) and get_commercial_mode() != "partner_managed"
 
 
-async def _partner_tab_shown(request: Request, token) -> bool:
-    """Whether the Web Access tab row carries the partner tab, for a page of the row that does
-    not read the relay state itself."""
-    return _can_claim_partner(request, (await _relay_state(token))[4])
+async def _manage_subscription(token: str, token_bound: bool) -> FT | str:
+    """The way to billing for the installation owner of a saved account that Celerp bills.
+    Disconnecting or a lost connection does not stop billing, so the connection state has
+    no say, and the link stays outside the connection card that those changes replace."""
+    import ui.api_client as api
+    from celerp.gateway.state import get_commercial_mode
+    if (token_bound and get_commercial_mode() != "partner_managed"
+            and await api.installation_owner(token)):
+        return P(_manage_subscription_link())
+    return ""
+
+
+async def _partner_tab(token: str, token_bound: bool, lang: str) -> FT:
+    """The claim form, or the free account a claim needs first, which returns here."""
+    if token_bound:
+        return _partner_claim_card(lang=lang)
+    from ui.routes.account import account_panel, signup_methods
+    methods = await signup_methods(token)
+    return account_panel(lang, google=bool(methods.get("google")),
+                         next_action="partner", counts=methods)
 
 
 def _cloud_tabs(active: str, has_team_features: bool = False, can_claim: bool = False,
@@ -152,10 +172,17 @@ def _cloud_tabs(active: str, has_team_features: bool = False, can_claim: bool = 
         tabs.append(("payments", t("nav.payments", lang)))
     if can_claim:
         tabs.append(("partner", t("settings_cloud.partner_tab", lang)))
+
+    def _href(key: str) -> str:
+        return "/settings/payments" if key == "payments" else f"/settings/cloud?tab={key}"
+
+    # The tabs and the panel under them (CLOUD_TABBED_ID) swap in place, and the address follows,
+    # so a tab is still a link that can be opened or shared. Without scripting it is a plain link.
     return Div(
         *[
-            A(label,
-              href="/settings/payments" if key == "payments" else f"/settings/cloud?tab={key}",
+            A(label, href=safe_url(_href(key)),
+              hx_get=_href(key), hx_target=f"#{CLOUD_TABBED_ID}", hx_select=f"#{CLOUD_TABBED_ID}",
+              hx_swap="outerHTML", hx_push_url="true",
               cls=f"tab {'tab--active' if key == active else ''}")
             for key, label in tabs
         ],
@@ -747,7 +774,7 @@ def _backup_summary_card(gw_ok: bool = False, backup_data: dict | None = None) -
         if ok is False:
             err = entry.get("error") or ""
             return f"{stamp} - {t('settings.failed')}{': ' + err if err else ''}"
-        return stamp
+        return " - ".join([stamp, *entry.get("warnings", [])])
 
     def _time_until(iso: str | None) -> str:
         if iso is None:
@@ -950,7 +977,7 @@ def setup_routes(app):
 
         from celerp.gateway.state import get_commercial_mode
         commercial_mode = get_commercial_mode()
-        can_claim = _can_claim_partner(request, token_bound)
+        can_claim = _can_claim_partner(request)
         catalog: dict = {}
         if commercial_mode == "celerp_direct":
             try:
@@ -965,16 +992,17 @@ def setup_routes(app):
             from celerp.config import ensure_instance_id
             iid = ensure_instance_id()
             if tab == "partner" and can_claim:
-                content = _partner_claim_card(lang=lang)
+                content = await _partner_tab(token, token_bound, lang)
             else:
                 tab = "status"
-                content = _value_prop_page(iid, lang=lang, catalog=catalog)
+                content = Div(await _manage_subscription(token, token_bound),
+                              _value_prop_page(iid, lang=lang, catalog=catalog))
             return await base_shell(
-                _section_breadcrumb(t("settings_cloud.web_access", lang)),
-                page_header(t("settings_cloud.web_access", lang)),
-                *notice_flash,
-                *([_cloud_tabs(tab, can_claim=True, lang=lang, connected=False)] if can_claim else []),
-                content,
+                Div(_section_breadcrumb("settings_cloud.web_access", request, tab),
+                    page_header(t("settings_cloud.web_access", lang)),
+                    *notice_flash,
+                    *([_cloud_tabs(tab, can_claim=True, lang=lang, connected=False)] if can_claim else []),
+                    content, id=CLOUD_TABBED_ID),
                 title=page_title("settings_cloud.web_access"),
                 nav_active="web-access",
                 lang=lang,
@@ -987,7 +1015,7 @@ def setup_routes(app):
         grace_notice = _grace_notice(get_local_infra_state(), lang=lang)
 
         if tab == "partner" and can_claim:
-            content = _partner_claim_card(lang=lang)
+            content = await _partner_tab(token, token_bound, lang)
         elif tab == "infrastructure" and has_team:
             content = _infrastructure_tab(grace_notice=grace_notice,
                                           owner=await _api.installation_owner(token))
@@ -1010,7 +1038,7 @@ def setup_routes(app):
             # no public_url and no backup entitlement, so the summary card is omitted
             # entirely rather than showing scheduler/pending state for a plan that
             # never runs backups.
-            parts = []
+            parts = [await _manage_subscription(token, token_bound)]
             if grace_notice is not None:
                 parts.append(grace_notice)
             parts.append(_cloud_relay_tab(
@@ -1033,11 +1061,11 @@ def setup_routes(app):
             tab = "status"
 
         return await base_shell(
-            _section_breadcrumb(t("settings_cloud.web_access", lang)),
-            page_header(t("settings_cloud.web_access", lang)),
-            *notice_flash,
-            _cloud_tabs(tab, has_team_features=has_team, can_claim=can_claim, lang=lang),
-            content,
+            # The heading swaps with the tabs, so it names the page a tab opens (Payments has its own).
+            Div(_section_breadcrumb("settings_cloud.web_access", request, tab),
+                page_header(t("settings_cloud.web_access", lang)),
+                *notice_flash,
+                _cloud_tabs(tab, has_team_features=has_team, can_claim=can_claim, lang=lang), content, id=CLOUD_TABBED_ID),
             title=page_title("settings_cloud.web_access"),
             nav_active="web-access",
             lang=lang,

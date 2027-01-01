@@ -20,6 +20,7 @@ from ui.components.encode import safe_url
 from test_encode import URL_VECTORS
 from .conftest import _test_db, answer_in_app, set_session_cookies
 from .test_from_items_tax_e2e import _demo_company
+from .inline_edit import open_item_menu
 
 pytestmark = pytest.mark.browser
 
@@ -40,7 +41,7 @@ def _tab(page, ui_server, token):
 
 
 def _taxed_company(api_server, ui_server, api, name):
-    return _demo_company(api_server, ui_server, api, "GB", [
+    return _demo_company(api_server, ui_server, api, "AU", [
         {"name": name, "rate": 7.0, "tax_type": "both", "is_default": True}])
 
 
@@ -83,11 +84,12 @@ def test_tax_name_shown_as_text_on_document_totals(page, api_server, ui_server, 
 
 
 def test_sell_by_unit_shown_as_text_in_batch_split(page, api_server, ui_server, api):
-    with _demo_company(api_server, ui_server, api, "GB") as (company, ui, token, items):
+    with _demo_company(api_server, ui_server, api, "AU") as (company, ui, token, items):
         item_id = _split_item(company)
         ctx, tab = _tab(page, ui_server, token)
         try:
             tab.goto(f"/inventory/{item_id}", wait_until="domcontentloaded")
+            open_item_menu(tab, "Split")
             tab.locator("select.split-mode").first.select_option("batch")
             form = tab.locator("form:has([name=batch_count])").first
             form.locator("[name=batch_qty]").fill("2", force=True)
@@ -114,6 +116,10 @@ def test_notification_link_drops_script_scheme(page):
     page.evaluate("window._loadNotifs()")
     notif = page.locator("#notif-list")
     notif.locator(".notif-item").nth(3).wait_for(state="attached")
+    buttons = notif.locator(".notif-item__dismiss")
+    assert buttons.count() == len(items)
+    assert buttons.evaluate_all("""buttons => buttons.every(button =>
+        button.getAttribute('aria-label') === window.__shellI18n.markAsRead && !button.hasAttribute('title'))""")
     assert _IMG in notif.inner_text() and "<b>bold</b>" in notif.inner_text()
     hrefs = notif.locator("a").evaluate_all("els => els.map(e => e.getAttribute('href'))")
     assert hrefs == ["/docs/doc:1"], hrefs
@@ -154,7 +160,7 @@ def test_contact_replies_written_as_text(page, api):
 
 
 def test_column_labels_encoded_in_column_manager(page, api_server, ui_server, api):
-    with _demo_company(api_server, ui_server, api, "GB") as (company, ui, token, items):
+    with _demo_company(api_server, ui_server, api, "AU") as (company, ui, token, items):
         fields = company.get("/companies/me/item-schema").json()
         fields.append({"key": "guard_note", "label": _BREAK, "type": "text", "editable": True,
                        "show_in_table": True, "position": 99})

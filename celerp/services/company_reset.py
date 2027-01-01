@@ -20,12 +20,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from celerp import db_catalog
-from celerp.accounting_roles import Refused, refusal
+from celerp.accounting_roles import Refused, catalog_refusal, refusal
 from celerp.db import sqlstate
 
 from celerp.models.accounting import UserCompany
@@ -333,6 +333,14 @@ async def hold_member_sessions(session: AsyncSession, company_id) -> list[uuid.U
     return members
 
 
+async def connected_services(session: AsyncSession, company_id) -> list[str]:
+    """The services the company is connected to, as a person knows them: they are disconnected
+    before it is reset or replaced."""
+    from celerp.connectors.registry import service_name
+    return sorted({service_name(name) for name in await session.scalars(
+        select(ConnectorConfig.connector).where(ConnectorConfig.company_id == str(company_id)))})
+
+
 async def reset(session: AsyncSession, company: Company, typed_name: str,
                 next_session: Callable[[], Awaitable[dict | None]] | None = None) -> Reset:
     """Delete *company* and every row it owns in the session's transaction, and record its
@@ -360,12 +368,21 @@ async def reset(session: AsyncSession, company: Company, typed_name: str,
         if sqlstate(exc) not in BUSY:
             raise
         raise _busy() from exc
-    connected = sorted(set((await session.scalars(
-        select(ConnectorConfig.connector).where(ConnectorConfig.company_id == cid))).all()))
-    if connected:
+    if connected := await connected_services(session, cid):
+        raise ResetRefused(409, catalog_refusal("company_reset.connected", connectors=", ".join(connected)))
+    # What the company sent to the tax authority is kept for the authority's record, and no
+    # backup carries it (company_backup.EXCLUDED_TABLES), so nothing may delete it.
+    from celerp.models.compliance import StatutoryOperationRow
+    sent = (await session.scalars(
+        select(StatutoryOperationRow.number).where(StatutoryOperationRow.company_id == company.id)
+        .group_by(StatutoryOperationRow.number).order_by(func.min(StatutoryOperationRow.id)).limit(4))).all()
+    if sent:
+        documents = ", ".join(sent[:3]) + (", ..." if len(sent) > 3 else "")
         raise ResetRefused(409, refusal(
-            "company_reset.connected", f"Disconnect {', '.join(connected)} before resetting this company. "
-            "Nothing was deleted.", connectors=", ".join(connected)))
+            "company_reset.sent_to_authority",
+            f"This company has sent {documents} to the tax authority, and that record must be kept, so it "
+            "cannot be reset or replaced. To work from a backup, restore it as a new company instead. "
+            "Nothing was deleted.", documents=documents))
     # A connector set up before companies had their own is adopted by the only company left
     # at the next startup, so a reset must never be what leaves one company standing beside it.
     # An unfinished import's company does not count: discarding it removes it again.

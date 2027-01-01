@@ -46,6 +46,35 @@ def test_bulk_bar_shows_once_a_row_is_ticked(page, ui_server, lists_with_rows):
     expect(page.locator("#bulk-toolbar")).to_be_visible()
 
 
+def test_the_bar_names_selected_rows_the_list_does_not_show(page, ui_server, bulk_items):
+    """A selection outlives paging (a change of search or view clears it). The bar says which
+    selected rows are on other pages, since an action from it acts on them too, and says nothing
+    extra while they are all listed."""
+    # One row a page in a stable SKU order: the -1 item is page 1 and the -2 item page 2.
+    view = f"{ui_server}/inventory?q={bulk_items}&status=all&sort=sku&dir=asc&per_page=1"
+    page.goto(view, wait_until="load")
+    htmx_idle(page)
+    page.evaluate("CelerpSelection.clear()")
+    boxes = page.locator("input.row-select")
+    expect(boxes).to_have_count(1)
+    expect(page.locator("#data-table td[data-col=sku]").first).to_contain_text(f"{bulk_items}-1")
+    boxes.first.check()
+    count = page.locator("#bulk-count")
+    expect(count).to_have_text("1 selected")
+    page.goto(f"{view}&page=2", wait_until="load")
+    htmx_idle(page)
+    expect(page.locator("#data-table td[data-col=sku]").first).to_contain_text(f"{bulk_items}-2")
+    expect(page.locator("input.row-select:checked")).to_have_count(0)
+    expect(count).to_have_text(f"1 selected (1 not shown here: {bulk_items}-1)")
+    boxes.first.check()
+    expect(page.locator("input.row-select:checked")).to_have_count(1)
+    assert page.evaluate("CelerpSelection.count()") == 2
+    expect(count).to_have_text(f"2 selected (1 not shown here: {bulk_items}-1)")
+    page.locator("#bulk-clear-btn").click()
+    expect(page.locator("#bulk-toolbar")).to_be_hidden()
+    assert page.evaluate("CelerpSelection.count()") == 0
+
+
 # ── After an action, its outcome is on screen ────────────────────────────────────────────
 # Every bulk action of the item list, with what its form sends beside the ticked rows, the
 # API call its outcome comes from and that call's answer when it works. A selection the
@@ -168,6 +197,7 @@ def _toggle_first_optional_column(page):
     return key
 
 
+@pytest.mark.column_save_refused
 @pytest.mark.parametrize("path", _COLUMN_PAGES)
 def test_a_column_change_or_reset_that_cannot_save_says_so_and_stays(page, ui_server, lists_with_rows, path):
     page.route("**/column-prefs", lambda r: r.fulfill(status=503, body="down") if r.request.method == "POST"
@@ -190,6 +220,7 @@ def test_a_column_change_or_reset_that_cannot_save_says_so_and_stays(page, ui_se
     assert not loads, "the page reloaded as if the reset had been saved"
 
 
+@pytest.mark.column_save_refused
 @pytest.mark.parametrize("path", _COLUMN_PAGES)
 def test_a_refused_column_save_shows_the_servers_refusal_as_other_saves_do(page, ui_server, lists_with_rows, path):
     """The column save reads a refusal the way every other save does: a short plain-text

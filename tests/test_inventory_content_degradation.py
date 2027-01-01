@@ -15,6 +15,8 @@ import os
 
 os.environ.setdefault("ALLOW_INSECURE_JWT", "true")
 
+from unittest.mock import AsyncMock
+
 import pytest
 import pytest_asyncio
 from fasthtml.common import to_xml
@@ -81,22 +83,22 @@ async def _content(monkeypatch, *, valuation=None, items=None, p=None):
 
 
 @pytest.mark.asyncio
-async def test_list_read_failure_renders_honest_error_not_blank_table(monkeypatch):
-    frag = await _content(monkeypatch, valuation={}, items=APIError(503, "saturated"))
-    html = to_xml(frag)
+@pytest.mark.parametrize("path", ["/inventory", "/inventory/content"])
+@pytest.mark.parametrize("getter, error", [("list_items", APIError(503, "saturated")), ("get_valuation", APIError(504, "timeout"))])
+async def test_read_failure_renders_honest_error_not_blank_table(ui_client, monkeypatch, path, getter, error):
+    import ui.api_client as api
+
+    _install_inventory_getters(monkeypatch)
+    monkeypatch.setattr(api, getter, AsyncMock(side_effect=error))
+    ui_client.cookies.update({"celerp_token": make_test_token()})
+    r = await ui_client.get(path, headers={"HX-Request": "true"} if path.endswith("content") else {})
+    assert r.status_code == 200, r.text[:300]
+    html = r.text
     # An honest, retryable error - never an empty-catalog table.
     assert "flash--error" in html
     assert 'id="inventory-content"' in html
     assert "/inventory/content" in html  # retry targets the content URL
-    assert "<table" not in html.lower()
-
-
-@pytest.mark.asyncio
-async def test_valuation_read_failure_renders_honest_error(monkeypatch):
-    frag = await _content(monkeypatch, valuation=APIError(504, "timeout"), items=[])
-    html = to_xml(frag)
-    assert "flash--error" in html
-    assert "<table" not in html.lower()
+    assert 'id="data-table"' not in html and "No items" not in html
 
 
 @pytest.mark.asyncio
@@ -281,3 +283,26 @@ async def test_static_failure_after_company_success_shows_error_in_shell(ui_clie
     # a rendered data table dressed up as an empty catalog.
     assert 'id="inventory-content"' in r.text
     assert "empty-state" in r.text
+
+
+@pytest.mark.asyncio
+async def test_tax_code_filter_reaches_the_rows_and_their_counts(monkeypatch):
+    # The link from a refused tax code removal lists the items carrying it: the filter goes to
+    # both the list and its valuation, and no filter sends none.
+    sent: list[dict] = []
+
+    async def _get_valuation(_token, params=None):
+        sent.append(dict(params or {}))
+        return {}
+
+    async def _list_items(_token, params):
+        sent.append(dict(params))
+        return {"items": [], "total": 0}
+
+    monkeypatch.setattr(inv.api, "get_valuation", _get_valuation)
+    monkeypatch.setattr(inv.api, "list_items", _list_items)
+    for codes, expected in (("tc-1,tc-2", "tc-1,tc-2"), ("", None)):
+        sent.clear()
+        await inv._inventory_content("tok", _params(tax_codes=codes), [], {}, {}, _COMPANY, [],
+                                     [{"name": "each"}], {"ring": "Rings"}, lang="en", role="owner")
+        assert len(sent) == 2 and all(s.get("tax_codes") == expected for s in sent)

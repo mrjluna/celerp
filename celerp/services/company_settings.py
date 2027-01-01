@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 
 from celerp.accounting_roles import refusal
+from celerp.services.field_schema import COMPACT_ITEM_COLUMNS
+from celerp.services.nav_overrides import DEFAULT_APPLIES
 
 SYSTEM = "system"
 
@@ -27,13 +29,31 @@ POSTING_ACCOUNTS = "PUT /accounting/posting-accounts/{role}"
 FUNDS_SETTING = "PUT /accounting/funds/setting"
 RECOGNITION_SETTING = "PUT /accounting/recognition/setting"
 
+# The governed numbering series (document type, or <type>@<branch_id>) a person has confirmed
+# against the tax authority's record in a company whose data was written from a copy (a company
+# backup, a recovered installation), in its own setting, which no backup carries: every such
+# write starts it empty (company_backup.written_from_copy), so the copy's counters give no number
+# under a tax authority until a person confirms the series (celerp_docs.sequences._confirmation).
+NUMBERING_CONFIRMED = "numbering_confirmed"
+# The same write records ``{before, made, generation}``: the business day it happened, the day the
+# copy was made when known, and an identity of this write. The tax authority may hold a filing or
+# amendment the copy does not, for any return period ending before that day, so each filing or
+# amendment of one carries the person's confirmation that the authority's records match the ones
+# shown, whatever settings the company edits afterwards (celerp.compliance.returns._recovery).
+RETURNS_HELD = "returns_held"
+
 OWNERS: dict[str, str] = {
     # General settings: no effect on the books.
     "timezone": COMPANY_SETTINGS,
     "phone": COMPANY_SETTINGS,
     "address": COMPANY_SETTINGS,
     "email": COMPANY_SETTINGS,
-    "tax_id": COMPANY_SETTINGS,
+    # The company's dated tax numbers (celerp.localization.identity rows).
+    "tax_ids": COMPANY_SETTINGS,
+    # The country whose pack Update localization applies; saving it applies nothing.
+    "country": COMPANY_SETTINGS,
+    # The language documents print and are emailed in when the contact has none (celerp.localization.language).
+    "document_language": COMPANY_SETTINGS,
     "reorder_alerts_enabled": COMPANY_SETTINGS,
     "reorder_alert_email": COMPANY_SETTINGS,
     # The order lots are picked in. Cost follows the lot that ships; nothing posted moves.
@@ -63,6 +83,7 @@ OWNERS: dict[str, str] = {
     # Who authorized an unattended operation, and when (consents.recognition {by, at}).
     "consents": RECOGNITION_SETTING,
     # Lists and schemas with their own pages.
+    "logo": "POST /companies/me/logo",
     "role_grants": "PATCH /companies/me/role-permissions",
     "nav_overrides": "PATCH /companies/me/nav-overrides",
     "vertical": "POST /companies/me/business-type",
@@ -92,13 +113,20 @@ OWNERS: dict[str, str] = {
     "posting_source_controls": SYSTEM,
     "inventory_origin_schema": SYSTEM,  # set once older stock is upgraded
     "older_stock_placed": SYSTEM,  # the latest automatic placement, shown on the dashboard
+    "upgrade_notice": SYSTEM,  # what the tax codes upgrade changed (localization/upgrade.py)
+    "upgrade_notice_dismissed": "POST /settings/taxes/upgrade-notice/dismiss",
     "sequences": SYSTEM,  # document numbering, advanced as documents are numbered
+    NUMBERING_CONFIRMED: SYSTEM,  # governed series confirmed after a write from a copy (company_backup)
+    RETURNS_HELD: SYSTEM,  # the recovery of a write from a copy (company_backup)
     "self_contact_id": SYSTEM,
     "ai_memory": SYSTEM,
     "recognition_lapsed": SYSTEM,  # when the recognition authorizer was found to have lost it
     "reorder_last_scan_at": SYSTEM,
     "pay_tip_shown": SYSTEM,
     "erased_connector_items": SYSTEM,
+    "localization": SYSTEM,  # the pack Update localization last applied
+    COMPACT_ITEM_COLUMNS: SYSTEM,  # made since the compact inventory columns (field_schema)
+    DEFAULT_APPLIES: SYSTEM,  # whether the business type's menu default applies (nav_overrides)
 }
 
 GENERAL = frozenset(k for k, owner in OWNERS.items() if owner == COMPANY_SETTINGS)

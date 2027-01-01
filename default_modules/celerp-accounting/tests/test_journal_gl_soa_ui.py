@@ -25,6 +25,8 @@ from httpx import ASGITransport, AsyncClient
 
 from celerp.services.permissions import missing_permission_text
 from test_helpers import make_test_token, script_cfg
+from urllib.parse import urlencode
+
 from ui.api_client import APIError, _api_error
 from ui.i18n import t
 
@@ -735,7 +737,7 @@ async def test_je_form_submit_sends_line_fx_only_when_a_currency_is_chosen(ui_cl
         "account_0": "1111", "debit_0": "10", "credit_0": "",
         "account_1": "4100", "debit_1": "", "credit_1": "10",
     }
-    with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={})) as m:
+    with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={"je_id": "je:manual:x"})) as m:
         await _post(ui_client, "/accounting/journal/new", {
             **base, "currency_0": "USD", "rate_0": "35"})
         entries = m.call_args[0][1]["entries"]
@@ -743,7 +745,7 @@ async def test_je_form_submit_sends_line_fx_only_when_a_currency_is_chosen(ui_cl
         assert "currency" not in entries[1] and "rate" not in entries[1]
         assert "fx" not in m.call_args[0][1]
 
-    with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={})) as m:
+    with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={"je_id": "je:manual:x"})) as m:
         await _post(ui_client, "/accounting/journal/new", {**base, "idempotency_token": "tok-fx-2"})
         entries = m.call_args[0][1]["entries"]
         assert all("currency" not in e and "rate" not in e for e in entries)
@@ -754,7 +756,7 @@ async def test_je_form_carries_a_different_currency_on_each_line(ui_client):
     """Two currencies in one entry is the case the per-line columns exist for."""
     from unittest.mock import AsyncMock, patch
 
-    with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={})) as m:
+    with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={"je_id": "je:manual:x"})) as m:
         await _post(ui_client, "/accounting/journal/new", {
             "ts": "2026-03-01", "memo": "m", "idempotency_token": "tok-fx-mixed",
             "account_0": "1111", "debit_0": "100", "credit_0": "",
@@ -772,7 +774,7 @@ async def test_je_form_leaves_a_line_currency_to_the_journal_boundary(ui_client)
     the message an imported journal gets."""
     from unittest.mock import AsyncMock, patch
 
-    with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={})) as m:
+    with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={"je_id": "je:manual:x"})) as m:
         await _post(ui_client, "/accounting/journal/new", {
             "ts": "2026-03-01", "memo": "m", "idempotency_token": "tok-fx-3",
             "account_0": "1111", "debit_0": "10", "credit_0": "",
@@ -787,7 +789,7 @@ async def test_je_form_leaves_a_line_currency_to_the_journal_boundary(ui_client)
 async def test_je_form_refuses_a_rate_that_is_not_a_number(ui_client):
     from unittest.mock import AsyncMock, patch
 
-    with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={})) as m:
+    with patch("ui.api_client.create_journal_entry", new=AsyncMock(return_value={"je_id": "je:manual:x"})) as m:
         r = await _post(ui_client, "/accounting/journal/new", {
             "ts": "2026-03-01", "memo": "m", "idempotency_token": "tok-fx-4",
             "account_0": "1111", "debit_0": "10", "credit_0": "",
@@ -969,3 +971,98 @@ async def test_je_form_keeps_a_chosen_party_through_a_failed_post(ui_client):
             p.stop()
     assert r.status_code == 200
     assert 'value="contact:9"' in r.text
+
+
+_ALL_FILTERS = {"q": "rent", "account": "1111", "doc_type": "payment", "status": "posted",
+                "min_amount": "5", "max_amount": "50"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page,call", [("/accounting", "get_journal"),
+                                       ("/reports/extended-journal", "get_extended_journal"),
+                                       ("/accounting/export/journal/csv", "get_journal"),
+                                       ("/reports/export/extended-journal/csv", "get_extended_journal"),
+                                       ("/accounting/print/journal", "get_journal"),
+                                       ("/reports/print/extended-journal", "get_extended_journal")])
+async def test_every_filter_travels_from_the_url_to_the_api(ui_client, page, call):
+    spy = AsyncMock(return_value=_filtered_payload())
+    r = await _get_spied(ui_client, f"{page}?{urlencode(_ALL_FILTERS)}", call, spy)
+    assert r.status_code == 200
+    params = spy.await_args.args[1]
+    assert {k: params[k] for k in _ALL_FILTERS} == _ALL_FILTERS
+    if "export" not in page and "print" not in page:
+        # The form holds what was asked for, and the links that leave the page keep it.
+        assert 'value="5"' in r.text and 'value="50"' in r.text
+        for key, value in _ALL_FILTERS.items():
+            assert f"{key}={value}" in r.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page,call", [("/accounting", "get_journal"),
+                                       ("/reports/extended-journal", "get_extended_journal")])
+async def test_a_refused_amount_keeps_the_filters_on_screen(ui_client, page, call):
+    spy = AsyncMock(side_effect=APIError(422, "Min amount is not a number"))
+    r = await _get_spied(ui_client, f"{page}?min_amount=abc", call, spy)
+    assert "Min amount is not a number" in r.text
+    assert 'name="min_amount"' in r.text and 'value="abc"' in r.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page,call", [("/accounting", "get_journal"),
+                                       ("/reports/extended-journal", "get_extended_journal")])
+async def test_each_entry_shows_its_number(ui_client, page, call):
+    """ACC-004: both journals carry the entry's number in a column of its own."""
+    payload = _filtered_payload()
+    payload["entries"][0]["entry_no"] = "INV-1-2"
+    r = await _get_spied(ui_client, page, call, AsyncMock(return_value=payload))
+    assert r.status_code == 200
+    assert t("th.number") in r.text
+    assert "INV-1-2" in r.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page,call,path", [("/accounting", "get_journal", "/accounting"),
+                                            ("/reports/extended-journal", "get_extended_journal",
+                                             "/reports/extended-journal")])
+async def test_the_journal_asks_for_a_page_and_pages_keep_the_filters(ui_client, page, call, path):
+    """ACC-001: a page of the journal is asked for with limit and offset from the URL (50 from
+    the first by default); the pager's links carry the filters and the period, and the totals
+    are those of every match."""
+    payload = _journal_with_total(120)
+    spy = AsyncMock(return_value=payload)
+    r = await _get_spied(ui_client, f"{page}?status=posted&min_amount=5&from=2026-01-01&to=2026-12-31"
+                                    f"&limit=25&offset=50", call, spy)
+    assert r.status_code == 200
+    params = spy.await_args.args[1]
+    assert (params["limit"], params["offset"]) == (25, 50)
+    assert params["status"] == "posted" and params["min_amount"] == "5"
+    assert 'class="pagination"' in r.text.replace("  ", " ") or "pagination" in r.text
+    links = re.findall(r'href="([^"]*offset=[^"]*)"', r.text)
+    assert links, "no pager links"
+    for link in links:
+        link = link.replace("&amp;", "&")
+        assert link.startswith(path) and "status=posted" in link and "min_amount=5" in link
+        assert "from=2026-01-01" in link and "to=2026-12-31" in link and "limit=" in link
+    assert any("offset=75" in l.replace("&amp;", "&") for l in links)  # the next page
+    # Without paging params the first 50 are asked for.
+    spy2 = AsyncMock(return_value=payload)
+    await _get_spied(ui_client, page, call, spy2)
+    assert (spy2.await_args.args[1]["limit"], spy2.await_args.args[1]["offset"]) == (50, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page,call", [("/accounting/export/journal/csv", "get_journal"),
+                                       ("/accounting/print/journal", "get_journal"),
+                                       ("/reports/export/extended-journal/csv", "get_extended_journal"),
+                                       ("/reports/print/extended-journal", "get_extended_journal")])
+async def test_print_and_export_ask_for_every_entry_never_a_page(ui_client, page, call):
+    spy = AsyncMock(return_value=_filtered_payload())
+    await _get_spied(ui_client, f"{page}?limit=25&offset=50", call, spy)
+    params = spy.await_args.args[1]
+    assert "limit" not in params and "offset" not in params
+
+
+def _journal_with_total(total: int) -> dict:
+    out = _filtered_payload()
+    out["total_entries"], out["limit"], out["offset"] = total, 25, 50
+    return out

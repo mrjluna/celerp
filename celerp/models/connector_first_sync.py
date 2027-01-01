@@ -12,6 +12,7 @@ from celerp.models.base import Base
 
 # pending -> starting -> running -> completed | failed ("Needs attention").
 FIRST_SYNC_STATES = ("pending", "starting", "running", "completed", "failed")
+ENDED_STATES = FIRST_SYNC_STATES[-2:]  # nothing of the first sync is being worked on
 
 
 class ConnectorFirstSync(Base):
@@ -33,6 +34,10 @@ class ConnectorFirstSync(Base):
     # The store products the person reviewed: remote key -> the item it links to, None
     # for one it creates. The first sync acts on these only.
     reviewed: Mapped[dict | None] = mapped_column(sa.JSON, nullable=True)
+    # The store stock figure the person reviewed becoming Celerp's, per linked item, with
+    # where the store held it: the stock push sets Celerp's count over that figure only,
+    # and only there (shopify._stock_step).
+    reviewed_stock: Mapped[dict | None] = mapped_column(sa.JSON, nullable=True)
     batch_id: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
     operation_id: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
     progress: Mapped[dict] = mapped_column(sa.JSON, nullable=False, default=dict, server_default="{}")

@@ -24,6 +24,34 @@ MAX_IDS = 200
 MAX_LENGTH = 200
 
 
+# SAL-012: Consignment Out (memos) and Consignment In are a jewelry trade's documents. A company
+# whose business type is not one of these starts with both hidden; the owner shows them again on
+# the menu page. Coins and precious metals trade on memo like jewelry and keep them. A company with
+# no business type keeps its menu as it was, and so does a company that chose its type before this
+# default existed or while it already had such a document: choosing a business type records under
+# DEFAULT_APPLIES whether the default applies (celerp.services.business_type).
+MEMO_TRADE_VERTICALS = frozenset({"gemstones", "watches", "coins_precious_metals"})
+MEMO_ENTRY_DOC_TYPES = {"consignment-in": "consignment_in", "memos": "memo"}  # entry: its document type
+MEMO_ENTRIES = tuple(MEMO_ENTRY_DOC_TYPES)
+DEFAULT_APPLIES = "nav_business_type_default"
+
+
+def business_type_default(settings: dict | None) -> dict[str, list[str]]:
+    """The menu choices a company starts with, from its business type: only whether the default
+    applies is stored, never the choices."""
+    settings = settings or {}
+    vertical = settings.get("vertical")
+    if not vertical or vertical in MEMO_TRADE_VERTICALS or not settings.get(DEFAULT_APPLIES):
+        return {}
+    return {"hidden_entries": list(MEMO_ENTRIES)}
+
+
+def effective(settings: dict | None) -> dict:
+    """The menu choices in force: the company's own once it has saved any, else its business
+    type's default. Reset (removing the saved choices) goes back to that default."""
+    return (settings or {}).get(KEY) or business_type_default(settings)
+
+
 def is_settings_entry(entry_id: str) -> bool:
     """Whether an entry id names Settings (its key or a page under /settings). Settings is how an
     owner undoes a hidden menu, so it is never hidden."""

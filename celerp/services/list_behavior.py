@@ -76,8 +76,8 @@ LIST_BEHAVIOR: dict[str, ListBehavior] = {
     ),
     "transfer": ListBehavior(
         label="Transfer Order", money=False, finalize_label="Issue", finalize_milestone="issued_at",
-        # No closing terminal: a finalized transfer's action is "Move all to <location>", which moves
-        # stock and stays finalized (repeatable). Handled in the UI/route, not as a close.
+        # Issue holds the goods; Receive moves them to the destination and closes the list as
+        # received. It has its own route (/move), so no terminal is declared here.
         terminal=(),
         scan_finalized="noop",
     ),
@@ -116,6 +116,38 @@ LIST_TYPES: tuple[str, ...] = tuple(LIST_BEHAVIOR.keys())
 _RESULT_STATUSES = frozenset({"converted", "stock_adjusted", "received", "expired", "written_off"})
 
 
+# How a line names its item to a person, copied from the item.
+LINE_NAME_FIELDS: tuple[str, ...] = ("sku", "name", "barcode")
+
+# Internal stock documents: no customer, on screen or on paper.
+LIST_TYPES_WITHOUT_CUSTOMER: frozenset[str] = frozenset({"transfer", "audit", "writeoff"})
+
+
+def goods_destination(state: dict) -> str | None:
+    """The id of the location a transfer takes its goods to. A transfer moved before it recorded
+    the origin of each line kept its destination as ``moved_to_location_id``."""
+    return state.get("to_location_id") or state.get("moved_to_location_id") or None
+
+
+def goods_locations(state: dict, lines: list[dict], items: dict[str, dict]) -> list[str]:
+    """The ids of the locations a stock list's goods are in, or left when it was moved: a stock
+    count's own location, else each line's recorded origin or its item's location. The items of
+    a moved transfer may have gone on since, so only what it recorded tells where it began: the
+    origin on each line, or the ``moved_from_location_ids`` an older transfer kept instead. A
+    transfer's destination is never one of them."""
+    if state.get("location_id"):
+        return [state["location_id"]]
+    if state.get("result") == "received" or state.get("moved_to_location_id"):
+        items = {}
+    found = [line.get("from_location_id")
+             or (items.get(line.get("item_id") or line.get("entity_id") or "") or {}).get("location_id")
+             for line in lines]
+    if not any(found):
+        found = state.get("moved_from_location_ids") or []
+    to = goods_destination(state)
+    return [loc for loc in dict.fromkeys(found) if loc and loc != to]
+
+
 def behavior(list_type: str | None) -> ListBehavior:
     return LIST_BEHAVIOR.get(list_type or DEFAULT_LIST_TYPE, LIST_BEHAVIOR[DEFAULT_LIST_TYPE])
 
@@ -134,8 +166,8 @@ class ScanBehavior:
     # its sell quantity where `sell_qty`), a lot that may not be split takes all it has on hand. A scanned lot by `unstocked`:
     #   refuse    nothing on hand is reported, and no line takes more than is on hand (goods
     #             leaving stock)
-    #   one       nothing on hand is taken at one (goods bought in, or offered before they are
-    #             stocked)
+    #   one       nothing on hand is taken at one (goods bought in, or offered or ordered made
+    #             before they are stocked)
     #   snapshot  every lot takes its on-hand as it stands, zero included (a stock count)
     unstocked: str = "refuse"
     # A repeat of a lot that may not be split, by `repeats`: refuse reports it as already on the
@@ -174,7 +206,9 @@ DOC_SCAN_BEHAVIOR: dict[str, ScanBehavior] = {
     "proforma": _DOC_SCAN_SALE,
     "subscription_invoice": _DOC_SCAN_SALE,
     "debit_note": _DOC_SCAN_SALE,
-    "production_order": _DOC_SCAN_SALE,
+    # Goods to be made: a production order names stock it will make, so nothing need be on hand
+    # and no line is held to what is. A lot that may not be split is on the order once.
+    "production_order": ScanBehavior(finalized="noop", priced=False, lots="consolidate", unstocked="one"),
     "credit_note": ScanBehavior(finalized="noop", priced=True, lots="sold"),  # a return takes the sold lot
     # A quote may offer goods not yet in stock.
     "quotation": ScanBehavior(finalized="noop", priced=True, lots="consolidate", unstocked="one", sell_qty=True),
@@ -197,12 +231,14 @@ def terminal_action(list_type: str | None, key: str) -> TerminalAction | None:
     return next((a for a in behavior(list_type).terminal if a.key == key), None)
 
 
-def status_key(state: dict) -> str:
+def status_key(state: dict, today: str | None = None) -> str:
     """The badge status token for a list, from (status, list_type, result, milestones).
 
     Recovers the per-type richness the flattened spine drops: a finalized quotation reads
     "sent" or "accepted", a finalized audit "counting". The UI renders the token through
-    the ``enum.doc_status`` catalog, like a document's status.
+    the ``enum.doc_status`` catalog, like a document's status. Given ``today``, the company's
+    business date (YYYY-MM-DD), a finalized quotation nobody accepted reads "expired" once its
+    valid-until date has passed.
     """
     status = state.get("status") or DRAFT
     if status in (DRAFT, VOID):
@@ -221,5 +257,8 @@ def status_key(state: dict) -> str:
     if lt == "quotation":
         if state.get("accepted_at"):
             return "accepted"
+        valid_until = str(state.get("valid_until") or "")[:10]
+        if today and valid_until and valid_until < today:
+            return "expired"
         return "sent" if state.get("sent_at") else "issued"
     return FINALIZED

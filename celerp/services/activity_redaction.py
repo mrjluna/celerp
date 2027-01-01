@@ -24,6 +24,7 @@ from sqlalchemy import (ColumnElement, Select, Text, and_, bindparam, case, cast
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
 
+from celerp.projections.handlers.tax_return import PREFIX as TAX_RETURN_PREFIX
 from celerp.services.cost_visibility import COST_DERIVED_ITEM_KEYS, COST_ITEM_KEYS
 from celerp.services.permissions import role_has_permission
 from celerp.services.pricing import COST_PRICE_LIST_NAMES, is_cost_price_type
@@ -46,6 +47,7 @@ def is_cost_key(key: str) -> bool:
 _CORE_EVENT_PERMISSIONS = {
     "sys.older_stock.": "view_inventory",
     "sys.": "manage_company_settings",
+    TAX_RETURN_PREFIX: "view_financial_reports",
     "payment_batch.": "view_payments",
     "line_action.": "view_documents",
     "sub.": "view_subscriptions",
@@ -89,14 +91,14 @@ _COST_EVENT_FIELDS = {
     "item.cost_adjusted": frozenset({"manufacturing_order_id"}),
     "item.landed_cost.allocated": frozenset({"source_bill_id", "kind"}),
 }
-_PRICE_TYPED_EVENT = "item.pricing.set"
+PRICE_EVENT = "item.pricing.set"
 _EMPTY = cast(literal("{}"), JSONB)
 
 
 def cost_event_fields(event_type: str, data: dict) -> frozenset[str] | None:
     """The only fields shown of an event that is a cost as a whole, or None for any other event."""
     fields = _COST_EVENT_FIELDS.get(event_type)
-    if event_type == _PRICE_TYPED_EVENT:
+    if event_type == PRICE_EVENT:
         price_type = data.get("price_type")
         if isinstance(price_type, str) and not is_cost_price_type(price_type):
             return None
@@ -133,7 +135,7 @@ def _shown_top(data: ColumnElement, event_type: ColumnElement, costs: bool) -> C
     whens = []
     for kind, fields in _COST_EVENT_FIELDS.items():
         when = event_type == kind
-        if kind == _PRICE_TYPED_EVENT:
+        if kind == PRICE_EVENT:
             price_type = data.op("->")("price_type")
             when = and_(when, or_(func.jsonb_typeof(price_type).is_distinct_from("string"),
                                   _cost_price_type_sql(data.op("->>")("price_type"))))

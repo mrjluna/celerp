@@ -97,26 +97,28 @@ async def test_partial_receipt_fixed_rule_and_explicit_override(client, session,
     assert _by_fund(third["entries"], "receivable") == {f["R"]: -60.0}
 
 
-async def test_a_receipt_past_the_funds_open_parts_puts_the_excess_on_the_unrestricted_group(client, session, auth):
-    """An invoice in EUR at 1.5: R 0.02 and 0.01 unrestricted book a receivable of R 0.03 and
-    0.02 unrestricted. Three receipts of 0.01 move 0.02 each, so the third finds only R's 0.01
-    open: it settles that and the 0.01 past what is open lands on the unrestricted group,
-    never on R, which is charged no more than it had open."""
+async def test_receipts_worth_more_than_the_funds_open_parts_charge_no_fund_past_them(client, session, auth):
+    """An invoice in EUR at 1.5: R 0.04 and 0.02 unrestricted book a receivable of R 0.06 and
+    0.03 unrestricted. Receipts of 0.01 are worth 0.02 each, so the fifth finds only R's 0.01
+    open and settles that, and the sixth, which pays the invoice in full, moves nothing: the
+    six bring in the 0.09 the invoice booked, and neither group is charged more than it had open."""
     f = await _setup(client, auth)
     gift, ticket = await _item(client, auth, "Gift"), await _item(client, auth, "Ticket")
-    doc = await _issued(client, auth, "invoice", [_line(gift, "Gift", 0.02, fund_id=f["R"]), _line(ticket, "Ticket", 0.01)],
-                        subtotal=0.03, total=0.03, currency="EUR", conversion_rate=1.5)
+    doc = await _issued(client, auth, "invoice", [_line(gift, "Gift", 0.04, fund_id=f["R"]), _line(ticket, "Ticket", 0.02)],
+                        subtotal=0.06, total=0.06, currency="EUR", conversion_rate=1.5)
     fin = await _entry(session, auth, f"je:auto:{doc}:fin")
-    assert _by_fund(fin["entries"], "receivable") == {f["R"]: 0.03, None: 0.02}
-    for _ in range(3):
+    assert _by_fund(fin["entries"], "receivable") == {f["R"]: 0.06, None: 0.03}
+    for _ in range(6):
         r = await _pay(client, auth, doc, 0.01)
         assert r.status_code == 200, r.text
-    second = await _entry(session, auth, f"je:auto:{doc}:pay:1")
-    assert _by_fund(second["entries"], "receivable") == {f["R"]: -0.01, None: -0.01}
-    third = await _entry(session, auth, f"je:auto:{doc}:pay:2")
-    assert _by_fund(third["entries"], "receivable") == {f["R"]: -0.01, None: -0.01}
-    assert _account_by_fund(third["entries"], BANK) == {f["R"]: 0.01, None: 0.01}
-    assert third["fund_allocation"] == {"rule": "open_share", "shares": {f["R"]: 0.01, "unrestricted": 0.01}}
+    fourth = await _entry(session, auth, f"je:auto:{doc}:pay:3")
+    assert _by_fund(fourth["entries"], "receivable") == {f["R"]: -0.01, None: -0.01}
+    fifth = await _entry(session, auth, f"je:auto:{doc}:pay:4")
+    assert _by_fund(fifth["entries"], "receivable") == {f["R"]: -0.01}
+    assert _account_by_fund(fifth["entries"], BANK) == {f["R"]: 0.01}
+    assert fifth["fund_allocation"] == {"rule": "open_share", "shares": {f["R"]: 0.01}}
+    sixth = await _entry(session, auth, f"je:auto:{doc}:pay:5")
+    assert sixth["entries"] == []
 
 
 async def test_fx_and_fee_lines_follow_receipt_fund_split(client, session, auth):
@@ -206,6 +208,25 @@ async def test_refund_and_payment_void_keep_receipt_fund(client, session, auth):
         Projection.entity_id.startswith(f"je:auto:{doc}:payvoid:")))).all()
     assert len(rows) == 1
     assert _by_fund(rows[0].state["entries"], "receivable") == {f["R"]: 40.0, None: 20.0}
+
+
+async def test_each_refund_gives_back_its_cumulative_fund_part(client, session, auth):
+    """Refunds of a receipt split a third to a fund give back, together, each fund's part of
+    what has been refunded so far: of two refunds of 1.00 the first returns 0.33 to the fund
+    and the second 0.34, so the fund has 0.67 back, its share of 2.00."""
+    f = await _setup(client, auth)
+    doc = await _gift_and_ticket(client, auth, f, gift_amount=100, ticket_amount=200)
+    assert (await _pay(client, auth, doc, 100)).status_code == 200
+    for _ in range(2):
+        r = await client.post(f"/docs/{doc}/refund", headers=auth["headers"], json={
+            "payment_index": 0, "amount": 1, "payment_date": "2026-03-04", "idempotency_key": uuid.uuid4().hex})
+        assert r.status_code == 200, r.text
+    session.expire_all()
+    rows = (await session.execute(Projection.__table__.select().where(
+        Projection.company_id == auth["company_id"],
+        Projection.entity_id.startswith(f"je:auto:{doc}:payrefund:")))).all()
+    pieces = sorted(_by_fund(row.state["entries"], "receivable")[f["R"]] for row in rows)
+    assert pieces == [0.33, 0.34]
 
 
 async def test_note_application_matched_by_fund(client, session, auth):
@@ -356,7 +377,8 @@ async def test_a_negative_line_in_another_fund_never_writes_a_negative_fund_leg_
     for amount in (33.33, 86.67):
         assert (await _pay(client, auth, doc, amount)).status_code == 200
     assert await open_by_fund() == {}
-    r = await client.get("/accounting/funds/reconciliation?as_of=2026-12-31", headers=auth["headers"])
+    # As of the company's today: the invoice and the voided payment are dated the day they were made.
+    r = await client.get("/accounting/funds/reconciliation", headers=auth["headers"])
     assert r.status_code == 200 and r.json()["balanced"] is True and r.json()["overdrawn"] == [], r.text
 
 

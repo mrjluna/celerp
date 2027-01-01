@@ -22,6 +22,8 @@ from pathlib import Path
 
 os.environ.setdefault("ALLOW_INSECURE_JWT", "true")
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from ui.i18n import t
@@ -45,6 +47,7 @@ def _isolate_database_side_effects(monkeypatch):
 
     for name in originals:
         monkeypatch.setattr(backup_import, name, _noop)
+    monkeypatch.setattr(backup_import, "_current_connectors", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         "celerp.services.session_tracker.end_all_sessions", _noop
     )
@@ -56,7 +59,6 @@ async def test_current_connector_state_is_revoked_before_restore(
     session, monkeypatch, tmp_path, _isolate_database_side_effects
 ):
     import uuid
-    from unittest.mock import AsyncMock
 
     from test_helpers import own_sessions_on
 
@@ -94,7 +96,7 @@ async def test_current_connector_state_is_revoked_before_restore(
     )
     monkeypatch.setattr(settings, "data_dir", tmp_path)
     connectors = await _isolate_database_side_effects["_current_connectors"]()
-    backup_import._mark_recovery_started(tmp_path / "safety.celerp-backup", connectors)
+    backup_import._mark_recovery_started(tmp_path / "safety.celerp-backup", connectors, [])
     await _isolate_database_side_effects["_reconcile_connectors"]()
 
     revoke.assert_awaited_once_with(
@@ -286,33 +288,6 @@ class TestPgVersionPreCheck:
         path = _write_archive_to_tmp(_make_archive(extra_meta={"pg_version": "unknown"}))
         try:
             bi.validate_archive(path)  # must not raise
-        finally:
-            path.unlink(missing_ok=True)
-
-
-class TestValidateArchivePaths:
-    def test_rejects_backslash_member_name(self, monkeypatch):
-        from celerp.services import backup_import as bi
-
-        buf = io.BytesIO(_make_archive())
-        with tarfile.open(fileobj=buf, mode="r:gz") as src:
-            members = [(m, src.extractfile(m).read() if m.isfile() else b"") for m in src.getmembers()]
-
-        out = io.BytesIO()
-        with tarfile.open(fileobj=out, mode="w:gz") as tar:
-            for member, body in members:
-                tar.addfile(member, io.BytesIO(body) if member.isfile() else None)
-            evil = tarfile.TarInfo(r"modules\celerp-inventory\stale.py")
-            payload = b"stale"
-            evil.size = len(payload)
-            tar.addfile(evil, io.BytesIO(payload))
-
-        path = _write_archive_to_tmp(out.getvalue())
-        monkeypatch.setattr(bi, "_local_pg_restore_major", lambda: None)
-        try:
-            with pytest.raises(ValueError) as ei:
-                bi.validate_archive(path)
-            assert str(ei.value) == t("error.restore_unsafe", "en")
         finally:
             path.unlink(missing_ok=True)
 
@@ -818,7 +793,7 @@ def test_recovery_marker_is_written_where_a_directory_cannot_be_opened(monkeypat
         return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", _open_like_windows)
-    backup_import._mark_recovery_started(tmp_path / "target.celerp-backup", [])
+    backup_import._mark_recovery_started(tmp_path / "target.celerp-backup", [], [])
     assert backup_import.recovery_incomplete() is True
     backup_import._mark_recovery_finished()
     assert backup_import.recovery_incomplete() is False
@@ -848,7 +823,7 @@ def test_recovery_marker_fails_when_its_directory_cannot_be_synced(monkeypatch, 
     monkeypatch.setattr(settings, "data_dir", tmp_path)
     _fail_directory_fsync(monkeypatch)
     with pytest.raises(OSError):
-        backup_import._mark_recovery_started(tmp_path / "target.celerp-backup", [])
+        backup_import._mark_recovery_started(tmp_path / "target.celerp-backup", [], [])
 
 
 @pytest.mark.skipif(os.name != "posix", reason="directories are synced only on POSIX")

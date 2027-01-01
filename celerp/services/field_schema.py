@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from celerp.accounting_roles import CONSIGNOR_FIELD, CONSIGNOR_PAYABLE_FIELD, LOT_ACCOUNT_FIELD, ON_BOOKS_FIELD, refusal
+from celerp.localization.pack_fields import hs_code_label, pack_fields
 from celerp.models.company import Company
 from celerp.services.cost_visibility import COST_DERIVED_ITEM_KEYS
 from celerp.services.units import SEALED_NET_WEIGHT
@@ -122,9 +123,9 @@ _BASE_FIELDS: list[dict] = [
     {"key": "category",          "label": "Category",          "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 2,  "show_in_table": True, "label_key": "field.label.category"},
     {"key": "quantity",          "label": "Qty",               "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3,   "show_in_table": True,  "tooltip_key": "field.tooltip.quantity", "label_key": "field.label.quantity"},
     {"key": "sell_by",           "label": "Sell Unit",         "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.05,"show_in_table": False, "tooltip_key": "field.tooltip.sell_by", "label_key": "field.label.sell_by"},
-    {"key": "weight",            "label": "Net Weight",        "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.02, "show_in_table": True,  "tooltip_key": "field.tooltip.weight", "label_key": "field.label.weight"},
+    {"key": "weight",            "label": "Net Weight",        "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.02, "show_in_table": False,  "tooltip_key": "field.tooltip.weight", "label_key": "field.label.weight"},
     {"key": "weight_unit",       "label": "Net Weight Unit",   "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.15,"show_in_table": False, "tooltip_key": "field.tooltip.weight_unit", "label_key": "field.label.weight_unit"},
-    {"key": "pieces",            "label": "Pieces",            "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.06,"show_in_table": True,  "tooltip_key": "field.tooltip.pieces", "label_key": "field.label.pieces"},
+    {"key": "pieces",            "label": "Pieces",            "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.06,"show_in_table": False,  "tooltip_key": "field.tooltip.pieces", "label_key": "field.label.pieces"},
     {"key": "reorder_point",     "label": "Reorder Point",     "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.7, "show_in_table": False, "tooltip_key": "field.tooltip.reorder_point", "label_key": "field.label.reorder_point"},
     {"key": "reorder_qty",       "label": "Reorder Qty",       "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.72,"show_in_table": False, "tooltip_key": "field.tooltip.reorder_qty", "label_key": "field.label.reorder_qty"},
     {"key": "gross_weight",      "label": "Gross Weight",      "type": "number", "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 3.25,"show_in_table": False, "tooltip_key": "field.tooltip.gross_weight", "label_key": "field.label.gross_weight"},
@@ -137,11 +138,11 @@ _BASE_FIELDS: list[dict] = [
     # Price columns are injected dynamically at position 6+ by _inject_price_columns()
     # Read-only: status changes only through dedicated actions (Make Available, Revert
     # to Draft), never a free-form dropdown edit - same convention as document status.
-    {"key": "status",            "label": "Status",            "type": "status", "editable": False, "required": False, "options": [], "visible_to_roles": [],               "position": 100, "show_in_table": True, "label_key": "field.label.status"},
+    {"key": "status",            "label": "Status",            "type": "status", "editable": False, "required": False, "options": [], "visible_to_roles": [],               "position": 2.5, "show_in_table": True, "label_key": "field.label.status"},
     {"key": "short_description", "label": "Short Description", "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 101, "show_in_table": False, "label_key": "field.label.short_description"},
     {"key": "description",       "label": "Description",       "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 102, "show_in_table": False, "label_key": "field.label.description"},
     {"key": "notes",             "label": "Notes",             "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 103, "show_in_table": False, "label_key": "field.label.notes"},
-    {"key": "barcode",           "label": "Barcode",           "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104, "show_in_table": True,  "tooltip_key": "field.tooltip.barcode", "label_key": "field.label.barcode"},
+    {"key": "barcode",           "label": "Barcode",           "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104, "show_in_table": False,  "tooltip_key": "field.tooltip.barcode", "label_key": "field.label.barcode"},
     {"key": "gtin",              "label": "GTIN / UPC / EAN",  "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104.1, "show_in_table": False, "tooltip_key": "field.tooltip.gtin", "label_key": "field.label.gtin"},
     {"key": "rfid_epc",          "label": "RFID / EPC",        "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104.2, "show_in_table": False, "tooltip_key": "field.tooltip.rfid_epc", "label_key": "field.label.rfid_epc"},
     {"key": "hs_code",           "label": "HS Code",           "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104.5, "show_in_table": False, "tooltip_key": "field.tooltip.hs_code", "label_key": "field.label.hs_code"},
@@ -150,11 +151,25 @@ _BASE_FIELDS: list[dict] = [
     {"key": "batch_no",          "label": "Batch / Lot No",    "type": "text",   "editable": True,  "required": False, "options": [],                                            "visible_to_roles": [],               "position": 104.55,"show_in_table": False, "tooltip_key": "field.tooltip.batch_no", "label_key": "field.label.batch_no"},
     {"key": "purchase_sku",              "label": "Purchase SKU",              "type": "text",   "editable": True,  "required": False, "options": [],  "visible_to_roles": [],  "position": 104.6, "show_in_table": False, "tooltip_key": "field.tooltip.purchase_sku", "label_key": "field.label.purchase_sku"},
     {"key": "purchase_name",             "label": "Purchase Name",             "type": "text",   "editable": True,  "required": False, "options": [],  "visible_to_roles": [],  "position": 104.7, "show_in_table": False, "tooltip_key": "field.tooltip.purchase_name", "label_key": "field.label.purchase_name"},
-    {"key": "purchase_unit",             "label": "Purchase Unit",             "type": "text",   "editable": True,  "required": False, "options": [],  "visible_to_roles": [],  "position": 104.8, "show_in_table": True,  "tooltip_key": "field.tooltip.purchase_unit", "label_key": "field.label.purchase_unit"},
+    {"key": "purchase_unit",             "label": "Purchase Unit",             "type": "text",   "editable": True,  "required": False, "options": [],  "visible_to_roles": [],  "position": 104.8, "show_in_table": False,  "tooltip_key": "field.tooltip.purchase_unit", "label_key": "field.label.purchase_unit"},
     {"key": "purchase_conversion_factor","label": "Conversion Factor",         "type": "number", "editable": True,  "required": False, "options": [],  "visible_to_roles": [],  "position": 104.9, "show_in_table": False, "tooltip_key": "field.tooltip.purchase_conversion_factor", "label_key": "field.label.purchase_conversion_factor"},
     {"key": "created_at",        "label": "Created",           "type": "date",   "editable": False, "required": False, "options": [],                                            "visible_to_roles": [],               "position": 107, "show_in_table": False, "label_key": "field.label.created_at"},
     {"key": "updated_at",        "label": "Updated",           "type": "date",   "editable": False, "required": False, "options": [],                                            "visible_to_roles": [],               "position": 108, "show_in_table": False, "label_key": "field.label.updated_at"},
 ]
+
+# The company setting that marks a company made since the compact column set above. One without
+# it (made earlier, or restored from such a backup) opens with the columns it always had: these
+# too, every price list and the cost total. Either way a saved choice wins.
+COMPACT_ITEM_COLUMNS = "inventory_compact_columns"
+_OLDER_DEFAULT_COLUMNS = frozenset({"weight", "pieces", "barcode", "purchase_unit"})
+
+
+def _default_fields(settings: dict) -> list[dict]:
+    """The built-in fields with the columns this company opens with."""
+    if settings.get(COMPACT_ITEM_COLUMNS):
+        return _BASE_FIELDS
+    return [{**f, "show_in_table": True} if f["key"] in _OLDER_DEFAULT_COLUMNS else f for f in _BASE_FIELDS]
+
 
 # Built-in fields keyed for O(1) lookup when rehydrating stripped metadata.
 _BASE_FIELD_BY_KEY: dict[str, dict] = {f["key"]: f for f in _BASE_FIELDS}
@@ -205,14 +220,17 @@ def _rehydrate_category_label_keys(fields: list[dict]) -> list[dict]:
     return out
 
 
-def _inject_price_columns(base: list[dict], price_lists: list[dict]) -> list[dict]:
+def _inject_price_columns(base: list[dict], price_lists: list[dict], *, compact: bool = True) -> list[dict]:
     """Insert a money column for each price list after position 5 (location).
 
     For every cost-type price list (e.g. "Cost"), a paired virtual column
     ``<key>_total`` is injected immediately after it (position + 0.01).
-    This column displays ``unit_price × quantity`` and is never stored.
+    This column displays ``unit_price × quantity`` and is never stored. ``compact``: only the
+    main sell price opens in the table, else every price column does (COMPACT_ITEM_COLUMNS).
     """
     existing_keys = {f["key"] for f in base}
+    # The list opens with the main sell price; the other price lists are in Columns.
+    main = next((pl.get("name", "") for pl in price_lists if not is_cost_list_name(pl.get("name", ""))), None)
     price_cols = []
     for i, pl in enumerate(price_lists):
         name = pl.get("name", "")
@@ -231,7 +249,7 @@ def _inject_price_columns(base: list[dict], price_lists: list[dict]) -> list[dic
             "options": [],
             "visible_to_roles": ["admin", "manager"] if restricted else [],
             "position": pos,
-            "show_in_table": True,
+            "show_in_table": not compact or name == main,
         })
         if restricted:
             # Virtual total column: always paired with the cost price column
@@ -244,7 +262,7 @@ def _inject_price_columns(base: list[dict], price_lists: list[dict]) -> list[dic
                 "options": [],
                 "visible_to_roles": ["admin", "manager"],
                 "position": pos + 0.01,
-                "show_in_table": True,
+                "show_in_table": not compact,
                 "virtual": True,           # never stored; computed at render time
                 "paired_with": key,        # always moves with this field
             })
@@ -328,9 +346,10 @@ def _with_missing_defaults(stored: list[dict], defaults: list[dict]) -> list[dic
 
 
 async def get_effective_field_schema(
-    session: AsyncSession, company_id, category: str | None = None
+    session: AsyncSession, company_id, category: str | None = None, entity: str = "item"
 ) -> list[dict]:
-    """Return the effective item field schema for the given company/category.
+    """Return the effective field schema of ``entity`` (item, contact, document) for the
+    given company/category. Contacts and documents carry only the country pack's fields.
 
     Price columns are dynamically generated from the company's configured
     price lists (settings["price_lists"]), not hardcoded.
@@ -344,18 +363,44 @@ async def get_effective_field_schema(
         _uuid.UUID(str(company_id)) if isinstance(company_id, str) else company_id,
     )
     if co is None:
-        return DEFAULT_ITEM_SCHEMA
-    return effective_field_schema(co.settings or {}, category)
+        return DEFAULT_ITEM_SCHEMA if entity == "item" else []
+    return effective_field_schema(co.settings or {}, category, entity)
 
 
-def effective_field_schema(settings: dict, category: str | None = None) -> list[dict]:
-    """The effective item field schema the company settings ``settings`` give (get_effective_field_schema)."""
+def _pack_schema_fields(settings: dict, entity: str, position: float) -> list[dict]:
+    """The country pack's ``entity`` fields as schema rows, after ``position``."""
+    return [{"key": row["key"], "label": row["label"], "type": row.get("type", "text"),
+             "editable": True, "required": False, "options": [], "visible_to_roles": [],
+             "position": position + i / 100, "show_in_table": False}
+            for i, row in enumerate(pack_fields(settings, entity), start=1)]
+
+
+def _with_pack_item_fields(settings: dict, schema: list[dict]) -> list[dict]:
+    """``schema`` with the pack's commodity code label on ``hs_code`` (a label the company
+    renamed stays), its ``service_label`` for a chapter 99 code, and the pack's item fields
+    it lacks after the last field."""
+    label = hs_code_label(settings)
+    service = hs_code_label(settings, "99")
+    service = service if service != label else None
+    out = [{k: v for k, v in f.items() if k != "label_key"} | {"label": label, "service_label": service}
+           if label and f["key"] == "hs_code" and f.get("label_key") else f for f in schema]
+    keys = {f["key"] for f in out}
+    last = max((f.get("position") or 0 for f in out), default=0)
+    return out + [f for f in _pack_schema_fields(settings, "item", last) if f["key"] not in keys]
+
+
+def effective_field_schema(settings: dict, category: str | None = None, entity: str = "item") -> list[dict]:
+    """The effective ``entity`` field schema the company settings ``settings`` give (get_effective_field_schema)."""
+    if entity != "item":
+        return _pack_schema_fields(settings, entity, 0)
     # Build base schema: stored fields + any missing _BASE_FIELDS defaults
-    stored: list[dict] = settings.get("item_schema") or _BASE_FIELDS
+    defaults = _default_fields(settings)
+    compact = bool(settings.get(COMPACT_ITEM_COLUMNS))
+    stored: list[dict] = settings.get("item_schema") or defaults
     price_lists = price_lists_in(settings)
     # Inject price columns (idempotent - skips already-present keys)
-    stored_with_prices = _inject_price_columns(stored, price_lists)
-    full_defaults = _inject_price_columns(_BASE_FIELDS, price_lists)
+    stored_with_prices = _inject_price_columns(stored, price_lists, compact=compact)
+    full_defaults = _inject_price_columns(defaults, price_lists, compact=compact)
     base_schema = _with_missing_defaults(stored_with_prices, full_defaults)
 
     # Price-column editability is config-driven only: a derived list's column is read-only,
@@ -389,7 +434,7 @@ def effective_field_schema(settings: dict, category: str | None = None) -> list[
         {**f, "visible_to_roles": []} if f["key"] in NON_HIDEABLE_FIELD_KEYS else f
         for f in base_schema
     ]
-    return _rehydrate_builtin_metadata(base_schema)
+    return _with_pack_item_fields(settings, _rehydrate_builtin_metadata(base_schema))
 
 
 def field_visibility(settings: dict) -> dict[str, list[str]]:

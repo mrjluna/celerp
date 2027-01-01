@@ -544,6 +544,33 @@ async def test_journal_date_filter_and_order(client):
     assert Decimal(edge["total_credit"]) == Decimal("10.0")
 
 
+def assert_net_balances(journal: dict, tb: dict) -> None:
+    """The trial balance shows each account's posted lines of ``journal`` as one net figure, on
+    the debit or the credit side, and its two totals are the sums of those figures."""
+    net: dict[str, Decimal] = {}
+    for line in (l for e in journal["entries"] if e["status"] == "posted" for l in e["lines"]):
+        net[line["account"]] = net.get(line["account"], Decimal(0)) + Decimal(line["debit"]) - Decimal(line["credit"])
+    assert {l["code"]: (Decimal(l["total_debit"]), Decimal(l["total_credit"])) for l in tb["lines"]} == {
+        code: (max(v, Decimal(0)), max(-v, Decimal(0))) for code, v in net.items()}
+    assert Decimal(tb["total_debit"]) == Decimal(tb["total_credit"]) == sum(v for v in net.values() if v > 0)
+
+
+@pytest.mark.asyncio
+async def test_the_trial_balance_shows_each_accounts_net_balance_on_one_side(client):
+    """1,028.40 put on an account and 88.00 taken off it read as a debit of 940.40."""
+    tok = await _reg(client)
+    await _post_manual_je(client, tok, _bal(1028.40), ts="2026-01-10")
+    lines = [{**l, "debit": l["credit"], "credit": l["debit"]} for l in _bal(88.0)]
+    assert (await _post_manual_je(client, tok, lines, ts="2026-01-11")).status_code == 200
+    tb = (await client.get("/accounting/trial-balance", headers=_h(tok))).json()
+    # The company's sample stock has its own opening entry, on other accounts.
+    shown = {l["code"]: (l["total_debit"], l["total_credit"], l["net"]) for l in tb["lines"]}
+    assert shown["1111"] == ("940.40", "0.00", "940.40")
+    assert shown["4100"] == ("0.00", "940.40", "-940.40")
+    assert tb["balanced"] is True
+    assert_net_balances(await _journal(client, tok), tb)
+
+
 @pytest.mark.asyncio
 async def test_entries_of_one_day_list_in_posting_order(client):
     """Entries sharing a date read in the order they were posted, in the journal, an
@@ -1814,8 +1841,8 @@ async def test_cross_report_consistency(client):
     gl = (await client.get("/accounting/general-ledger", headers=_h(tok),
                            params={"date_to": "2026-12-31"})).json()
 
-    assert Decimal(journal["total_debit"]) == Decimal(tb["total_debit"])
-    assert Decimal(journal["total_credit"]) == Decimal(tb["total_credit"])
+    assert Decimal(journal["total_debit"]) == Decimal(journal["total_credit"])
+    assert_net_balances(journal, tb)
     assert gl["balanced"] is True
     tb_net = {l["code"]: l["net"] for l in tb["lines"]}
     for row in gl["rows"]:
@@ -2328,8 +2355,8 @@ async def test_cross_report_consistency_with_line_fx(client):
     gl = (await client.get("/accounting/general-ledger", headers=_h(tok),
                            params={"date_to": "2026-12-31"})).json()
 
-    assert Decimal(journal["total_debit"]) == Decimal(tb["total_debit"])
-    assert Decimal(journal["total_credit"]) == Decimal(tb["total_credit"])
+    assert Decimal(journal["total_debit"]) == Decimal(journal["total_credit"])
+    assert_net_balances(journal, tb)
     assert gl["balanced"] is True
 
     tb_net = {l["code"]: l["net"] for l in tb["lines"]}
@@ -3009,3 +3036,53 @@ async def test_an_applied_note_moves_each_party_by_the_balance_it_moves(
     after = (await closing(party), await unattributed())
     assert after[0] - before[0] == expected[party], (after, before)
     assert after[1] - before[1] == expected[""], (after, before)
+
+
+@pytest.mark.asyncio
+async def test_journal_filters_by_account_amount_status_and_type(client):
+    tok = await _reg(client)
+    seeded = {e["je_id"] for e in (await _journal(client, tok, date_from="2026-01-01"))["entries"]}
+    sale, bank = await _two_entries(client, tok)
+    invoice = await _invoice(client, tok, total=300.0)
+    assert (await client.post(f"/docs/{invoice}/finalize", headers=_h(tok))).status_code == 200
+    assert (await client.post(f"/accounting/journal-entries/{bank}/void", headers=_h(tok),
+                              json={"reason": "entered twice"})).status_code == 200
+
+    async def ids(**params):
+        data = await _journal(client, tok, date_from="2026-01-01", **params)
+        assert data["filtered"] is True
+        return {e["je_id"] for e in data["entries"]} - seeded
+
+    everything = {e["je_id"] for e in (await _journal(client, tok, date_from="2026-01-01"))["entries"]} - seeded
+    posted_by_invoice = everything - {sale, bank}
+    assert posted_by_invoice
+    assert await ids(account="2110") == {bank}
+    assert await ids(status="voided") == {bank}
+    assert await ids(status="posted") == everything - {bank}
+    assert await ids(doc_type="manual") == {sale, bank}
+    assert await ids(doc_type="invoice") == posted_by_invoice
+    assert await ids(doc_type="bill") == set()
+    assert await ids(min_amount="100") == posted_by_invoice
+    assert await ids(max_amount="30") == {bank}
+    assert await ids(min_amount="25", max_amount="40") == {sale, bank}
+    # Amounts measure the chosen account's postings, and every filter narrows the others.
+    assert await ids(account="1120", min_amount="100") == posted_by_invoice
+    assert await ids(account="1120", max_amount="100") == {sale}
+    assert await ids(q="retainer", doc_type="manual", status="posted", account="4100",
+                     min_amount="40", max_amount="40") == {sale}
+    extended = await client.get("/accounting/extended-journal", headers=_h(tok), params={"account": "2110"})
+    assert [e["je_id"] for e in extended.json()["entries"]] == [bank]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params,key", [
+    ({"min_amount": "abc"}, "acct.err_filter_amount"),
+    ({"max_amount": "-5"}, "acct.err_filter_amount"),
+    ({"min_amount": "10", "max_amount": "5"}, "acct.err_filter_amount_range"),
+])
+async def test_journal_refuses_an_amount_it_cannot_read(client, params, key):
+    tok = await _reg(client)
+    r = await client.get("/accounting/journal", headers=_h(tok), params=params)
+    assert r.status_code == 422
+    field = t("acct.filter_max_amount" if "max_amount" in params and len(params) == 1 else "acct.filter_min_amount")
+    assert r.json()["detail"]["message"] == t(key, field=field)

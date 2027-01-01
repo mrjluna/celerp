@@ -15,7 +15,7 @@ from celerp.accounting_roles import catalog_refusal
 
 from celerp.services.list_behavior import LIST_TYPES
 from celerp_docs.sequences import _PREFIX_BY_DOC_TYPE
-from test_helpers import reserve_item, sell_item
+from test_helpers import reserve_item, save_taxes, sell_item
 
 # Every numbered document type except the list types, which scan through /lists.
 DOC_TYPES = sorted(set(_PREFIX_BY_DOC_TYPE) - {"list", *LIST_TYPES})
@@ -162,10 +162,10 @@ async def test_doc_scan_prices_from_price_list(client):
 
 async def test_doc_scan_applies_default_sales_tax(client):
     t = await _register(client)
-    r = await client.patch("/companies/me/taxes", headers=_h(t), json={"taxes": [
+    r = await save_taxes(client, _h(t), [
         {"name": "VAT", "rate": 7, "tax_type": "both", "is_default": True},
         {"name": "Zero", "rate": 0, "tax_type": "both", "is_default": False},
-    ]})
+    ])
     assert r.status_code == 200, r.text
     await _item(client, t, "TX", retail_price=100)
     doc = await _doc(client, t)
@@ -177,7 +177,7 @@ async def test_doc_scan_applies_default_sales_tax(client):
 
 
 async def _taxes(client, t, *taxes):
-    r = await client.patch("/companies/me/taxes", headers=_h(t), json={"taxes": list(taxes)})
+    r = await save_taxes(client, _h(t), list(taxes))
     assert r.status_code == 200, r.text
 
 
@@ -367,6 +367,20 @@ async def test_doc_scan_refuses_duplicate_unique_item(client, doc_type):
     assert _ids(await _lines(client, t, doc)) == [item]
 
 
+async def test_production_order_scan_takes_a_product_not_yet_in_stock(client):
+    """A production order asks for goods to be made, so what is on hand does not limit it."""
+    t = await _register(client)
+    none_bc, one_bc = _codes()
+    none = await _item(client, t, "MAKE-0", qty=0, barcode=none_bc, allow_splitting=True)
+    one = await _item(client, t, "MAKE-1", qty=1, barcode=one_bc, allow_splitting=True)
+    doc = await _doc(client, t, "production_order")
+
+    r = await _scan(client, t, doc, f"{none_bc},{none_bc},{one_bc},{one_bc}")
+    assert r.status_code == 200 and r.json()["failed"] == [], r.text
+    assert {i: line["quantity"] for line in await _lines(client, t, doc)
+            for i in _ids([line])} == {none: 2, one: 2}
+
+
 async def test_doc_scan_reports_draft_and_zero_qty(client):
     t = await _register(client)
     draft_bc, zero_bc = _codes()
@@ -377,6 +391,8 @@ async def test_doc_scan_reports_draft_and_zero_qty(client):
     body = (await _scan(client, t, doc, f"{draft_bc},{zero_bc}")).json()
     assert body["scanned"] == 0
     assert _reasons(body) == {draft_bc: "draft_item", zero_bc: "invalid_quantity"}
+    # The scan bar shows each reason as it is sent, so it is a sentence.
+    assert {f["code"]: f["label"] for f in body["failed"]}[zero_bc] == "ZERO: enter a quantity greater than zero."
     assert await _lines(client, t, doc) == []
 
 
@@ -608,8 +624,47 @@ async def _list_lines(client, t, list_id) -> list[dict]:
 
 # Documents that buy stock in, and documents that sell or take it out (shipping docs scan as lists).
 BUY_SIDE = ["purchase_order", "subscription_po", "bill", "consignment_in"]
-SALES_SIDE = ["invoice", "memo", "proforma", "subscription_invoice", "credit_note", "debit_note",
-              "production_order"]
+SALES_SIDE = ["invoice", "memo", "proforma", "subscription_invoice", "credit_note", "debit_note"]
+
+
+async def test_production_order_scan_takes_an_item_with_nothing_on_hand(client):
+    """A production order is an order to make stock, so the item it names often has none on hand:
+    each scan adds one to its line, and nothing is reported."""
+    t = await _register(client)
+    item = await _item(client, t, "MAKE0", qty=0)
+    doc = await _doc(client, t, "production_order")
+
+    body = (await _scan(client, t, doc, "MAKE0,MAKE0")).json()
+    assert body["scanned"] == 2 and body["failed"] == [], body
+    lines = await _lines(client, t, doc)
+    assert _ids(lines) == [item] and [float(line["quantity"]) for line in lines] == [2.0]
+
+
+async def test_production_order_scan_is_not_held_to_what_is_on_hand(client):
+    """What a production order makes is not taken from stock, so its line may name more than is on hand."""
+    t = await _register(client)
+    item = await _item(client, t, "MAKE1", qty=1, allow_splitting=True)
+    doc = await _doc(client, t, "production_order")
+
+    body = (await _scan(client, t, doc, "MAKE1,MAKE1,MAKE1")).json()
+    assert body["scanned"] == 3 and body["failed"] == [], body
+    lines = await _lines(client, t, doc)
+    assert _ids(lines) == [item] and [float(line["quantity"]) for line in lines] == [3.0]
+
+
+async def test_production_order_scan_takes_an_unstocked_whole_lot_once(client):
+    """A lot that may not be split is one piece: with nothing on hand its first scan orders one, and
+    a repeat is reported as already on the order and changes nothing."""
+    t = await _register(client)
+    item = await _item(client, t, "MAKEW", qty=0, allow_splitting=False)
+    doc = await _doc(client, t, "production_order")
+
+    body = (await _scan(client, t, doc, "MAKEW")).json()
+    assert body["scanned"] == 1 and body["failed"] == [], body
+    body = (await _scan(client, t, doc, "MAKEW")).json()
+    assert body["scanned"] == 0 and _reasons(body) == {"MAKEW": "duplicate_scan"}, body
+    lines = await _lines(client, t, doc)
+    assert _ids(lines) == [item] and [float(line["quantity"]) for line in lines] == [1.0]
 
 
 @pytest.mark.parametrize("doc_type", BUY_SIDE)
@@ -643,7 +698,7 @@ async def test_buy_side_repeat_of_a_lot_that_may_not_be_split_is_another_line(cl
     assert [float(line["quantity"]) for line in lines] == [5.0, 5.0]
 
 
-@pytest.mark.parametrize("doc_type", [*SALES_SIDE, "quotation", *BUY_SIDE])
+@pytest.mark.parametrize("doc_type", [*SALES_SIDE, "quotation", "production_order", *BUY_SIDE])
 async def test_splittable_lot_scanned_three_times_is_one_line_of_three(client, doc_type):
     """A splittable lot starts a line of one and each repeat raises it by one, on every document
     type, and every scan's result names that line."""
@@ -801,7 +856,7 @@ async def test_repeat_refusal_names_the_line_already_holding_the_piece(client):
     assert [r["line_id"] for r in body["results"]] == [line_id]
 
 
-@pytest.mark.parametrize("doc_type", [*SALES_SIDE, "quotation"])
+@pytest.mark.parametrize("doc_type", [*SALES_SIDE, "quotation", "production_order"])
 async def test_doc_scan_repeat_lot_is_reported_not_added_again(client, doc_type):
     """A lot that may not be split takes its on-hand quantity once; scanning it again is reported as
     already on the document and adds neither a line nor quantity."""

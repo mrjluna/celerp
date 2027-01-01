@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from celerp.models.projections import Projection
 from celerp_subscriptions import billing
-from celerp_subscriptions.periods import shown
+from celerp_subscriptions.periods import first_day_after, shown
 from celerp_subscriptions.search import _base_where
 from decimal import Decimal
 
@@ -84,9 +84,9 @@ async def _standing_bills(session: AsyncSession, company_id, agreements: list[di
 
 
 def _ended(agreement: dict, today: date) -> bool:
-    """Cancelled, or past its term's (exclusive) end."""
-    end = agreement.get("term_end")
-    return agreement.get("status") == "cancelled" or bool(end and today >= date.fromisoformat(str(end)[:10]))
+    """Cancelled, or no longer serving (periods.first_day_after)."""
+    end = first_day_after(agreement)
+    return agreement.get("status") == "cancelled" or (end is not None and today >= end)
 
 
 async def _lifetime_rows(session: AsyncSession, company_id) -> list[dict]:
@@ -110,12 +110,17 @@ async def _lifetime_rows(session: AsyncSession, company_id) -> list[dict]:
     def credited(eid: str) -> float:
         """The lifetime quantity the credit notes crediting the sale took back: a note naming the
         lifetime item takes its quantity, one naming none takes the sale's pro rata to what it
-        credits, each by the share of the note that credits this sale."""
+        credits, each by the share of the note that takes back this sale: a note issued against it
+        takes it back whole, whatever it settled there (a paid sale's note settles nothing on it);
+        one only applied to it, the share of the note it applied."""
         s, items = sold[eid]
         total = to_decimal(s.get("total"))
-        return float(sum((to_decimal(share) * (to_decimal(quantity(note, items)) or (
+        def share(note: dict, credits: Decimal) -> Decimal:
+            whole = to_decimal(note.get("total"))
+            return credits / whole if whole > 0 and note.get("original_doc_id") != eid else Decimal(1)
+        return float(sum((share(note, credits) * (to_decimal(quantity(note, items)) or (
             to_decimal(quantity(s, items)) * to_decimal(note.get("total")) / total if total > 0 else 0))
-            for note, share in applications[eid]), Decimal(0)))
+            for _, note, credits in applications[eid]), Decimal(0)))
     issued = [(eid, s) for eid, (s, items) in sold.items() if quantity(s, items) - credited(eid) > 1e-9]
     return [{"doc_id": eid, "ref": s.get("ref_id") or s.get("doc_number") or eid, "contact_id": s.get("contact_id"),
              "member_id": s.get("contact_id"), "member_name": s.get("contact_name") or "",

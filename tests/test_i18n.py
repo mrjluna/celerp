@@ -860,6 +860,19 @@ def test_switcher_renders_native_amharic_label():
     assert "አማርኛ" in html, "topbar switcher must render the native Amharic label 'አማርኛ', not 'AM'"
 
 
+def test_switcher_finds_a_language_by_its_english_name_too():
+    """GEN-110: the switcher shows native names, but typing "Thai" or "German" finds ไทย or
+    Deutsch: each option is searched by its native name, its English name and its code,
+    and every shipped language has both names in the one registry."""
+    from ui import i18n
+    assert {"thai", "ไทย", "th"} <= set(i18n.lang_search("th").split())
+    assert {"german", "deutsch", "de"} <= set(i18n.lang_search("de").split())
+    html = _render_topbar()
+    for code in _shipped_locales():
+        assert code in i18n._LANG_NAMES, f"{code} has no native and English name"
+        assert f'data-search="{i18n.lang_search(code)}"' in html, code
+
+
 def test_switcher_has_aria_combobox_semantics():
     """The switcher exposes ARIA combobox semantics (rule i): the visible input is
     a role=combobox owning a listbox of role=option items. The dynamic wiring
@@ -1071,7 +1084,7 @@ def test_es_uses_usted_register():
 
 # Placeholders that name who or what something belongs to, never a number: "Primera
 # sincronización de {service}" is the first sync of that store, as the English means.
-_OWNER_PLACEHOLDERS = {"{service}", "{company}", "{name}", "{firm}", "{contact}"}
+_OWNER_PLACEHOLDERS = {"{service}", "{company}", "{name}", "{firm}", "{contact}", "{party}"}
 
 
 @pytest.mark.parametrize("lang", ["es", "pt"])

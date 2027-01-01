@@ -116,17 +116,60 @@ class TestDocListState:
         assert call.args[1] == {"doc_type": "invoice", "q": "ruby", "contact_id": "c:9", "status": "paid"}, call.args[1]
 
     @pytest.mark.asyncio
-    async def test_doc_list_default_card_active(self, ui_client):
+    @pytest.mark.parametrize("doc_type, opens_on", [
+        ("invoice", "all_issued"), ("bill", "all_issued"), ("memo", "all_issued"), ("credit_note", "all_issued"),
+        ("consignment_in", "all_issued"), ("debit_note", "all"),
+    ])
+    async def test_doc_list_default_card_active(self, ui_client, doc_type, opens_on):
+        """Merge decision F. With no status filter an invoice, bill, memo, credit note or
+        consignment in list opens on All issued (drafts and voids left out) and a supplier credit
+        list on All (drafts left out, voids kept): one card is active, its link, its count and
+        the rows the API is asked for are the same set, and a supplier credit list still offers
+        All issued."""
+        counts = {"count_by_status": {"final": 3, "void": 1}, "all_issued_count": 3, "total_count": 4, "draft_count": 0}
         list_docs = AsyncMock(return_value={"items": [], "total": 0})
         ui_client.cookies.update(_cookies())
         with patch("ui.api_client.get_company", new=AsyncMock(return_value=_COMPANY)), \
              patch("ui.api_client.list_docs", new=list_docs), \
-             patch("ui.api_client.get_doc_summary", new=AsyncMock(return_value=_SUMMARY)):
-            r = await ui_client.get("/docs?type=invoice")
-        assert r.status_code == 200
-        active = _active_card_hrefs(r.text)
-        assert len(active) == 1 and "all_issued=1" in active[0], active
-        assert list_docs.call_args.args[1].get("all_issued") == "1", list_docs.call_args
+             patch("ui.api_client.get_doc_summary", new=AsyncMock(return_value=counts | {"cards": counts})):
+            r = await ui_client.get(f"/docs?type={doc_type}")
+            assert r.status_code == 200
+            active = re.findall(r'<a href="([^"]*)" class="status-card[^"]*status-card--active[^"]*"[^>]*>'
+                                r'.*?status-card-count">(\d+)<', r.text, re.S)
+            assert len(active) == 1, active
+            href, count = active[0][0].replace("&amp;", "&"), int(active[0][1])
+            asked = list_docs.call_args.args[1]
+            if opens_on == "all_issued":
+                assert "all_issued=1" in href and count == 3, active
+                assert asked.get("all_issued") == "1" and "exclude_status" not in asked, asked
+            else:
+                assert "view=all" in href and "all_issued" not in href and count == 4, active
+                assert asked.get("exclude_status") == "draft" and "all_issued" not in asked, asked
+            assert re.search(r'<a href="[^"]*all_issued=1[^"]*" class="status-card', r.text), "no All issued card"
+            # The active card's own link asks the API for the same rows.
+            again = await ui_client.get(href)
+            assert again.status_code == 200
+            assert list_docs.call_args.args[1] == asked
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("doc_type", ["invoice", "bill", "memo", "credit_note", "consignment_in", "debit_note"])
+    async def test_an_empty_first_view_with_drafts_opens_the_drafts_and_a_chosen_filter_stays(self, ui_client, doc_type):
+        counts = {"count_by_status": {"draft": 2}, "all_issued_count": 0, "total_count": 0, "draft_count": 2}
+        list_docs = AsyncMock(return_value={"items": [], "total": 0})
+        ui_client.cookies.update(_cookies())
+        with patch("ui.api_client.get_company", new=AsyncMock(return_value=_COMPANY)), \
+             patch("ui.api_client.list_docs", new=list_docs), \
+             patch("ui.api_client.get_doc_summary", new=AsyncMock(return_value=counts | {"cards": counts})):
+            r = await ui_client.get(f"/docs?type={doc_type}")
+            assert r.status_code == 302 and "view=drafts" in r.headers["location"], r.headers
+            assert f"type={doc_type}" in r.headers["location"]
+            for chosen, asked in (("all_issued=1", {"all_issued": "1"}), ("view=all", {"exclude_status": "draft"}),
+                                  ("status=void", {"status": "void"}), ("overdue_only=1", {"overdue_only": "1"})):
+                r = await ui_client.get(f"/docs?type={doc_type}&{chosen}")
+                assert r.status_code == 200, chosen
+                sent = list_docs.call_args.args[1]
+                assert {k: sent.get(k) for k in asked} == asked, (chosen, sent)
+                assert ("all_issued" in sent) == (chosen == "all_issued=1"), (chosen, sent)
 
     @pytest.mark.asyncio
     async def test_doc_search_keeps_filters(self, ui_client):
@@ -511,11 +554,15 @@ class TestLiveSearchResults:
             r = await ui_client.get("/docs/search?type=invoice&q=ruby", headers={"HX-Request": "true"})
         assert r.status_code == 200
         for text, oob in ((full.text, False), (r.text, True)):
-            for pattern in (r'<a[^>]*href="/docs/export/csv\?[^"]*"[^>]*>', r'<div[^>]*id="doc-cards"[^>]*>',
-                            r'<span[^>]*id="docs-summary"[^>]*>'):
+            for pattern in (r'<a[^>]*href="/docs/export/csv\?[^"]*"[^>]*>', r'<div[^>]*id="doc-cards"[^>]*>'):
                 tag = re.search(pattern, text)
                 assert tag, (pattern, text[:300])
                 assert ('hx-swap-oob="true"' in tag.group(0)) is oob, tag.group(0)
+            # The totals sit in the list footer inside #doc-content (GEN-069), which the search
+            # replaces, so they are sent again in place, never out of band.
+            tag = re.search(r'<span[^>]*id="docs-summary"[^>]*>', text)
+            assert tag and 'hx-swap-oob' not in tag.group(0), text[:300]
+            assert text.index('id="doc-content"') < text.index('id="docs-summary"')
         assert summary.call_args.args[1].get("q") == "ruby"
         assert re.search(r'id="docs-summary"[^>]*>.*?Invoices: 2<', r.text, re.S)
         assert 'id="doc-filters"' not in r.text and 'id="docs-dates"' not in r.text
@@ -585,7 +632,7 @@ class TestDateRangeDropdown:
         panel = re.search(r'<form[^>]*id="list-filters".*?</form>', r.text, re.S).group(0)
         labels = dict((v, k) for k, v in re.findall(r'<label for="([^"]*)" class="filter-field-label">([^<]*)</label>', panel))
         assert labels == {"Search quotations": "search-input", "Type": "filter-type", "Period": "filter-preset",
-                          "From": "filter-from", "To": "filter-to"}, labels
+                          "From": "filter-from", "To": "filter-to", "Currency": "filter-currency"}, labels
         for control_id in labels.values():
             assert f'id="{control_id}"' in panel, control_id
         assert re.search(r'<a href="/lists" class="[^"]*filter-reset', panel)
@@ -632,15 +679,16 @@ class TestDocsFilterPanel:
         summary = {**_SUMMARY, "ar_outstanding": 1234.5, "ar_total": 5000, "ar_paid": 3765.5, "total_count": 12,
                    "invoice_unvalued_count": 2}
         r = await self._get(ui_client, "/docs?type=invoice", summary)
-        header = re.search(r'<div class="page-header">.*?<div class="page-actions">', r.text, re.S).group(0)
-        subtitle = re.search(r'<div class="page-subtitle">\s*(<span id="docs-summary".*?)\s*</div>', header, re.S)
-        assert subtitle, header
+        # The totals of every match sit in the list footer, over the pager (GEN-069).
+        subtitle = re.search(r'<div class="list-footer">\s*<div class="doc-summary list-footer-totals">\s*(<span id="docs-summary".*?)\s*</?div', r.text, re.S)
+        assert subtitle, r.text[-3000:]
         items = re.findall(r'<span class="doc-summary-item[^"]*">([^<]*)</span>', subtitle.group(1))
-        assert items[0].startswith("AR: ") and "1,234.50" in items[0], items
-        assert items[1].startswith("Billed: ") and "5,000.00" in items[1], items
+        assert items[0] == "Invoices: 12", items
+        assert items[1].startswith("Total: ") and "5,000.00" in items[1], items
         assert items[2].startswith("Paid: ") and "3,765.50" in items[2], items
-        assert items[3] == "Invoices: 12", items
-        assert items[4].startswith("2 not in the totals"), items
+        assert items[3].startswith("Outstanding: ") and "1,234.50" in items[3], items
+        assert items[4].startswith("Overdue: "), items
+        assert items[5].startswith("2 not in the totals"), items
         assert "valuation-bar" not in r.text
 
     @pytest.mark.asyncio
@@ -657,5 +705,5 @@ class TestDocsFilterPanel:
         assert '<select name="type"' not in panel
         assert '<input type="hidden" name="type" value="invoice">' in panel
         assert re.search(r'<div class="list-page">', r.text)
-        order = [r.text.index(m) for m in ('id="docs-summary"', 'id="doc-cards"', 'id="doc-filters"', 'id="doc-content"')]
+        order = [r.text.index(m) for m in ('id="doc-cards"', 'id="doc-filters"', 'id="doc-content"', 'id="docs-summary"')]
         assert order == sorted(order), order

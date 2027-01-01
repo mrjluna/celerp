@@ -27,7 +27,7 @@ from celerp.models.accounting import UserCompany
 from celerp.models.company import Company, User
 import celerp.connectors.upsert as u
 
-from connector_test_support import add_item, inside_execution  # noqa: F401
+from connector_test_support import add_item, inside_execution, shopify_from_rest, shopify_graphql_url  # noqa: F401
 from test_helpers import make_authed_token, own_sessions_on, provision_company_books, ui_signed_in
 from migration_support import real_engine  # noqa: F401 - fixture
 
@@ -124,6 +124,23 @@ async def test_woocommerce_order_creates_doc(use_test_session):
 
 
 @pytest.mark.asyncio
+async def test_a_woocommerce_order_not_yet_paid_owes_its_total(use_test_session):
+    session = use_test_session
+    cid = await _seed_company(session, "WooOwed")
+    order = {"id": 56, "number": "1002", "status": "on-hold",
+             "line_items": [{"name": "Widget", "quantity": 2, "price": "5.00", "total": "10.00"}], "total": "10.00"}
+    assert await u.upsert_order_from_woocommerce(str(cid), order) == "created"
+    st = await _state(session, cid, "woocommerce:order:56")
+    assert (st["total"], st["amount_paid"], st["amount_outstanding"]) == (10.0, 0.0, 10.0)
+
+    # Synced again with a changed total, the order owes the new total.
+    order = {**order, "line_items": [{"name": "Widget", "quantity": 3, "price": "5.00", "total": "15.00"}],
+             "total": "15.00"}
+    await u.upsert_order_from_woocommerce(str(cid), order)
+    st = await _state(session, cid, "woocommerce:order:56")
+    assert (st["total"], st["amount_paid"], st["amount_outstanding"]) == (15.0, 0.0, 15.0)
+
+
 @pytest.mark.parametrize("state", ["live", "merged", "deleted"])
 async def test_a_woocommerce_order_names_the_live_contact_of_its_customer(use_test_session, state):
     """A registered customer's order names the contact the person kept after a merge, keeps the
@@ -231,26 +248,418 @@ async def test_woocommerce_order_with_a_held_number_needs_attention(use_test_ses
     assert (await _state(session, cid, "woocommerce:order:63"))["ref_id"] == "WOO-1003"
 
 
+def _booked(state: dict) -> tuple:
+    """(total, tax, revenue) the invoice posts, in its own currency."""
+    from celerp.services.auto_je import _sale_totals
+
+    return _sale_totals({**state, "conversion_rate": 1}, "USD")
+
+
 @pytest.mark.asyncio
-async def test_quickbooks_invoice_creates_doc(use_test_session):
+@pytest.mark.parametrize("calculation, amounts, discount, total", [
+    ("TaxExcluded", [30.0, 60.0], 0, 108.0),
+    ("TaxInclusive", [30.0, 60.0], 0, 108.0),  # QuickBooks answers the lines net of tax
+    ("TaxInclusive", [36.0, 72.0], 0, 108.0),  # the lines hold their tax
+    ("TaxInclusive", [36.0, 72.0], 54.0, 54.0),  # 45 sold plus 9 tax, lines before the discount
+    ("TaxExcluded", [30.0, 60.0], 45.0, 54.0),  # the same sale with its tax on top
+])
+async def test_quickbooks_invoice_creates_doc(use_test_session, calculation, amounts, discount, total):
+    from celerp.services.line_taxes import discounted_line_amounts
+
     session = use_test_session
     cid = await _seed_company(session, "QbInv")
+    tax = 18.0 if not discount else 9.0
     inv = {
         "Id": "77", "DocNumber": "INV-77", "Balance": 0,
-        "TotalAmt": 30.0, "CurrencyRef": {"value": "USD"}, "ExchangeRate": 35.5,
+        "TotalAmt": total, "CurrencyRef": {"value": "USD"}, "ExchangeRate": 35.5,
+        "GlobalTaxCalculation": calculation, "TxnTaxDetail": {"TotalTax": tax},
         "Line": [
-            {"DetailType": "SalesItemLineDetail", "Amount": 30.0, "Description": "Service",
-             "SalesItemLineDetail": {"Qty": 3, "UnitPrice": 10.0}},
-            {"DetailType": "SubTotalLineDetail", "Amount": 30.0},  # must be skipped
+            {"DetailType": "SalesItemLineDetail", "Amount": amounts[0], "Description": "Service",
+             "SalesItemLineDetail": {"Qty": 3, "UnitPrice": amounts[0] / 3}},
+            {"DetailType": "SalesItemLineDetail", "Amount": amounts[1], "Description": "Goods",
+             "SalesItemLineDetail": {"Qty": 1, "UnitPrice": amounts[1]}},
+            {"DetailType": "SubTotalLineDetail", "Amount": sum(amounts)},  # must be skipped
+            *([{"DetailType": "DiscountLineDetail", "Amount": discount}] if discount else []),
         ],
     }
     assert await u.upsert_invoice_from_quickbooks(str(cid), inv) == "created"
     st = await _state(session, cid, "quickbooks:invoice:77")
     assert st["status"] == "closed"           # Balance 0 -> closed
-    assert len(st["line_items"]) == 1         # subtotal row skipped
+    assert _booked(st) == (total, tax, total - tax)
+    assert [li["line_total"] for li in st["line_items"]] == [30.0, 60.0]  # subtotal row skipped
+    assert [li["unit_price"] for li in st["line_items"]] == [10.0, 60.0]
+    # The discount row is the document's own discount: 90 less 45 is the 45 sold, 15 and 30 by line.
+    assert st["discount_amount"] == st["discount"] == (45.0 if discount else 0)
+    sold = discounted_line_amounts(st["line_items"], st["discount_amount"], "USD")
+    assert [float(amount) for amount in sold] == ([15.0, 30.0] if discount else [30.0, 60.0])
     assert st["line_items"][0]["quantity"] == 3.0
     assert st["quickbooks_invoice_id"] == "77"
     assert st["conversion_rate"] == 35.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("calculation, amount, discount, tax", [
+    ("TaxExcluded", 90.0, 45.0, 0), ("TaxInclusive", 108.0, 54.0, 18.0),
+])
+async def test_a_discount_removed_in_quickbooks_is_removed_here(use_test_session, calculation, amount, discount, tax):
+    from celerp_docs.doc_money import money_from_lines
+
+    session = use_test_session
+    cid = await _seed_company(session, "QbDiscountRemoved")
+
+    def invoice(discount, tax):
+        return {"Id": "78", "DocNumber": "INV-78", "Balance": amount - discount, "TotalAmt": amount - discount,
+                "CurrencyRef": {"value": "USD"}, "GlobalTaxCalculation": calculation,
+                "TxnTaxDetail": {"TotalTax": tax},
+                "Line": [{"DetailType": "SalesItemLineDetail", "Amount": amount, "Description": "Goods",
+                          "SalesItemLineDetail": {"Qty": 1, "UnitPrice": amount}},
+                         *([{"DetailType": "DiscountLineDetail", "Amount": discount}] if discount else [])]}
+
+    assert await u.upsert_invoice_from_quickbooks(str(cid), invoice(discount, tax / 2)) == "created"
+    assert await u.upsert_invoice_from_quickbooks(str(cid), invoice(0, tax)) == "updated"
+    st = await _state(session, cid, "quickbooks:invoice:78")
+    assert (st["discount"], st["discount_amount"], st["total"], st["tax"]) == (0, 0, amount, tax)
+    # Saving the lines again charges what QuickBooks charges for them.
+    assert money_from_lines({**st, "tax": 0}, "USD")["total"] == 90.0
+
+
+async def _customer_known_there(session, cid, service: str, external_id: str) -> str:
+    """A customer the service's contact sync brought in, as a document here names it."""
+    from celerp_contacts import services as contacts
+
+    record = ({"Id": external_id, "DisplayName": "Acme"} if service == "quickbooks"
+              else {"ContactID": external_id, "Name": "Acme"})
+    await getattr(contacts, f"upsert_contact_from_{service}")(str(cid), record)
+    return await session.scalar(text(
+        "SELECT entity_id FROM projections WHERE company_id = :c AND entity_type = 'contact' "
+        f"AND state->'attributes'->>'{service}_id' = :x"), {"c": cid, "x": external_id})
+
+
+async def _held_back(session, name: str, **changes) -> str:
+    """A company with INV-9 issued here to Acme, 100 and 20 of tax, which no sync sends."""
+    cid = str(await _seed_company(session, name))
+    await _native_invoice(session, cid, **changes)
+    return cid
+
+
+async def _native_invoice(session, cid: str, **changes) -> None:
+    from celerp.events.engine import emit_event
+
+    await emit_event(
+        session, company_id=uuid.UUID(cid), entity_id="doc:native-9", entity_type="doc", event_type="doc.created",
+        data={"doc_type": "invoice", "ref_id": "INV-9", "status": "open", "currency": "USD", "contact_name": "Acme",
+              "subtotal": 100.0, "tax": 20.0, "total": 120.0, "amount_outstanding": 120.0,
+              "line_items": [{"name": "Goods", "quantity": 1, "unit_price": 100.0, "line_total": 100.0}], **changes},
+        actor_id=None, location_id=None, source="api", idempotency_key="native-9", metadata_={},
+    )
+    await session.commit()
+
+
+def _entered_there(service: str, *, net=100.0, customer="Acme", currency="USD", **changes) -> dict:
+    """INV-9 as a person enters it in the accounting system, with its tax of 20."""
+    if service == "xero":
+        return {"InvoiceID": "31", "InvoiceNumber": "INV-9", "Type": "ACCREC", "Status": "AUTHORISED",
+                "Total": net + 20, "TotalTax": 20.0, "AmountDue": net + 20, "CurrencyCode": currency,
+                "LineAmountTypes": "Exclusive", "Contact": {"ContactID": "c-1", "Name": customer},
+                "LineItems": [{"Description": "Goods", "Quantity": 1, "UnitAmount": net, "LineAmount": net,
+                               "TaxAmount": 20.0}], **changes}
+    return {"Id": "31", "DocNumber": "INV-9", "Balance": net + 20, "TotalAmt": net + 20,
+            "CurrencyRef": {"value": currency}, "GlobalTaxCalculation": "TaxExcluded",
+            "TxnTaxDetail": {"TotalTax": 20.0}, "CustomerRef": {"value": "1", "name": customer},
+            "Line": [{"DetailType": "SalesItemLineDetail", "Amount": net, "Description": "Goods",
+                      "SalesItemLineDetail": {"Qty": 1, "UnitPrice": net}}], **changes}
+
+
+async def _pull(monkeypatch, cid: str, service: str, invoice: dict, attention=None):
+    """The service's own invoice sync, which reads ``invoice`` there."""
+    from celerp.connectors.base import ConnectorContext
+
+    if service == "xero":
+        from celerp.connectors.xero import XeroConnector as Connector
+        monkeypatch.setattr(Connector, "_paginate", AsyncMock(return_value=[invoice]))
+    else:
+        from celerp.connectors.quickbooks import QuickBooksConnector as Connector
+        monkeypatch.setattr("celerp.connectors.quickbooks._query", AsyncMock(return_value=[invoice]))
+    return await Connector().sync_orders(
+        ConnectorContext(company_id=cid, access_token="t", store_handle="1"), attention=attention)
+
+
+async def _invoices(session, cid: str) -> dict:
+    return dict((await session.execute(text(
+        "SELECT entity_id, state FROM projections WHERE company_id = :c AND entity_type = 'doc'"), {"c": cid})).all())
+
+
+_BOTH = pytest.mark.parametrize("service", ["xero", "quickbooks"])
+
+
+@pytest.mark.asyncio
+@_BOTH
+@pytest.mark.parametrize("changes", [{}, {"accounting_sync_excluded": True}], ids=["listed", "excluded"])
+async def test_an_unsent_invoice_entered_by_hand_there_is_the_one_here(use_test_session, monkeypatch, service, changes):
+    session = use_test_session
+    cid = await _held_back(session, "HeldOnce", **changes)
+    for _ in range(2):
+        result = await _pull(monkeypatch, cid, service, _entered_there(service))
+        assert (result.created, result.errors, result.attention) == (0, None, [])
+    from celerp_docs.doc_service import list_unsynced_invoices
+    assert await list_unsynced_invoices(cid, service) == []  # and the next sync out names it no more
+    docs = await _invoices(session, cid)
+    assert list(docs) == ["doc:native-9"]
+    assert docs["doc:native-9"][f"{service}_invoice_id"] == "31"
+    assert (docs["doc:native-9"]["total"], docs["doc:native-9"]["amount_outstanding"]) == (120.0, 120.0)
+
+
+@pytest.mark.asyncio
+@_BOTH
+@pytest.mark.parametrize("other, theirs", [
+    ({"net": 90.0}, "USD 110.00 (Acme)"), ({"customer": "Bolt"}, "USD 120.00 (Bolt)"),
+    ({"currency": "EUR"}, "EUR 120.00 (Acme)"),
+], ids=["total", "customer", "currency"])
+async def test_an_invoice_that_only_shares_an_unsent_number_is_named_to_a_person(
+        use_test_session, monkeypatch, service, other, theirs):
+    session = use_test_session
+    cid = await _held_back(session, "SameNumber")
+    invoice = _entered_there(service, **other)
+    result = await _pull(monkeypatch, cid, service, invoice)
+    assert result.errors is None
+    [entry] = result.attention
+    assert entry["doc_id"] == "doc:native-9" and entry["signature"]
+    assert theirs in str(entry["reason"]) and "USD 120.00 (Acme)" in str(entry["reason"]), entry
+    # The same state again is the same entry, which a person can close.
+    [again] = (await _pull(monkeypatch, cid, service, invoice, result.attention)).attention
+    assert again["signature"] == entry["signature"]
+    docs = await _invoices(session, cid)
+    assert len(docs) == 2 and not docs["doc:native-9"].get(f"{service}_invoice_id")
+
+
+@pytest.mark.asyncio
+@_BOTH
+async def test_an_invoice_with_the_same_total_and_another_tax_is_named_with_both_taxes(
+        use_test_session, monkeypatch, service):
+    session = use_test_session
+    cid = await _held_back(session, "OtherTax")
+    tax = {"TotalTax": 0.0} if service == "xero" else {"TxnTaxDetail": {"TotalTax": 0.0}}
+    invoice = _entered_there(service, net=120.0, **tax)
+    invoice.update({"Total": 120.0, "AmountDue": 120.0} if service == "xero" else {"TotalAmt": 120.0, "Balance": 120.0})
+    if service == "xero":
+        invoice["LineItems"][0]["TaxAmount"] = 0.0
+    result = await _pull(monkeypatch, cid, service, invoice)
+    assert result.errors is None
+    [entry] = result.attention
+    assert "USD 120.00 (Acme), of which USD 0.00 is tax" in str(entry["reason"]), entry
+    assert "USD 120.00 (Acme), of which USD 20.00 is tax" in str(entry["reason"]), entry
+    [again] = (await _pull(monkeypatch, cid, service, invoice, result.attention)).attention
+    assert again["signature"] == entry["signature"]
+    docs = await _invoices(session, cid)
+    assert len(docs) == 2 and not docs["doc:native-9"].get(f"{service}_invoice_id")
+
+
+@pytest.mark.asyncio
+@_BOTH
+async def test_the_second_copy_of_a_sale_stays_void_once_voided(use_test_session, monkeypatch, service):
+    from celerp.events.engine import emit_event
+
+    session = use_test_session
+    cid = await _held_back(session, "VoidedCopy")
+    first = await _pull(monkeypatch, cid, service, _entered_there(service, net=90.0))
+    [copy] = [e for e in await _invoices(session, cid) if e != "doc:native-9"]
+    await emit_event(
+        session, company_id=uuid.UUID(cid), entity_id=copy, entity_type="doc", event_type="doc.voided", data={},
+        actor_id=None, location_id=None, source="api", idempotency_key="void-copy", metadata_={})
+    await session.commit()
+    # Even once its total there is put right.
+    result = await _pull(monkeypatch, cid, service, _entered_there(service), first.attention)
+    assert (result.created, result.errors, result.attention) == (0, None, [])
+    docs = await _invoices(session, cid)
+    assert docs[copy]["status"] == "void" and docs["doc:native-9"]["status"] == "open"
+
+
+@pytest.mark.asyncio
+@_BOTH
+async def test_an_invoice_voided_there_is_not_taken_for_the_unsent_one(use_test_session, monkeypatch, service):
+    session = use_test_session
+    cid = await _held_back(session, "VoidThere")
+    voided = _entered_there(service, Status="VOIDED") if service == "xero" else _entered_there(
+        service, TotalAmt=0, Balance=0, TxnTaxDetail={"TotalTax": 0}, Line=[])
+    result = await _pull(monkeypatch, cid, service, voided)
+    assert result.errors is None and "twice" not in str(result.attention)
+    assert not (await _invoices(session, cid))["doc:native-9"].get(f"{service}_invoice_id")
+
+
+@pytest.mark.asyncio
+async def test_an_invoice_made_here_is_sent_to_the_customer_known_there(use_test_session):
+    """Xero takes a customer by id or by name, QuickBooks only by id, so an invoice QuickBooks
+    cannot place waits for a person, who enters it there and has the two linked."""
+    from celerp.connectors.upsert import push_hold
+    from celerp.connectors.xero import _invoice_request
+    from celerp_docs.doc_service import invoice_for_push, list_unsynced_invoices
+
+    session = use_test_session
+    for service in ("quickbooks", "xero"):
+        cid = str(await _seed_company(session, f"Known{service}"))
+        contact_id = await _customer_known_there(session, uuid.UUID(cid), service, "42")
+        await _native_invoice(session, cid, tax=0.0, total=100.0, contact_id=contact_id)
+        [listed], one = await list_unsynced_invoices(cid, service), await invoice_for_push(cid, "doc:native-9", service)
+        assert listed["customer_external_id"] == one["customer_external_id"] == "42"
+        assert push_hold(listed, service) is None
+    assert _invoice_request(one)["Invoices"][0]["Contact"] == {"ContactID": "42"}
+
+    cid = str(await _seed_company(session, "Unknown"))
+    await _native_invoice(session, cid, tax=0.0, total=100.0)
+    [listed] = await list_unsynced_invoices(cid, "xero")
+    assert push_hold(listed, "Xero") is None
+    assert _invoice_request(listed)["Invoices"][0]["Contact"] == {"Name": "Acme"}
+    [listed] = await list_unsynced_invoices(cid, "quickbooks")
+    assert "customer is not linked" in push_hold(listed, "QuickBooks")
+    assert "customer is not linked" in push_hold({**listed, "customer_name": ""}, "Xero")
+
+
+@pytest.mark.asyncio
+async def test_an_invoice_held_for_its_customer_is_linked_once_entered_there(use_test_session, monkeypatch):
+    session = use_test_session
+    cid = str(await _seed_company(session, "HeldForCustomer"))
+    await _native_invoice(session, cid, tax=0.0, total=100.0)
+    invoice = _entered_there("quickbooks", TotalAmt=100.0, Balance=100.0, TxnTaxDetail={"TotalTax": 0})
+    result = await _pull(monkeypatch, cid, "quickbooks", invoice)
+    assert (result.errors, result.attention) == (None, [])
+    docs = await _invoices(session, cid)
+    assert list(docs) == ["doc:native-9"] and docs["doc:native-9"]["quickbooks_invoice_id"] == "31"
+
+
+def _voided_there(service: str) -> dict:
+    """INV-9 as the service states it once voided: Xero by its status, QuickBooks by amounts and
+    quantities of 0 and its note."""
+    if service == "xero":
+        return _entered_there(service, Status="VOIDED", AmountDue=0)
+    return _entered_there(service, TotalAmt=0, Balance=0, TxnTaxDetail={"TotalTax": 0}, PrivateNote="Voided", Line=[
+        {"DetailType": "SalesItemLineDetail", "Amount": 0, "Description": "Goods",
+         "SalesItemLineDetail": {"Qty": 0}}])
+
+
+@pytest.mark.asyncio
+@_BOTH
+@pytest.mark.parametrize("paid_here", [False, True], ids=["unpaid", "paid-here"])
+async def test_an_invoice_voided_there_after_its_import_is_void_here_or_told(
+        use_test_session, monkeypatch, service, paid_here):
+    from celerp.events.engine import emit_event
+
+    session = use_test_session
+    cid = str(await _seed_company(session, "VoidLater"))
+    await _pull(monkeypatch, cid, service, _entered_there(service))
+    [doc_id] = await _invoices(session, cid)
+    if paid_here:
+        await emit_event(
+            session, company_id=uuid.UUID(cid), entity_id=doc_id, entity_type="doc", event_type="doc.payment.received",
+            data={"amount": 50.0, "payment_date": "2026-09-11"},
+            actor_id=None, location_id=None, source="api", idempotency_key="paid-here", metadata_={})
+        await session.commit()
+    first = await _pull(monkeypatch, cid, service, _voided_there(service))
+    again = await _pull(monkeypatch, cid, service, _voided_there(service), first.attention)
+    assert (first.errors, again.errors) == (None, None)
+    state = (await _invoices(session, cid))[doc_id]
+    if paid_here:
+        assert state["status"] == "partial" and state["amount_outstanding"] == 70.0
+        [entry] = again.attention
+        assert entry["doc_id"] == doc_id and entry["signature"] == first.attention[0]["signature"]
+        assert "voided in" in str(entry["reason"]) and "payments" in str(entry["reason"])
+    else:
+        assert (state["status"], state["amount_outstanding"], state["total"]) == ("void", 0.0, 120.0)
+        assert (first.updated, again.updated, again.attention) == (1, 0, [])
+
+
+@pytest.mark.asyncio
+@_BOTH
+async def test_an_invoice_voided_there_before_it_was_read_brings_no_sale(use_test_session, monkeypatch, service):
+    session = use_test_session
+    cid = str(await _seed_company(session, "VoidFirst"))
+    result = await _pull(monkeypatch, cid, service, _voided_there(service))
+    assert (result.created, result.skipped, result.errors, result.attention) == (0, 1, None, [])
+    assert await _invoices(session, cid) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_quickbooks_invoice_given_away_is_not_taken_for_a_voided_one(use_test_session, monkeypatch):
+    session = use_test_session
+    cid = str(await _seed_company(session, "GivenAway"))
+    await _pull(monkeypatch, cid, "quickbooks", _entered_there(
+        "quickbooks", TotalAmt=0, Balance=0, TxnTaxDetail={"TotalTax": 0}, Line=[
+            {"DetailType": "SalesItemLineDetail", "Amount": 0, "Description": "Sample",
+             "SalesItemLineDetail": {"Qty": 2, "UnitPrice": 0}}]))
+    [state] = (await _invoices(session, cid)).values()
+    assert (state["status"], state["total"]) == ("closed", 0.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["DRAFT", "SUBMITTED"])
+async def test_a_xero_draft_is_a_draft_here_until_it_is_approved_there(use_test_session, monkeypatch, status):
+    session = use_test_session
+    cid = str(await _seed_company(session, "XeroDraft"))
+    result = await _pull(monkeypatch, cid, "xero", _entered_there("xero", Status=status))
+    assert (result.created, result.errors, result.attention) == (1, None, [])
+    [(doc_id, state)] = (await _invoices(session, cid)).items()
+    assert (state["status"], state["total"]) == ("draft", 120.0)
+    await _pull(monkeypatch, cid, "xero", _entered_there("xero"))
+    assert (await _invoices(session, cid))[doc_id]["status"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_a_xero_draft_deleted_there_is_void_here(use_test_session, monkeypatch):
+    session = use_test_session
+    cid = str(await _seed_company(session, "XeroDeleted"))
+    await _pull(monkeypatch, cid, "xero", _entered_there("xero", Status="DRAFT"))
+    await _pull(monkeypatch, cid, "xero", _entered_there("xero", Status="DELETED"))
+    [state] = (await _invoices(session, cid)).values()
+    assert (state["status"], state["amount_outstanding"]) == ("void", 0.0)
+
+
+@pytest.mark.asyncio
+async def test_an_unsent_invoice_still_a_draft_in_xero_is_linked_once_approved(use_test_session, monkeypatch):
+    session = use_test_session
+    cid = await _held_back(session, "DraftThere")
+    draft = await _pull(monkeypatch, cid, "xero", _entered_there("xero", Status="DRAFT"))
+    assert (draft.created, draft.skipped, draft.errors, draft.attention) == (0, 1, None, [])
+    assert not (await _invoices(session, cid))["doc:native-9"].get("xero_invoice_id")
+    await _pull(monkeypatch, cid, "xero", _entered_there("xero"))
+    docs = await _invoices(session, cid)
+    assert list(docs) == ["doc:native-9"] and docs["doc:native-9"]["xero_invoice_id"] == "31"
+
+
+async def _pushed_by(what: str, cid: str, changed: bool) -> str:
+    """One platform record of each kind, in its first state or after a change there."""
+    from celerp_inventory.routes import ItemCreate
+
+    if what in ("quickbooks", "xero"):
+        paid = {"xero": {"Status": "PAID", "AmountDue": 0}, "quickbooks": {"Balance": 0}}[what]
+        return await getattr(u, f"upsert_invoice_from_{what}")(cid, _entered_there(what, **(paid if changed else {})))
+    if what == "shopify":
+        return await u.upsert_order_from_shopify(cid, {
+            "id": 31, "name": "#31", "financial_status": "paid" if changed else "pending", "currency": "USD",
+            "line_items": [{"title": "T", "quantity": 1, "price": "3.00"}], "total_price": "3.00"})
+    if what == "contact":
+        return await u.upsert_contact_from_quickbooks(cid, {"Id": "31", "DisplayName": "Bolt" if changed else "Acme"})
+    return await u.upsert_item(cid, ItemCreate(sku="S-31", name="Bolt" if changed else "Acme", sell_by="piece",
+                                               quantity=2 if changed else 5, sale_price=1.0,
+                                               idempotency_key="shopify:31"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what, key, shown", [
+    ("quickbooks", "quickbooks:invoice:31", {"status": "open", "amount_outstanding": 120.0}),
+    ("xero", "xero:invoice:31", {"status": "open", "amount_outstanding": 120.0}),
+    ("shopify", "shopify:order:31", {"status": "open", "amount_outstanding": 3.0}),
+    ("contact", "quickbooks:customer:31", {"name": "Acme"}),
+    ("item", "shopify:31", {"name": "Acme", "quantity": 5}),
+])
+async def test_a_change_taken_back_on_the_platform_is_taken_back_here(use_test_session, what, key, shown):
+    """A payment reversed there leaves the invoice owed here again; each state is written once."""
+    session = use_test_session
+    cid = await _seed_company(session, f"BackAgain{what}")
+    outcomes = []
+    for changed in (False, True, True, False, False, True, False):
+        outcomes.append(await _pushed_by(what, str(cid), changed))
+        state = await _state(session, cid, key)
+        assert ({k: state.get(k) for k in shown} == shown) is not changed
+    assert outcomes == ["created", "updated", "noop", "updated", "noop", "updated", "updated"]
 
 
 @pytest.mark.asyncio
@@ -297,6 +706,39 @@ async def test_reimport_with_changed_data_updates_the_doc(use_test_session):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("service", ["xero", "quickbooks"])
+@pytest.mark.parametrize("currency, total, tax, net, unit_price", [
+    ("JPY", 1000.0, 91.0, 909.0, 129.8571),
+    ("USD", 100.0, 16.67, 83.33, 11.904286),
+    ("KWD", 10.0, 1.667, 8.333, 1.1904286),
+])
+async def test_tax_inclusive_invoice_whose_net_does_not_divide_evenly(
+        use_test_session, service, currency, total, tax, net, unit_price):
+    """Seven units at a price holding its tax: the unit price without it is rounded, the line's total is exact."""
+    session = use_test_session
+    cid = await _seed_company(session, "Uneven")
+    inv = {
+        "xero": {
+            "InvoiceID": "i7", "InvoiceNumber": "X-7", "Status": "AUTHORISED", "Total": total, "TotalTax": tax,
+            "AmountDue": total, "CurrencyCode": currency, "LineAmountTypes": "Inclusive",
+            "LineItems": [{"Description": "Goods", "Quantity": 7, "UnitAmount": round(total / 7, 4),
+                           "LineAmount": total, "TaxAmount": tax}]},
+        "quickbooks": {
+            "Id": "i7", "DocNumber": "Q-7", "Balance": total, "TotalAmt": total, "CurrencyRef": {"value": currency},
+            "GlobalTaxCalculation": "TaxInclusive", "TxnTaxDetail": {"TotalTax": tax},
+            "Line": [{"DetailType": "SalesItemLineDetail", "Amount": total, "Description": "Goods",
+                      "SalesItemLineDetail": {"Qty": 7, "UnitPrice": total / 7}}]},
+    }[service]
+    upsert = getattr(u, f"upsert_invoice_from_{service}")
+    assert await upsert(str(cid), inv) == "created"
+    st = await _state(session, cid, f"{service}:invoice:i7")
+    assert (st["total"], st["tax"]) == (total, tax)
+    assert [(li["quantity"], li["unit_price"], li["line_total"]) for li in st["line_items"]] == [(7, unit_price, net)]
+    assert await upsert(str(cid), inv) == "noop"
+    assert await _state(session, cid, f"{service}:invoice:i7") == st
+
+
+@pytest.mark.asyncio
 async def test_line_totals_are_decimal_quantized(use_test_session):
     """P11: money amounts go through Decimal quantization — no 0.30000000000000004."""
     session = use_test_session
@@ -311,18 +753,26 @@ async def test_line_totals_are_decimal_quantized(use_test_session):
 
 
 @pytest.mark.asyncio
-async def test_xero_invoice_creates_doc(use_test_session):
+@pytest.mark.parametrize("types, taxed, zero_rated", [
+    ("Exclusive", (100.0, 20.0), (50.0, 0.0)),
+    ("Inclusive", (120.0, 20.0), (50.0, 0.0)),
+])
+async def test_xero_invoice_creates_doc(use_test_session, types, taxed, zero_rated):
     session = use_test_session
     cid = await _seed_company(session, "XeroInv")
     inv = {
         "InvoiceID": "abc-123", "InvoiceNumber": "X-1", "Status": "AUTHORISED",
-        "Total": 42.0, "AmountDue": 42.0, "CurrencyCode": "USD", "CurrencyRate": 0.025,
-        "LineItems": [{"Description": "Item", "Quantity": 1, "UnitAmount": 42.0, "LineAmount": 42.0}],
+        "Total": 170.0, "TotalTax": 20.0, "AmountDue": 170.0, "CurrencyCode": "USD", "CurrencyRate": 0.025,
+        "LineAmountTypes": types,
+        "LineItems": [{"Description": "Item", "Quantity": 2, "UnitAmount": gross / 2, "LineAmount": gross,
+                       "TaxAmount": tax} for gross, tax in (taxed, zero_rated)],
     }
     assert await u.upsert_invoice_from_xero(str(cid), inv) == "created"
     st = await _state(session, cid, "xero:invoice:abc-123")
     assert st["status"] == "open"             # AUTHORISED (not PAID) -> open
-    assert st["amount_outstanding"] == 42.0
+    assert st["amount_outstanding"] == 170.0
+    assert _booked(st) == (170.0, 20.0, 150.0)
+    assert [(li["unit_price"], li["line_total"]) for li in st["line_items"]] == [(50.0, 100.0), (25.0, 50.0)]
     assert st["xero_invoice_id"] == "abc-123"
     assert st["conversion_rate"] == 40.0
 
@@ -337,6 +787,82 @@ async def test_shopify_order_still_works_after_import_fix(use_test_session):
              "line_items": [{"title": "T", "quantity": 1, "price": "3.00"}], "total_price": "3.00"}
     assert await u.upsert_order_from_shopify(str(cid), order) == "created"
     assert await _ledger_rows(session, cid, "shopify:order:9001") == 1
+
+
+SHOP_ORDER = {"id": 9002, "name": "#1002", "currency": "USD", "total_price": "100.00",
+              "current_total_price": "100.00", "total_refunded": "0.00",
+              "line_items": [{"title": "T", "quantity": 1, "price": "100.00"}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,received,owing,refunds,expect", [
+    ("pending", "0.00", "100.00", [], ("open", 100.0)),
+    ("partially_paid", "60.00", "40.00", [], ("open", 40.0)),
+    ("paid", "100.00", "0.00", [], ("closed", 0.0)),
+    ("refunded", "100.00", "0.00", [{"id": 1}], ("open", 0.0)),
+])
+async def test_an_ordinary_shop_invoice_owes_what_the_shop_says_is_owing(
+        use_test_session, status, received, owing, refunds, expect):
+    """Without a tax authority obligation a Shopify order is a snapshot that books nothing: its
+    balance is the amount the store states is still owing (a part payment owes the rest, a
+    refunded order owes nothing), never its total because the status is not paid, and no payment
+    or journal is invented from it, also when the order comes again."""
+    session = use_test_session
+    cid = await _seed_company(session, f"ShopOwes{status}")
+    order = SHOP_ORDER | {"financial_status": status, "total_received": received,
+                          "total_outstanding": owing, "refunds": refunds}
+    assert await u.upsert_order_from_shopify(str(cid), order) == "created"
+    st = await _state(session, cid, "shopify:order:9002")
+    assert (st["status"], float(st["amount_outstanding"])) == expect, st
+    assert await u.upsert_order_from_shopify(str(cid), order) == "noop"
+    assert await _ledger_rows(session, cid, "shopify:order:9002") == 1
+    booked = (await session.execute(text(
+        "SELECT count(*) FROM projections WHERE company_id = :c AND entity_type = 'journal_entry'"
+        " AND entity_id LIKE 'je:auto:doc:shopify:order:9002:%'"), {"c": cid})).scalar_one()
+    assert booked == 0
+
+
+SHOP_PARTS = {
+    "discount, shipping and tax": (
+        {"total_price": "100.00", "total_tax": "5.00",
+         "line_items": [{"title": "Mug", "quantity": 2, "price": "50.00", "discount_allocations": [{"amount": "10.00"}]}],
+         "shipping_lines": [{"title": "Post", "discounted_price": "5.00"}]},
+        [("Mug", 2.0, 45.0, 90.0)], (90.0, 5.0, 5.0, 100.0)),
+    "taxes included": (
+        {"total_price": "115.50", "total_tax": "10.50", "taxes_included": True,
+         "line_items": [{"title": "Mug", "quantity": 2, "price": "55.00", "tax_lines": [{"price": "10.00"}]}],
+         "shipping_lines": [{"title": "Post", "discounted_price": "5.50", "tax_lines": [{"price": "0.50"}]}]},
+        [("Mug", 2.0, 50.0, 100.0)], (100.0, 5.0, 10.5, 115.5)),
+    "duties and fees": (
+        {"total_price": "100.00", "total_duties": "12.00", "total_additional_fees": "8.00",
+         "line_items": [{"title": "Mug", "quantity": 1, "price": "80.00"}]},
+        [("Mug", 1.0, 80.0, 80.0), ("Duties", 1.0, 12.0, 12.0), ("Additional fees", 1.0, 8.0, 8.0)],
+        (100.0, 0.0, 0.0, 100.0)),
+    "not itemized": (
+        {"total_price": "103.00", "line_items": [{"title": "Mug", "quantity": 1, "price": "100.00"}]},
+        [("Mug", 1.0, 100.0, 100.0), ("Difference not itemized by Shopify", 1.0, 3.0, 3.0)],
+        (103.0, 0.0, 0.0, 103.0)),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(SHOP_PARTS))
+async def test_an_ordinary_shop_invoice_adds_up_to_the_order_total(use_test_session, kind):
+    """A Shopify order's invoice states what the order charged, part by part: each line after
+    every discount the shop gave on it, net of tax when the shop's prices include it, the shipping
+    after its discount, the tax, duties and other fees, so its lines, shipping and tax add up to
+    the order total. A part the store does not itemize is carried as one line saying so, never
+    dropped and never folded into a line the shop stated. Reading the order again changes nothing."""
+    session = use_test_session
+    cid = await _seed_company(session, f"ShopParts{kind}")
+    fields, lines, (subtotal, shipping, tax, total) = SHOP_PARTS[kind]
+    order = {"id": 9003, "name": "#1003", "currency": "USD", "financial_status": "pending"} | fields
+    assert await u.upsert_order_from_shopify(str(cid), order) == "created"
+    st = await _state(session, cid, "shopify:order:9003")
+    assert [(li["name"], li["quantity"], li["unit_price"], li["line_total"]) for li in st["line_items"]] == lines, st
+    assert (st["subtotal"], st["shipping"], st["tax"], st["total"]) == (subtotal, shipping, tax, total), st
+    assert round(sum(li["line_total"] for li in st["line_items"]) + st["shipping"] + st["tax"], 2) == st["total"]
+    assert await u.upsert_order_from_shopify(str(cid), order) == "noop"
 
 
 # ── Contacts ──────────────────────────────────────────────────────────────────
@@ -357,7 +883,8 @@ async def test_contacts_create_for_all_platforms(use_test_session):
         "Phones": [{"PhoneType": "DEFAULT", "PhoneNumber": "+61 2 9374 4000"}],
         "Addresses": [{"City": "Sydney", "Country": "AU"}]}) == "created"
     assert await u.upsert_contact_from_shopify(str(cid), {
-        "id": 4, "first_name": "Dan", "email": "dan@x.test", "addresses": [{"city": "LA"}]}) == "created"
+        "id": 4, "first_name": "Dan", "email": "dan@x.test", "addresses": [{"city": "LA"}]},
+        store="test-store.myshopify.com") == "created"
 
     for key in ("woocommerce:customer:1", "quickbooks:customer:2", "xero:contact:x-3", "shopify:customer:4"):
         assert await _ledger_rows(session, cid, key) == 1
@@ -542,8 +1069,10 @@ async def test_invoice_push_writeback_prevents_duplicate(use_test_session, monke
     await emit_event(
         session, company_id=cid, entity_id="doc:native-1", entity_type="doc",
         event_type="doc.created",
-        data={"doc_type": "invoice", "ref_id": "INV-100", "status": "open", "total": 50.0,
-              "line_items": [{"description": "X", "quantity": 1, "unit_price": 50.0, "total": 50.0}]},
+        data={"doc_type": "invoice", "ref_id": "INV-100", "status": "open", "total": 45.0,
+              "contact_id": await _customer_known_there(session, cid, "quickbooks", "42"),
+              "line_items": [{"description": "X", "quantity": 4, "unit_price": 12.5, "discount_pct": 10,
+                              "line_total": 45.0}]},
         actor_id=None, location_id=None, source="api", idempotency_key="native-1", metadata_={},
     )
     await session.commit()  # the invoice was saved by its own request before the push
@@ -557,6 +1086,13 @@ async def test_invoice_push_writeback_prevents_duplicate(use_test_session, monke
     resp.json = MagicMock(return_value={"Invoice": {"Id": "QB-555"}})
     client = MagicMock()
     client.post = AsyncMock(return_value=resp)
+
+    async def query(_url, *, params, **_kwargs):
+        # QuickBooks answers with the records asked for, and with neither a list nor a count for none.
+        items = {"Item": [{"Id": "7"}]} if " FROM Item " in params["query"] else {}
+        return MagicMock(json=MagicMock(return_value={"QueryResponse": items}))
+
+    client.get = query
     client.__aenter__ = AsyncMock(return_value=client)
     client.__aexit__ = AsyncMock(return_value=False)
     monkeypatch.setattr("celerp.connectors.quickbooks.RateLimitedClient", lambda *a, **k: client)
@@ -565,6 +1101,11 @@ async def test_invoice_push_writeback_prevents_duplicate(use_test_session, monke
     connector = QuickBooksConnector()
     first = await connector.sync_invoices_out(ctx)
     assert first.created == 1 and not first.errors
+    assert client.post.await_args.kwargs["json"]["CustomerRef"] == {"value": "42"}
+    # QuickBooks holds no line discount and refuses an Amount other than Qty x UnitPrice.
+    [line] = client.post.await_args.kwargs["json"]["Line"]
+    assert (line["Amount"], line["SalesItemLineDetail"]) == (
+        45.0, {"ItemRef": {"value": "7"}, "Qty": 4.0, "UnitPrice": 11.25})
 
     # After push: stamped, and no longer a candidate.
     after = await list_unsynced_invoices(str(cid), "quickbooks")
@@ -651,46 +1192,51 @@ async def test_woocommerce_processing_order_reserves_across_lots(use_test_sessio
 
 
 @pytest.mark.asyncio
-async def test_a_woocommerce_line_over_several_lots_splits_its_total_by_quantity_to_the_cent(use_test_session):
-    """Each lot a WooCommerce line draws from takes its quantity's share of the line total, in
-    cents, and the shares add up to the line total exactly (10.00 over 1 + 2 pieces)."""
+async def test_woocommerce_line_over_lots_is_shared_by_the_one_allocation(use_test_session):
+    """A line drawn from several lots shares its total by the books' one allocation: 1.00 over
+    three single pieces is 0.34 / 0.33 / 0.33, never a unit price rounded per lot with the
+    remainder on the last."""
     from datetime import datetime, timezone
 
     from celerp.models.projections import Projection
+    from celerp.services.money import allocate_pro_rata, to_decimal
     from celerp_inventory.services import upsert_external_product
 
     session = use_test_session
-    cid = await _seed_company(session, "WooLotSplit")
+    cid = await _seed_company(session, "WooLotShares")
     now = datetime.now(timezone.utc)
     _, root_id = await upsert_external_product(
-        str(cid), platform="woocommerce", product_id="502", variation_id=None, sku="SPLIT-SKU",
-        name="Split Product", seed_quantity=False, link_fields={"manage_stock": True},
+        str(cid), platform="woocommerce", product_id="511", variation_id=None, sku="SHARE-SKU",
+        name="Share Product", seed_quantity=False, link_fields={"manage_stock": True},
     )
-    for suffix, qty in (("a", 1), ("b", 2)):
+    for suffix in "abc":
         session.add(Projection(
-            company_id=cid, entity_id=f"item:split-lot-{suffix}", entity_type="item",
+            company_id=cid, entity_id=f"item:share-{suffix}", entity_type="item",
             version=1, created_at=now, updated_at=now,
             state={
-                "sku": "SPLIT-SKU", "name": "Split Product", "quantity": qty,
+                "sku": "SHARE-SKU", "name": "Share Product", "quantity": 1,
                 "status": "available", "sell_by": "piece", "lot": True,
                 "parent_item_id": root_id, "allow_splitting": True,
             },
         ))
     await session.commit()
-
     order = {
         "id": 992, "number": "992", "status": "processing", "currency": "USD",
-        "total": "10.00", "total_tax": "0",
+        "total": "1.00", "total_tax": "0",
         "line_items": [{
-            "product_id": 502, "variation_id": 0, "sku": "SPLIT-SKU", "name": "Split Product",
-            "quantity": 3, "total": "10.00", "total_tax": "0",
+            "product_id": 511, "variation_id": 0, "sku": "SHARE-SKU", "name": "Share Product",
+            "quantity": 3, "total": "1.00", "total_tax": "0",
         }],
         "shipping_lines": [], "fee_lines": [],
     }
+
     assert await u.upsert_order_from_woocommerce(str(cid), order) == "created"
-    doc = await session.get(Projection, {"company_id": cid, "entity_id": "doc:woocommerce:order:992"})
-    lines = sorted((li["quantity"], li["line_total"]) for li in doc.state["line_items"] if li.get("sku") == "SPLIT-SKU")
-    assert lines == [(1.0, 3.33), (2.0, 6.67)]
+    doc = (await session.execute(select(Projection).where(
+        Projection.company_id == cid, Projection.entity_id == "doc:woocommerce:order:992",
+    ))).scalar_one()
+    lines = doc.state["line_items"]
+    assert [line["quantity"] for line in lines] == [1, 1, 1]
+    assert [to_decimal(line["line_total"]) for line in lines] == allocate_pro_rata("1.00", [1, 1, 1], "USD")
 
 
 @pytest.mark.asyncio
@@ -1001,7 +1547,7 @@ async def test_woocommerce_refund_does_not_guess_restock_and_pauses_outbound_sto
     from celerp_connectors.routes import _set_order_reconciled
 
     await _attention_run(session, cid, [_entry("742", refund.value)])
-    await _set_order_reconciled(session, cid, "742", refund.value.signature, None)
+    await _set_order_reconciled(session, cid, "woocommerce", "742", refund.value.signature, None)
     session.expire_all()
     root = await session.get(
         Projection, {"company_id": cid, "entity_id": root_id},
@@ -1068,13 +1614,13 @@ async def test_woocommerce_stock_stays_paused_while_any_refund_on_the_product_is
             "inventory_sync_paused"
         )
 
-    await _set_order_reconciled(session, cid, "762", refunds["762"].signature, None)
+    await _set_order_reconciled(session, cid, "woocommerce", "762", refunds["762"].signature, None)
     assert await _paused() is True
 
-    await _set_order_reconciled(session, cid, "763", refunds["763"].signature, None)
+    await _set_order_reconciled(session, cid, "woocommerce", "763", refunds["763"].signature, None)
     assert await _paused() is False
 
-    await _set_order_reconciled(session, cid, "763", None, None)
+    await _set_order_reconciled(session, cid, "woocommerce", "763", None, None)
     assert await _paused() is True
 
 
@@ -1644,8 +2190,8 @@ async def test_sku_lookups_stay_exact_when_sql_cannot_narrow(use_test_session):
     assert loaded == expected
 
 
-async def _attention_run(session, cid, entries):
-    """The latest orders sync left these WooCommerce orders waiting on a person."""
+async def _attention_run(session, cid, entries, connector="woocommerce"):
+    """The latest orders sync of ``connector`` left these orders waiting on a person."""
     import json
     from datetime import datetime, timezone
 
@@ -1653,7 +2199,7 @@ async def _attention_run(session, cid, entries):
 
     now = datetime.now(timezone.utc)
     session.add(SyncRun(
-        company_id=str(cid), connector="woocommerce", entity="orders",
+        company_id=str(cid), connector=connector, entity="orders",
         started_at=now, finished_at=now, created_count=0, updated_count=0,
         skipped_count=0, status="success", attention_json=json.dumps(entries),
     ))
@@ -1729,7 +2275,7 @@ async def test_marking_a_change_that_was_replaced_is_refused(use_test_session):
         })
 
     with pytest.raises(HTTPException) as refused:
-        await _set_order_reconciled(session, cid, "2106", first.value.signature, None)
+        await _set_order_reconciled(session, cid, "woocommerce", "2106", first.value.signature, None)
     assert refused.value.status_code == 409
     session.expire_all()
     st = await _state(session, cid, "woocommerce:order:2106")
@@ -1774,14 +2320,14 @@ async def test_woocommerce_reconciled_order_is_left_alone_until_it_changes(use_t
         await u.upsert_order_from_woocommerce(str(cid), refunded)
     await _attention_run(session, cid, [_entry("2103", first.value)])
 
-    marked = await _set_order_reconciled(session, cid, "2103", first.value.signature, None)
+    marked = await _set_order_reconciled(session, cid, "woocommerce", "2103", first.value.signature, None)
     assert marked["entry"]["reconciled"] is True
     session.expire_all()
     st = await _state(session, cid, "woocommerce:order:2103")
     assert st["woocommerce_reconciliation_required"] is None
     assert await u.upsert_order_from_woocommerce(str(cid), refunded) == "noop"
 
-    undone = await _set_order_reconciled(session, cid, "2103", None, None)
+    undone = await _set_order_reconciled(session, cid, "woocommerce", "2103", None, None)
     assert undone["entry"]["reconciled"] is False
     session.expire_all()
     st = await _state(session, cid, "woocommerce:order:2103")
@@ -1789,7 +2335,7 @@ async def test_woocommerce_reconciled_order_is_left_alone_until_it_changes(use_t
     with pytest.raises(WooCommerceReconciliationRequired):
         await u.upsert_order_from_woocommerce(str(cid), refunded)
 
-    await _set_order_reconciled(session, cid, "2103", first.value.signature, None)
+    await _set_order_reconciled(session, cid, "woocommerce", "2103", first.value.signature, None)
     with pytest.raises(WooCommerceReconciliationRequired) as second:
         await u.upsert_order_from_woocommerce(str(cid), {
             **refunded, "refunds": [*refunded["refunds"], {"id": 58, "total": "-1.00"}],
@@ -1816,7 +2362,7 @@ async def test_mark_reconciled_refusals(use_test_session, order_id, entry, signa
     if entry is not None:
         await _attention_run(session, cid, [entry])
     with pytest.raises(HTTPException) as exc:
-        await _set_order_reconciled(session, cid, order_id, signature, None)
+        await _set_order_reconciled(session, cid, "woocommerce", order_id, signature, None)
     assert exc.value.status_code == status
 
 
@@ -1885,7 +2431,7 @@ async def test_woocommerce_change_reverted_to_the_reconciled_state_releases_its_
     with pytest.raises(WooCommerceReconciliationRequired) as first:
         await u.upsert_order_from_woocommerce(str(cid), refunded)
     await _attention_run(session, cid, [_entry("782", first.value)])
-    await _set_order_reconciled(session, cid, "782", first.value.signature, None)
+    await _set_order_reconciled(session, cid, "woocommerce", "782", first.value.signature, None)
     assert await _woo_stock_paused(session, cid, root_id) is False
 
     with pytest.raises(WooCommerceReconciliationRequired):
@@ -1901,7 +2447,7 @@ async def test_woocommerce_change_reverted_to_the_reconciled_state_releases_its_
     assert st["woocommerce_reconciled_signature"] == first.value.signature
     assert await _woo_stock_paused(session, cid, root_id) is False
 
-    undone = await _set_order_reconciled(session, cid, "782", None, None)
+    undone = await _set_order_reconciled(session, cid, "woocommerce", "782", None, None)
     assert undone["entry"]["reconciled"] is False
     assert await _woo_stock_paused(session, cid, root_id) is True
 
@@ -1955,7 +2501,7 @@ async def test_woocommerce_order_missing_from_the_store_waits_on_a_person(use_te
     assert await _woo_stock_paused(session, cid, root_id) is True
 
     await _attention_run(session, cid, [entry])
-    await _set_order_reconciled(session, cid, "802", "gone", None)
+    await _set_order_reconciled(session, cid, "woocommerce", "802", "gone", None)
     assert await _woo_stock_paused(session, cid, root_id) is False
     assert await u.hold_missing_woocommerce_order(str(cid), "802") == {**entry, "reconciled": True}
     assert await _woo_stock_paused(session, cid, root_id) is False
@@ -1997,13 +2543,12 @@ async def test_shopify_import_relinks_a_product_after_disconnect(use_test_sessio
         company_id=str(cid), access_token="shpat_test", store_handle="relink-store.myshopify.com",
     )
     with respx.mock:
-        respx.get("https://relink-store.myshopify.com/admin/api/2024-01/products.json").mock(
-            return_value=httpx.Response(200, json={"products": [
+        respx.post(shopify_graphql_url("relink-store")).mock(
+            side_effect=shopify_from_rest(httpx.Response(200, json={"products": [
                 {"id": 1, "title": "Widget", "images": [], "variants": [
                     {"id": 10, "sku": "SHOP-RELINK", "title": "Default Title", "price": "9.99"},
                 ]},
-            ]})
-        )
+            ]})))
         result = await ShopifyConnector().sync_products(ctx)
 
     assert not result.errors
@@ -2137,6 +2682,50 @@ async def test_mark_and_undo_reconciled_through_the_routes(client, use_test_sess
     assert (await _state(session, cid, "woocommerce:order:2190"))["woocommerce_reconciliation_required"] == str(first.value)
 
 
+@pytest.mark.asyncio
+async def test_mark_and_undo_reconciled_for_an_order_of_another_platform(client, use_test_session, monkeypatch):
+    """An order a Shopify sync listed for a person (an issued invoice the shop changed) takes
+    Mark reconciled and Undo through the same routes: the list holds the mark, a mark for a
+    state the order no longer has is refused naming Shopify, and an entry that clears by
+    itself (no signature) takes none."""
+    import secrets
+
+    from jose import jwt
+    import celerp.gateway.state as gw_state
+    from celerp.config import settings
+
+    session = use_test_session
+    r = await client.post("/auth/register", json={
+        "company_name": "ShopRouteMark", "email": f"shop-{uuid.uuid4().hex[:8]}@example.test",
+        "name": "Admin", "password": "pwvalid1",
+    })
+    assert r.status_code == 200, r.text
+    token = r.json()["access_token"]
+    gateway_token = secrets.token_hex(32)
+    monkeypatch.setattr(gw_state, "_session_token", gateway_token, raising=False)
+    h = {"Authorization": f"Bearer {token}", "X-Session-Token": gateway_token}
+    cid = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])["company_id"]
+    await _attention_run(session, cid, [
+        {"id": "9001", "label": "#9001", "doc_id": "doc:shopify:order:9001", "reason": "refunded",
+         "signature": "sig-1"},
+        {"id": "9002", "label": "#9002", "doc_id": "doc:shopify:order:9002", "reason": "paid",
+         "payment": {"paid": "100", "paid_on": None}},
+    ], connector="shopify")
+    path = "/connectors/shopify/orders/9001/reconciled"
+
+    r = await client.post(path, headers=h, json={"signature": "sig-0"})
+    assert r.status_code == 409 and r.json()["detail"]["message_key"] == "connectors.order_changed", r.text
+    assert "Shopify" in r.json()["detail"]["message"], r.text
+    r = await client.post(path, headers=h, json={"signature": "sig-1"})
+    assert r.status_code == 200 and r.json()["entry"]["reconciled"] is True, r.text
+    r = await client.delete(path, headers=h)
+    assert r.status_code == 200 and r.json()["entry"]["reconciled"] is False, r.text
+    r = await client.post("/connectors/shopify/orders/9002/reconciled", headers=h, json={"signature": "sig-1"})
+    assert r.status_code == 409, r.text
+    r = await client.post("/connectors/nowhere/orders/9001/reconciled", headers=h, json={"signature": "sig-1"})
+    assert r.status_code == 404, r.text
+
+
 # ── First sync: linking matched products ──────────────────────────────────────
 
 @pytest.mark.asyncio
@@ -2241,6 +2830,8 @@ async def test_conflict_choice_settles_the_field(use_test_session, client, signe
 
     from celerp.models.sync_run import SyncRun
     from celerp.connectors.base import ExternalImportRecord
+    from celerp.connectors.product_links import external_link_for_state
+    from celerp.services.field_fingerprints import HELD_KEY, goes_out
     from celerp_inventory.services import upsert_external_product
     from connector_test_support import connect, item_state
 
@@ -2259,6 +2850,8 @@ async def test_conflict_choice_settles_the_field(use_test_session, client, signe
     entity_id, _ = await pull("Store v1")
     await _edit(session, cid, entity_id, name="Celerp v2")
     _, record = await pull("Store v3")
+    held = external_link_for_state(await item_state(session, cid, entity_id), "woocommerce")
+    assert held[HELD_KEY] == ["name"] and not goes_out(held, "name", "Celerp v2")
     entry = {"id": "960", "label": "Store v3", "kind": "conflict", "reason": "both",
              "entity_id": entity_id, "fields": record.conflicts[0]["fields"]}
     now = datetime.now(timezone.utc)
@@ -2275,6 +2868,9 @@ async def test_conflict_choice_settles_the_field(use_test_session, client, signe
     assert 'class="flash' not in r.text, r.text
     session.expire_all()
     assert (await item_state(session, cid, entity_id))["name"] == name
+    settled = external_link_for_state(await item_state(session, cid, entity_id), "woocommerce")
+    assert not settled.get(HELD_KEY)
+    assert goes_out(settled, "name", name) is (keep == "celerp")  # Celerp's kept value goes out
     _, record = await pull("Store v3")
     assert record.conflicts == []
     assert (await item_state(session, cid, entity_id))["name"] == name
@@ -2455,7 +3051,7 @@ async def _sync(cid, connector, display, **fields):
     errors, pending = [], {}
     await u.import_store_product(
         SimpleNamespace(company_id=str(cid)), SimpleNamespace(name=connector, display_name=display),
-        key="9001", label="Ruby", result=SyncResult(entity=SyncEntity.PRODUCTS), pending=pending, errors=errors,
+        key="9001", label="Ruby", result=SyncResult(entity=SyncEntity.PRODUCTS), pending=pending, errors=errors, failed=set(),
         product_id="9001", variation_id=None, sku="CT-1", name="Ruby", **fields)
     return errors, pending
 
@@ -2536,10 +3132,10 @@ async def test_a_shopify_sync_keeps_the_sell_unit_a_person_chose(use_test_sessio
     await session.commit()
     ctx = ConnectorContext(company_id=str(cid), access_token="shpat_test", store_handle="meter.myshopify.com")
     with respx.mock:
-        respx.get("https://meter.myshopify.com/admin/api/2024-01/products.json").mock(
-            return_value=httpx.Response(200, json={"products": [
+        respx.post(shopify_graphql_url("meter")).mock(
+            side_effect=shopify_from_rest(httpx.Response(200, json={"products": [
                 {"id": 1, "title": "Rope", "images": [], "variants": [
-                    {"id": 10, "sku": "ROPE-1", "title": "Default Title", "price": "6.00"}]}]}))
+                    {"id": 10, "sku": "ROPE-1", "title": "Default Title", "price": "6.00"}]}]})))
         result = await ShopifyConnector().sync_products(ctx)
     st = await _item(session, cid, eid)
     assert not result.errors

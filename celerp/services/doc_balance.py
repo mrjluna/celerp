@@ -11,7 +11,14 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from celerp.services.money import round_money, to_decimal
+from celerp.services.money import money_net, money_total, round_money, to_decimal
+from celerp.tax_regimes import NOTE_TYPES
+
+# The payment methods that record a credit note applied to a document rather than money:
+# the receiving side names its source (an invoice's "credit_note", a bill's
+# "supplier_credit") and the note's own side is "applied". A pair moves no cash, so it is
+# never refunded or deleted, only voided as a pair.
+CREDIT_APPLICATION_METHODS: frozenset[str] = frozenset({"credit_note", "applied", "supplier_credit"})
 
 # Older keys a document may carry a displayed value under (imported documents store their
 # number, dates and amounts this way). A field that is missing or empty is read from its first
@@ -104,14 +111,133 @@ def settled_on(state: dict) -> str | None:
     return max(days, default=None)
 
 
+def amount_due(state: dict) -> Decimal:
+    """What a document is owed in full: its total less the tax withheld on the document
+    (``withheld``, none when absent). The one owed figure every balance starts from. Raises as
+    to_decimal does on a value that is not a number."""
+    return money_net(doc_value(state, "total") or 0, state.get("withheld") or 0)
+
+
+# Only a credit note and the invoice it credits settle each other (``credited``). A bill is
+# settled by its payments and supplier returns alone, so a ``credited`` an older release
+# wrote on one takes nothing off what it owes.
+CREDITED_DOC_TYPES = frozenset({"invoice", "credit_note"})
+
+
+def sent_unissued(state: dict) -> bool:
+    """A document sent before it was issued. Emailing an issued one also leaves it at "sent", so
+    the durable ``finalized`` flag decides; an invoice issued before that flag existed is known by
+    its real number, which a pro forma (PF) does not have yet."""
+    if state.get("status") != "sent" or state.get("finalized"):
+        return False
+    number = str(state.get("ref_id") or state.get("doc_number") or "") if state.get("doc_type") == "invoice" else ""
+    return not number or number.upper().startswith("PF")
+
+
+def credited_amount(state: dict) -> Decimal:
+    """What an issued credit note settled between itself and the invoice it credits."""
+    return to_decimal(state.get("credited", 0) or 0) if state.get("doc_type") in CREDITED_DOC_TYPES else Decimal(0)
+
+
+def payment_status(state: dict, paid: Decimal, outstanding: Decimal) -> str:
+    """Paid once nothing is owed; partial while a payment or an issued credit note
+    (``credited``) has settled part of it; otherwise final."""
+    if outstanding == 0:
+        return "paid"
+    return "partial" if paid > 0 or credited_amount(state) > 0 else "final"
+
+
+_CREDIT_MEMO_STATUSES = {"final": "open", "partial": "partly_applied"}
+
+
+def credit_memo_status(doc: dict) -> str:
+    """The status a credit memo or vendor credit memo reads as: how much of its credit was used,
+    not what was paid. A settled one is refunded when all its credit went back as money, applied
+    when any of it settled a document. Emailing an issued one says nothing about its credit, so
+    it reads as its balance stands."""
+    status = doc.get("status") or ""
+    if doc.get("doc_type") not in NOTE_TYPES:
+        return status
+    if status == "sent" and not sent_unissued(doc) and (balance := outstanding_balance(doc)) is not None:
+        status = payment_status(doc, to_decimal(doc.get("amount_paid") or 0), balance)
+    if status != "paid":
+        return _CREDIT_MEMO_STATUSES.get(status, status)
+    applied = credited_amount(doc) > 0 or any(
+        p.get("method") == "applied" and p.get("status", "active") == "active" for p in doc.get("payments") or [])
+    return "applied" if applied else "refunded"
+
+
+# A document in one of these statuses was never issued, or no longer stands: it holds no
+# payment, and nothing it is paid makes it read as paid.
+UNISSUED_STATUSES = frozenset({"draft", "void"})
+
+# How the credit of an issued credit memo stands (``credit_standing``).
+CREDIT_STANDINGS: tuple[str, ...] = ("unapplied", "applied", "refunded")
+
+
+def credit_standing(doc: dict) -> str | None:
+    """How the credit of an issued credit memo or vendor credit memo stands, by
+    ``credit_memo_status``: applied, refunded, or unapplied while any of it is left to apply or
+    refund. None for a draft, a void and every other document."""
+    if doc.get("doc_type") not in NOTE_TYPES or (doc.get("status") or "draft") in UNISSUED_STATUSES:
+        return None
+    status = credit_memo_status(doc)
+    return status if status in ("applied", "refunded") else "unapplied"
+
+
+def payment_balances(state: dict, paid) -> tuple[Decimal, Decimal]:
+    """Return document-currency paid and outstanding balances. Goods sent back to the supplier
+    owe nothing: what their return took off accounts payable (``returned_credit``) comes off
+    what the document is owed (amount_due) the same as a payment, once. The part of it the bill
+    had already paid moved to a supplier credit note (``supplier_credit``), so it stays settled
+    here and is owed on the note instead. What an issued credit note settled between itself and the invoice it
+    credits (``credited``, CREDITED_DOC_TYPES) is owed by neither."""
+    paid_d, owed_less_settled = unsettled(state, paid)
+    return paid_d, round_money(max(Decimal(0), owed_less_settled), str(state.get("currency") or "USD"))
+
+
+def unsettled(state: dict, paid) -> tuple[Decimal, Decimal]:
+    """(paid, what the document owes less what is paid and credited on it) in document
+    currency, the figure payment_balances floors at zero: below zero by what payments and
+    credit notes settled beyond what is owed, as a credit note that came for a refund does
+    until the refund takes its part back off the payment."""
+    currency = str(state.get("currency") or "USD")
+    owed = round_money(money_net(amount_due(state), state.get("returned_credit", 0) or 0)
+                       + to_decimal(state.get("supplier_credit", 0) or 0), currency)
+    paid_d = round_money(max(Decimal(0), to_decimal(paid)), currency)
+    return paid_d, owed - paid_d - round_money(credited_amount(state), currency)
+
+
 def outstanding_balance(state: dict) -> Decimal | None:
-    """What a document still owes: its recorded balance, else its total when no balance is
-    recorded, else 0. None when the value is not a number, so it is never counted as 0."""
+    """What a document still owes: its recorded balance, else what it is owed in full
+    (amount_due) when no balance is recorded. None when the value is not a number, so it is
+    never counted as 0."""
     balance = doc_value(state, "amount_outstanding")
-    if balance in (None, ""):
-        balance = doc_value(state, "total")
     try:
-        amount = to_decimal(balance or 0)
+        amount = amount_due(state) if balance in (None, "") else to_decimal(balance)
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+    return amount if amount.is_finite() else None
+
+
+def resolved_balance(state: dict) -> Decimal | None:
+    """The balance a document's page gives, in its header and its totals alike: its recorded
+    balance (a recorded 0 is a value), else what its total owes less its payments, credits and
+    returns (``payment_balances``). The paid amount is the recorded ``amount_paid``, else what
+    is left of its active payments. None when the balance cannot be established (no total
+    recorded, or an amount that is not a number), where ``outstanding_balance`` counts the
+    full amount due."""
+    balance = doc_value(state, "amount_outstanding")
+    if balance not in (None, ""):
+        return to_decimal(balance, tolerant=True)
+    if doc_value(state, "total") in (None, ""):
+        return None
+    try:
+        paid = state.get("amount_paid")
+        if paid in (None, ""):
+            paid = money_total(money_net(p.get("amount"), p.get("refunded")) for p in state.get("payments") or []
+                               if p.get("status", "active") == "active")
+        amount = payment_balances(state, paid)[1]
     except (ArithmeticError, TypeError, ValueError):
         return None
     return amount if amount.is_finite() else None
@@ -124,9 +250,29 @@ def is_owed(state: dict) -> bool:
     return balance is not None and round_money(balance, str(state.get("currency") or "USD")) > 0
 
 
+def settles_on_invoice(note: dict, invoice_owes: Decimal, note_owes: Decimal, currency: str) -> Decimal:
+    """What issuing credit note ``note`` settles of its invoice. A note whose source says how
+    much of it went to its invoice (``settles_invoice``: a Stripe credit note's pre-payment part
+    plus what it refunded) settles that much, even where a refund it made has not reached the
+    invoice yet; any other settles as far as the invoice still owes."""
+    settles = note.get("settles_invoice")
+    return min(invoice_owes if settles is None else round_money(to_decimal(settles), currency),
+               note_owes, round_money(note.get("total") or 0, currency))
+
+
 def is_awaiting_payment(doc_type: str | None, status: str | None) -> bool:
     """Whether a document of ``doc_type`` in ``status`` is issued and still awaits payment."""
     return status in AWAITING_PAYMENT_STATUSES.get(doc_type, ())
+
+
+def awaits_payment(state: dict) -> bool:
+    """Whether a document is in a status that awaits payment with an amount still to pay: what
+    the Awaiting Payment card, its list and the dashboard count. A balance that cannot be read
+    is not known to be settled, so the document stays in (and is named as unvalued), never
+    dropped silently."""
+    if not is_awaiting_payment(state.get("doc_type"), state.get("status")):
+        return False
+    return outstanding_balance(state) is None or is_owed(state)
 
 
 def is_paid_document(state: dict) -> bool:

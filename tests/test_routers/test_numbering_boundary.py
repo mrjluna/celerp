@@ -965,12 +965,14 @@ _NOT_A_RECORD_NUMBER = {
         ("celerp-docs/celerp_docs/routes.py", "_attach_memo_takes"),
         ("celerp-docs/celerp_docs/routes.py", "doc_email"),
         ("celerp-docs/celerp_docs/routes.py", "_list_columns"),
+        ("celerp-docs/celerp_docs/routes.py", "_list_made"),
         ("celerp-docs/celerp_docs/routes.py", "_draw_bill"),
         ("celerp-docs/celerp_docs/routes.py", "_draw_preview"),
         ("celerp-docs/celerp_docs/routes.py", "send_list"),
         ("celerp-fixed-assets/celerp_fixed_assets/ui_physical.py", "_files_card"),
         ("celerp-manufacturing/celerp_manufacturing/routes.py", "_compute_to_make"),
         ("celerp-manufacturing/celerp_manufacturing/routes.py", "item_manufacturing_hub"),
+        ("celerp-manufacturing/celerp_manufacturing/routes.py", "skip"),
         ("celerp-subscriptions/celerp_subscriptions/billing.py", "_result"),
         ("celerp-subscriptions/celerp_subscriptions/billing.py", "_listed_row"),
         ("celerp-subscriptions/celerp_subscriptions/billing.py", "period_list"),
@@ -986,6 +988,7 @@ _NOT_A_RECORD_NUMBER = {
     },
     "a record keeping the number it already has": {
         ("celerp-docs/celerp_docs/routes.py", "finalize_document"),
+        ("celerp-docs/celerp_docs/routes.py", "complete_finalize"),
         ("celerp-docs/celerp_docs/routes.py", "change_list_type"),
     },
 }
@@ -1181,6 +1184,9 @@ _REFUSAL_WAY_OUT = {
         "user", "the WOO- number the order's attention line settles: Mark reconciled or Import as WOO-<n>-<k>"),
     (f"{_DOCS}/doc_service.py", "_woocommerce_order_number"): (
         "system", "the WOO- number composed from a store order: held elsewhere, the order waits on a person"),
+    (f"{_DOCS}/sequences.py", "claim_number"): (
+        "user", "a governed series' next number another record holds: that record is renumbered, "
+                "since a series a tax authority governs never skips a number"),
     (f"{_DOCS}/doc_service.py", "_stripe_number"): (
         "user", "the number Stripe gave: held elsewhere, the attention line names the record holding it "
         "to renumber before the next sync"),

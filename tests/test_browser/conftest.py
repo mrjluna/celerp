@@ -17,6 +17,7 @@ import re
 import socket
 import threading
 import time
+from contextlib import contextmanager
 
 import httpx
 import pytest
@@ -266,21 +267,82 @@ def browser_context(playwright, ui_server, seeded_user):
     browser.close()
 
 
+class SharedSignIn:
+    """The suite's sign-in on the browser its tests share. Every test starts signed in and the
+    browser is put back to the suite's own cookies after it, whoever the test signed in as or
+    out. The cookies put back are always the suite's, never what the browser held when the test
+    began: a sign-in lost between two tests would otherwise be kept lost for every later one.
+
+    Such a loss is an error, not something to repair quietly, since the app may have caused it:
+    the test that finds it runs signed in and then reports it, naming the test before."""
+
+    def __init__(self, context, cookies: list[dict]) -> None:
+        self._context = context
+        self._cookies = cookies
+        self._last_test = "the start of the run"
+
+    @staticmethod
+    def _session(token: str) -> str:
+        from jose import JWTError, jwt
+        try:
+            claims = jwt.get_unverified_claims(token)
+        except JWTError:
+            return "an unreadable token"
+        return f"user {claims.get('sub')}, company {claims.get('company_id')}"
+
+    def _held(self) -> str:
+        names = {c["name"] for c in self._cookies}
+        held = [f"{c['name']} ({self._session(c['value'])}, expires {c['expires']:.0f})"
+                for c in self._context.cookies() if c["name"] in names]
+        return f"{', '.join(held) or 'no sign-in cookie'} at {time.time():.0f}"
+
+    def loss(self) -> str | None:
+        """What happened to the sign-in since the last test, or None while the browser holds
+        it. A cookie past its token's lifetime is not lost: the browser drops it, and the UI
+        renews the session from the refresh cookie."""
+        held = {c["name"]: c["value"] for c in self._context.cookies()}
+        now = time.time()  # after the read, so a cookie lapsing in between is not called lost
+        if all(c["name"] in held and self._session(held[c["name"]]) == self._session(c["value"])
+               for c in self._cookies if c["expires"] > now):
+            return None
+        return f"the shared browser lost its sign-in after {self._last_test}: it held {self._held()}"
+
+    def restore(self) -> None:
+        self._context.clear_cookies()
+        self._context.add_cookies(self._cookies)
+
+    @contextmanager
+    def kept(self, test: str):
+        """Runs *test* signed in, then puts the sign-in back and reports one lost before it."""
+        loss = self.loss()
+        if loss:
+            self.restore()
+        yield
+        # Shown by pytest only when the test failed: a loss that lands during a test fails it.
+        print(f"shared sign-in: the test before was {self._last_test}; this one ended with {self._held()}")
+        self.restore()
+        self._last_test = test
+        if loss:
+            pytest.fail(f"{loss}. It was put back before {test}.", pytrace=False)
+
+
+@pytest.fixture(scope="session")
+def shared_sign_in(browser_context, seeded_user):
+    sign_in = SharedSignIn(browser_context, session_cookies(seeded_user))
+    yield sign_in
+    loss = sign_in.loss()
+    if loss:
+        pytest.fail(loss, pytrace=False)
+
+
 @pytest.fixture(autouse=True)
 def _shared_session_kept(request):
-    """Every test that uses the shared browser leaves it signed in as it found it: its cookies
-    are put back after the test, whoever the test signed the browser in as. A test's own
-    restore could only write back the tokens the suite started with, and with no refresh
-    cookie beside it the session ends once that access token expires, a few minutes into a
-    run; every test after it then lands on the sign-in page."""
+    """Every test that uses the shared browser starts signed in and leaves it signed in."""
     if "browser_context" not in request.fixturenames:
         yield
         return
-    ctx = request.getfixturevalue("browser_context")
-    saved = ctx.cookies()
-    yield
-    ctx.clear_cookies()
-    ctx.add_cookies(saved)
+    with request.getfixturevalue("shared_sign_in").kept(request.node.nodeid):
+        yield
 
 
 @pytest.fixture
@@ -311,6 +373,12 @@ def page(browser_context, ui_server, request):
     browser_context.new_cdp_session(p).send(
         "Storage.clearDataForOrigin", {"origin": ui_server, "storageTypes": "local_storage"})
     browser_context.tracing.start(snapshots=True, screenshots=True, sources=True)
+    # A column setup save the server refused fails the test (GEN-084): the page shows the error,
+    # but a test that only reads the page back could otherwise pass on the setup it already held.
+    # A test that refuses saves on purpose says so with @pytest.mark.column_save_refused.
+    refused: list[str] = []
+    p.on("response", lambda r: refused.append(f"{r.status} {r.request.method} {r.url}")
+         if "/column-prefs" in r.url and r.status >= 400 else None)
     yield p
     if getattr(request.node, "_failed", False):
         import pathlib
@@ -327,6 +395,8 @@ def page(browser_context, ui_server, request):
             pass
     if not p.is_closed():
         p.close()
+    if refused and not request.node.get_closest_marker("column_save_refused") and not getattr(request.node, "_failed", False):
+        pytest.fail(f"a column setup save was refused: {refused}")
 
 
 @pytest.fixture(scope="session")
@@ -435,12 +505,15 @@ def clear_column_prefs() -> None:
 
 def saved_column_layout(api, table: str, ready) -> dict:
     """The signed-in user's saved column setup for *table* once ``ready(layout)`` holds (a change
-    on the page is saved in the background), or the last one read after a few seconds."""
+    on the page is saved in the background); it fails the test when that does not hold within a
+    few seconds."""
     deadline = time.monotonic() + 5
     while True:
         layout = api.get("/companies/me/column-prefs").json().get(table) or {}
-        if ready(layout) or time.monotonic() > deadline:
+        if ready(layout):
             return layout
+        if time.monotonic() > deadline:  # a save that failed or never came is a failure, not a pass
+            raise AssertionError(f"the saved column setup of {table} never got there: {layout}")
         time.sleep(0.1)
 
 
@@ -449,6 +522,13 @@ def css_class(name: str) -> re.Pattern:
     The expect retries until it holds; a class read once can see the element mid-swap,
     while htmx still holds its settling classes."""
     return re.compile(rf"(^|\s){re.escape(name)}(\s|$)")
+
+
+def open_getting_started(page):
+    """The dashboard's "Bring in your data" card, opened: it is one line until then."""
+    card = page.locator("#getting-started-card")
+    card.locator("summary").click()
+    return card
 
 
 def wait_for_topbar(page) -> None:
@@ -534,8 +614,8 @@ def answer_in_app(page, accept: bool = True) -> str:
 
 
 def release_held_routes(page, glob: str, held: list) -> None:
-    """Aborts the requests a test held with page.route(glob, held.append), then removes
-    the route. Unrouting first would send every held request on to the server."""
+    """Aborts the requests a test held with page.route(glob, lambda route: held.append(route)),
+    then removes the route. Unrouting first would send every held request on to the server."""
     for route in held:
         route.abort()
     page.unroute(glob)
@@ -648,3 +728,18 @@ def fresh(install):
     """The module's new install with no owner yet."""
     install.ensure_new()
     return install
+
+
+def open_more(page) -> None:
+    """Open a document's More menu (GEN-064), where its secondary actions sit, if it is closed."""
+    closed = page.locator(".doc-more:not([open]) > summary")
+    if closed.count():
+        closed.first.click()
+
+
+def open_tab(page, key: str) -> None:
+    """Open a record's section tab (GEN-065) by its pane key, as a reader clicks it."""
+    tab = page.locator(f"#dv-tab-{key}")
+    tab.wait_for(state="attached", timeout=10000)
+    if tab.get_attribute("aria-selected") != "true":
+        tab.click()

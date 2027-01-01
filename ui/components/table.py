@@ -6,12 +6,17 @@ from __future__ import annotations
 import json
 import math
 import re
+from urllib.parse import urlencode
 
 from fasthtml.common import *
-from ui.i18n import t, t_or, field_label
+from ui.i18n import refusal_text, sentence, t, t_or, field_label
 from ui.components.encode import call, EVENT, html_response, js_value, safe_url, THIS
+from ui.components.attrs import tip_attrs
 from ui.components.icons import icon
+from celerp.services.doc_balance import credit_memo_status
 from celerp.services.field_schema import MIXED_VALUE
+from celerp.services.line_measures import splitting_allowed
+from celerp.services.lot_origin import already_expired, expire_refusal, make_available_refusal
 from celerp.services.units import plain_number
 # Canonical definitions live with the shared document renderer; re-exported
 # here for the UI's many call sites. EMPTY is the canonical empty-value
@@ -29,7 +34,23 @@ def empty_mark() -> FT:
     return Span(EMPTY, cls="cell-empty")
 
 
+def not_set_mark() -> FT:
+    """The empty mark of a value the user can set: a list table's cell, a detail field, a
+    Company Details field. It reads as a muted "Not set" (GEN-097); the mark that means "does not
+    apply" stays empty_mark()."""
+    return Span(EMPTY, cls="cell-empty cell-unset")
+
+
 INACTIVE_ITEM_STATUSES: frozenset[str] = frozenset({"archived", "expired", "sold", "memo_out", "disposed"})
+
+
+def shows_empty(cell) -> bool:
+    """Whether a value cell shows nothing but the empty mark; a picture is a value."""
+    def text(el) -> str:
+        if getattr(el, "tag", "") == "img":
+            return "img"
+        return el if isinstance(el, str) else "".join(text(c) for c in getattr(el, "children", ()) or ())
+    return text(cell).strip() in ("", EMPTY)
 
 
 def display_enum(raw_value, domain: str | None = None) -> str:
@@ -75,7 +96,7 @@ def doc_href(doc_id, kind: str | None = None) -> str:
 # Keys are schema field keys; "_attr_default" applies to any column not listed here.
 _DEFAULT_COL_WIDTHS: dict[str, int] = {  # px
     "sku": 110,
-    "name": 200,
+    "name": 190,
     "barcode": 130,
     "category": 130,
     "quantity": 110,
@@ -83,7 +104,7 @@ _DEFAULT_COL_WIDTHS: dict[str, int] = {  # px
     "weight": 100,
     "weight_unit": 80,
     "sell_by": 90,
-    "location_name": 140,
+    "location_name": 110,
     "pieces": 80,
     "created_at": 120,
     "updated_at": 120,
@@ -97,14 +118,48 @@ _DEFAULT_COL_WIDTHS: dict[str, int] = {  # px
 _DOC_STATUS_SHOWN_AS = {("invoice", "final"): "awaiting_payment", ("invoice", "draft"): "pro_forma"}
 
 
-def doc_status_shown(doc_type: str | None, status: str | None) -> str:
-    """The status a document reads as on screen (badge label and colour)."""
+def _status_shown(doc_type: str | None, status: str | None) -> str:
     return _DOC_STATUS_SHOWN_AS.get((doc_type or "", status or ""), status or "")
 
 
-def doc_status_badge(doc_type: str | None, status: str | None) -> str | FT:
-    """A document's status badge, in the user's language."""
-    return format_value(doc_status_shown(doc_type, status), "badge", domain="doc_status")
+def doc_status_shown(doc: dict) -> str:
+    """The status a document reads as on screen (badge label and colour)."""
+    return _status_shown(doc.get("doc_type"), credit_memo_status(doc))
+
+
+def doc_status_badge(doc: dict, overdue: bool = False) -> str | FT:
+    """A document's status badge, in the user's language. ``overdue`` as in status_chip."""
+    return format_value("overdue" if overdue else doc_status_shown(doc), "badge", domain="doc_status")
+
+
+# The tone of a status chip, by what the status means for the reader: not live (gray), live and
+# waiting (blue), owed or part done (amber), done (green), late (red). Any other status reads blue.
+_CHIP_TONES = {
+    "gray": {"draft", "pro_forma", "void", "cancelled", "converted", "archived", "disposed", "deleted", "merged"},
+    "amber": {"awaiting_payment", "partial", "partially_received", "partial_returned", "partially_returned", "partially_applied", "memo_out"},
+    "green": {"available", "paid", "closed", "received", "returned", "applied", "accepted", "completed", "fulfilled"},
+    "red": {"overdue", "expired"},
+}
+
+
+def status_chip(doc_type: str | None, status: str | None, overdue: bool = False,
+                domain: str = "doc_status") -> FT | str:
+    """A record's status as a chip, in the user's language, toned by what the status means.
+    ``overdue`` shows a live record past its due date as Overdue; ``domain`` names the status
+    labels (an item's are item_status). A document whose status follows its balance or payments
+    passes ``doc_status_shown(doc)`` as ``status``."""
+    shown = "overdue" if overdue else _status_shown(doc_type, status)
+    if not shown:
+        return ""
+    tone = next((k for k, v in _CHIP_TONES.items() if shown in v), "blue")
+    return Span(display_enum(shown, domain), cls=f"status-chip status-chip--{tone}", data_status=shown)
+
+
+def format_cell(v, fmt: str = "text", currency: str | None = None, domain: str | None = None) -> str | FT:
+    """``format_value`` for a table cell: an empty value shows the not-set mark, which reads as a
+    muted "Not set" (GEN-097). A zero is a value and shows as one."""
+    shown = format_value(v, fmt, currency, domain)
+    return not_set_mark() if isinstance(shown, str) and shown == EMPTY else shown
 
 
 def format_value(v, fmt: str = "text", currency: str | None = None, domain: str | None = None) -> str | FT:
@@ -145,20 +200,47 @@ def format_value(v, fmt: str = "text", currency: str | None = None, domain: str 
 # Threshold above which a select must become searchable (UI/UX rule i)
 _SEARCHABLE_THRESHOLD = 10
 
+def even_rows(count: int) -> dict:
+    """The style that lays ``count`` boxes (status cards, a summary strip's facts) out in even
+    rows (GEN-115). A row holds at most 8 boxes above 1280px, 7 up to 1280px, 6 up to 1100px, 4
+    up to 768px and 2 up to 480px (app.css switches between them); at each the boxes take as few
+    rows as that allows, every row the same number of boxes give or take one: 7 boxes go 4 + 3,
+    never 6 + 1. At two per row an odd last box spans the row (app.css)."""
+    def cols(most: int) -> int:
+        rows = -(-count // most)
+        return -(-count // rows) if count else 1
+    return {"style": f"--cols-wide:{int(cols(8))};--cols-1280:{int(cols(7))};--cols-1100:{int(cols(6))};"
+                     f"--cols-768:{int(cols(4))};--cols-480:{int(cols(2))}"}
+
+
+def _bulk_refusals(row: dict) -> dict:
+    """The inventory row checkbox's data-refuse-<action> attributes (INV-031): for each bulk
+    action that refuses the lot, the message that action's own check gives (make_available_refusal,
+    expire_refusal), in the reader's words. Expire skips a lot already expired without a word;
+    the menu disables it there, saying the lot is no longer stock on hand."""
+    ref = row.get("id") or row.get("entity_id") or ""
+    expire = expire_refusal(row, ref) or (
+        t("inventory.err_expire_not_on_hand", status=row.get("status")) if already_expired(row) else None)
+    refusals = {"make_available": make_available_refusal(row), "expire": expire}
+    return {f"data_refuse_{action}": refusal_text(why) if why else None for action, why in refusals.items()}
+
+
 # Colors supported by status_cards (maps to CSS modifier class)
 _STATUS_CARD_COLORS = {"green", "green-dark", "yellow", "red", "blue", "gray"}
 
-def status_cards(cards: list[dict], base_url: str, active_status: str | None = None, total_override: int | None = None, currency: str | None = None, show_all_card: bool = True, all_label: str | None = None) -> FT:
+def status_cards(cards: list[dict], base_url: str, active_status: str | None = None, currency: str | None = None, show_all_card: bool = True) -> FT:
     """Clickable status filter cards at top of list pages.
 
     cards: [{"label": "Paid", "count": 489, "total": 2990000.0, "status": "paid", "color": "green"}, ...]
     Clicking a card navigates to base_url?status=<status>.
     Cards may include a "_url" key to override the generated href entirely.
     Cards may include "_active_key" to override which value is compared against active_status.
+    Cards may include "total_label", shown after the total (a cost figure's "at cost").
     "All" card (status=None/"") is prepended unless show_all_card=False.
-    total_override: if provided, the "All" card shows this count instead of summing cards.
     """
-    def _card(label: str, count: int, total: float | None, status: str | None, color: str, href_override: str | None = None, active_key: str | None = None, title: str | None = None) -> FT:
+    any_total = any(c.get("total") is not None for c in cards)
+
+    def _card(label: str, count: int, total: float | None, status: str | None, color: str, href_override: str | None = None, active_key: str | None = None, title: str | None = None, total_label: str | None = None) -> FT:
         _cmp = active_key if active_key is not None else (status or "")
         is_active = (active_status or "") == _cmp
         color_cls = color if color in _STATUS_CARD_COLORS else "gray"
@@ -174,17 +256,17 @@ def status_cards(cards: list[dict], base_url: str, active_status: str | None = N
             Span(str(count), cls="status-card-count"),
         ]
         if total is not None:
-            inner.append(Span(fmt_money(total, currency), cls="status-card-total"))
-        card = A(*inner, href=safe_url(href), cls=cls, **({"title": title} if title else {}))
+            inner.append(Span(fmt_money(total, currency), *((" ", total_label) if total_label else ()), cls="status-card-total"))
+        elif any_total:  # an empty line keeps the row's counts level
+            inner.append(Span("\u00a0", cls="status-card-total", aria_hidden="true"))
+        card = A(*inner, href=safe_url(href), cls=cls, **({"data_tip": title} if title else {}))
         if is_active:
             # Set after the class so the card's markup still opens href, class (pages and tests read it so).
             card.attrs["aria-current"] = "true"
         return card
 
     # Ensure "All" card is first (optional)
-    _all_label = all_label if all_label is not None else t("doc.all")
-    all_total = total_override if total_override is not None else sum(c.get("count", 0) for c in cards)
-    els = [_card(_all_label, all_total, None, None, "blue")] if show_all_card else []
+    els = [_card(t("doc.all"), sum(c.get("count", 0) for c in cards), None, None, "blue")] if show_all_card else []
     for c in cards:
         els.append(_card(
             c.get("label", ""),
@@ -195,8 +277,9 @@ def status_cards(cards: list[dict], base_url: str, active_status: str | None = N
             href_override=c.get("_url"),
             active_key=c.get("_active_key"),
             title=c.get("title"),
+            total_label=c.get("total_label"),
         ))
-    return Div(*els, cls="status-cards")
+    return Div(*els, cls="status-cards", **even_rows(len(els)))
 
 
 # Shared bulk-action toolbar: [N selected] [Action ▾] [Clear]. Reused across list pages so bulk
@@ -235,6 +318,7 @@ BULK_TOOLBAR_JS = """
     for(var i=0;i<acts.length;i++){if(acts[i].value===val)return acts[i];}return null;}
   function runAction(bar,a){
     var t=table(bar);if(!t||!a)return;var ids=checkedIds(t);if(!ids.length)return;
+    // Always asked: what a row can take may have changed since the page was drawn.
     if(a.confirm){var q=a.confirm.replace('{n}',ids.length);a=Object.assign({},a,{confirm:null});
       celerpConfirm(q).then(function(yes){if(yes)runAction(bar,a);});return;}
     if(a.method==='open'){celerpOpen(a.url+(a.url.indexOf('?')>=0?'&':'?')+'ids='+encodeURIComponent(ids.join(',')),'_blank');return;}
@@ -296,8 +380,14 @@ BULK_TOOLBAR_JS = """
 def select_all_th(lang: str | None = None) -> FT:
     """The header cell that ticks or clears every visible `.bulk-select` row of its table
     (rows are `tr.data-row`), named for screen readers and hover, with the script that runs it."""
-    return Th(Input(type="checkbox", cls="bulk-select-all", title=t("label.select_all", lang)),
+    return Th(Input(type="checkbox", cls="bulk-select-all", aria_label=t("label.select_all", lang)),
               Script(BULK_TOOLBAR_JS), cls="col-checkbox")
+
+
+def selection_view(**filters) -> dict:
+    """The attribute a list's content box names its view by (INV-038): what its search and filters
+    admit, never the page, order or columns. The bulk selection is kept to the view it was made on."""
+    return {"data-selection-view": urlencode(sorted((k, str(v)) for k, v in filters.items() if v not in ("", None)))}
 
 
 def bulk_toolbar(table_id: str, actions: list[dict], fields: list | None = None) -> FT:
@@ -350,7 +440,7 @@ def filter_th(label: str, col: int, *, center: bool = False, sortable: bool = Fa
     excludes Completed/Cancelled until the user re-checks them."""
     filter_label = t("label.filter_by", label=label)
     attrs = {
-        "data-col": str(col), "aria-label": filter_label,
+        "data-col": str(col),
         "data-i18n-select-all": t("table.select_all_option"),
         "data-i18n-clear-filter": t("table.clear_filter_btn"),
         "data-i18n-blank": t("table.blank_value"),
@@ -359,7 +449,7 @@ def filter_th(label: str, col: int, *, center: bool = False, sortable: bool = Fa
     if default_exclude:
         attrs["data-filter-exclude"] = "␟".join(default_exclude)  # unit-separator: values may contain commas
     inner = [Span(label)] + ([Span(cls="sort-ind")] if sortable else [])
-    inner.append(Button("▾", type="button", cls="colfilter", title=filter_label, **attrs))
+    inner.append(Button("▾", type="button", cls="colfilter", **tip_attrs(filter_label, label=True), **attrs))
     cls = ("colfilter-th" + (" sortable-th" if sortable else "")
            + (" cell--center" if center else "") + (" cell--number" if right else ""))
     return Th(*inner, cls=cls, **({"data-sort": str(col)} if sortable else {}))
@@ -424,6 +514,12 @@ COLUMN_FILTER_JS = """
       if(!show){var cb=r.querySelector('.bulk-select');if(cb&&cb.checked)cb.checked=false;}
     });
     t.querySelectorAll('thead .colfilter').forEach(function(b){b.classList.toggle('colfilter--active',a.has(b.getAttribute('data-col')));});
+    // The footer count of the list this table is (its sentence left open in data-count) restates the rows left showing.
+    var box=t.closest('[data-list-fill]'),count=box&&box.querySelector('table')===t&&box.querySelector('.list-footer [data-count]');
+    if(count){
+      var text=count.getAttribute('data-count').replace('{count}',t.querySelectorAll('tbody tr.data-row:not(.dp-row-hidden)').length);
+      if(count.textContent!==text)count.textContent=text;
+    }
     if(window.celerpBulkRefresh)window.celerpBulkRefresh();
     if(window.celerpTableEnhance)window.celerpTableEnhance(t);
   }
@@ -486,7 +582,7 @@ COLUMN_FILTER_JS = """
   document.addEventListener('click',function(e){
     var btn=e.target.closest&&e.target.closest('.colfilter');
     if(btn){e.preventDefault();e.stopPropagation();
-      var wasOpen=!!document.querySelector('.colfilter-pop[data-col="'+btn.getAttribute('data-col')+'"]');
+      var wasOpen=!!document.querySelector('.colfilter-pop[data-col="'+CSS.escape(btn.getAttribute('data-col'))+'"]');
       closeAll();if(!wasOpen)open(btn);return;}
     if(!(e.target.closest&&e.target.closest('.colfilter-pop')))closeAll();
   });
@@ -533,11 +629,10 @@ def _filter_funnel_btn(param: str, options: list, selected, label: str = "") -> 
     filter_label = t("label.filter_by", label=label) if label else t("table.filter_generic")
     return Button(
         "▾", type="button", cls="colfilter" + (" colfilter--active" if sel else ""),
-        title=filter_label,
+        **tip_attrs(filter_label, label=True),
         **{"data-param": param,
            "data-options": _json.dumps([[str(v), (lbl if lbl is not None else str(v))] for v, lbl in options]),
            "data-selected": _json.dumps(sel),
-           "aria-label": filter_label,
            "data-i18n-select-all": t("table.select_all_option"),
            "data-i18n-search": t("table.search_ellipsis"),
            "data-i18n-apply": t("btn.apply"),
@@ -606,7 +701,7 @@ SERVER_FILTER_JS = """
   document.addEventListener('click',function(e){
     var btn=e.target.closest&&e.target.closest('.colfilter[data-param]');
     if(btn){e.preventDefault();e.stopPropagation();
-      var open=!!document.querySelector('.colfilter-pop[data-param="'+btn.getAttribute('data-param')+'"]');
+      var open=!!document.querySelector('.colfilter-pop[data-param="'+CSS.escape(btn.getAttribute('data-param'))+'"]');
       closeAll();if(!open)build(btn);return;}
     if(!(e.target.closest&&e.target.closest('.colfilter-pop')))closeAll();
   });
@@ -675,7 +770,7 @@ ENHANCED_TABLE_JS = """
     var tb=t.querySelector('tbody');
     dataRows(t).sort(function(a,b){return cmp(a,b,col,dir);}).forEach(function(r){tb.appendChild(r);});
     t.querySelectorAll('thead th[data-sort]').forEach(function(th){th.classList.remove('sort-asc','sort-desc');});
-    var th=t.querySelector('thead th[data-sort="'+col+'"]');if(th)th.classList.add(dir==='asc'?'sort-asc':'sort-desc');
+    var th=t.querySelector('thead th[data-sort="'+CSS.escape(col)+'"]');if(th)th.classList.add(dir==='asc'?'sort-asc':'sort-desc');
     paginate(t);
   }
   window.celerpTableEnhance=function(t){ if(t){paginate(t);return;} document.querySelectorAll('table.js-table').forEach(paginate); };
@@ -702,8 +797,10 @@ def empty_state_cta(
     icon: FT | None = None,
     hint: str | None = None,
     more: tuple = (),
+    name_first: bool = False,
 ) -> FT:
-    """Centered card with message + optional action button for empty pages. ``icon``
+    """Centered card with message + optional action button for empty pages. With
+    ``name_first`` the button is a ``name_first_button`` for ``action_url``. ``icon``
     goes on the button's left (an import action passes the spreadsheet icon); ``hint``
     is a line under the message saying what the page is for; ``more`` are further
     actions beside the button."""
@@ -712,15 +809,46 @@ def empty_state_cta(
     if hint:
         inner.append(P(hint, cls="empty-state-cta-hint"))
     if action_label:
-        if hx_post and action_url:
+        if name_first:
+            inner.append(name_first_button(action_label, action_url, cls="empty-state-cta-btn"))
+        elif hx_post and action_url:
             inner.append(
                 Button(*label, hx_post=action_url, hx_swap="none", cls="empty-state-cta-btn")
             )
         elif action_url:
             inner.append(A(*label, href=safe_url(action_url), cls="empty-state-cta-btn"))
     if more:
-        inner.append(Div(inner.pop(), *more, cls="empty-state-cta-actions"))
+        button = (inner.pop(),) if action_label and action_url else ()
+        inner.append(Div(*button, *more, cls="empty-state-cta-actions"))
     return Div(*inner, cls="empty-state-cta")
+
+
+NAME_FIRST_SLOT = "name-first-slot"
+
+
+def name_first_button(label: str, url: str, cls: str = "btn btn--primary") -> FT:
+    """A New button that asks for the name before anything is saved: it opens
+    ``name_first_form`` (GET ``url``) in the page's ``name_first_slot``."""
+    return Button(label, type="button", hx_get=url, hx_target=f"#{NAME_FIRST_SLOT}", hx_swap="innerHTML", cls=cls)
+
+
+def name_first_slot() -> FT:
+    return Div(id=NAME_FIRST_SLOT)
+
+
+def name_first_form(url: str, label: str) -> FT:
+    """The unsaved new record: a name, Save (POST ``url``) and Cancel. The POST answers with
+    HX-Redirect once saved, or with the reason it was not, shown under the name."""
+    return Form(
+        Input(type="text", name="name", placeholder=t("th.name"), aria_label=f"{label}: {t('th.name')}",
+              autofocus=True, autocomplete="off", cls="form-input form-input--sm cat-add-input"),
+        Button(t("btn.save"), type="submit", cls="btn btn--primary btn--sm"),
+        Button(t("btn.cancel"), type="button", onclick="this.closest('form').remove()", cls="btn btn--secondary btn--sm"),
+        Div(id="name-first-result", cls="cat-add-result"),
+        hx_post=url, hx_target="#name-first-result", hx_swap="innerHTML", hx_disabled_elt="find button[type=submit]",
+        onkeydown="if(event.key==='Escape')this.remove()",
+        cls="cat-add-form mb-md",
+    )
 
 
 def period_empty_text(period: tuple[str, str, str] | None, lang: str | None = None) -> str:
@@ -729,7 +857,7 @@ def period_empty_text(period: tuple[str, str, str] | None, lang: str | None = No
     view is not windowed, so the caller's own first-run message stands."""
     if not period or not (period[0] or period[1]):
         return ""
-    return t("filter.empty_period", lang, date_from=period[0] or EMPTY, date_to=period[1] or EMPTY)
+    return sentence("filter.empty_period", lang, date_from=period[0] or EMPTY, date_to=period[1] or EMPTY)
 
 
 def period_all_time_link(period: tuple[str, str, str], lang: str | None = None, cls: str | None = None) -> FT:
@@ -767,7 +895,7 @@ def party_options(contacts: list[dict]) -> list[tuple[str, str]]:
 
 def searchable_select(
     name: str,
-    options: list[str | tuple[str, str]],
+    options: list[str | tuple[str, ...]],
     value: str = "",
     placeholder: str = "",
     cls_extra: str = "",
@@ -788,7 +916,8 @@ def searchable_select(
     Renders a visible text input + hidden value input + floating option list.
     Works with the initCombobox() JS in shell.py (no build step).
 
-    options: list of strings OR list of (value, label) tuples.
+    options: list of strings OR list of (value, label) tuples. A third element is the text
+        typing searches in place of the label.
     allow_custom: if True, user can type a value not in the list (saved as-is).
     custom_hint: the note shown when typed text still matches several options, for a box
         whose custom values follow a rule; defaults to offering Enter to add the text as typed.
@@ -814,8 +943,11 @@ def searchable_select(
         (o, o) if isinstance(o, str) else (o[0], o[1])
         for o in options
     ]
+    search_by_value = {o[0]: o[2] for o in options if not isinstance(o, str) and len(o) > 2}
     selected = list(values or [])
     label_by_value = {val: lbl for val, lbl in normalized}
+    # The empty choice is shown as the placeholder, so typing never adds to its text.
+    placeholder = label_by_value.get("") or placeholder
     # Current label for display
     if multiple:
         if len(selected) == 1:
@@ -825,7 +957,7 @@ def searchable_select(
         else:
             display_label = ""
     else:
-        display_label = next((lbl for val, lbl in normalized if val == value), value)
+        display_label = label_by_value.get(value, value) if value else ""
 
     def _opt_cls(val: str) -> str:
         # "__"-prefixed values are action options (add-new, scope toggles): pinned so they
@@ -842,11 +974,12 @@ def searchable_select(
         opt_els = [
             Div(label,
                 cls=_opt_cls(val) + (" combobox-option--selected" if val in chosen else ""),
-                data_value=val, role="option")
+                data_value=val, data_search=search_by_value.get(val), role="option")
             for val, label in normalized
         ]
     else:
-        opt_els = [Div(label, cls=_opt_cls(val), data_value=val, role="option") for val, label in normalized]
+        opt_els = [Div(label, cls=_opt_cls(val), data_value=val, data_search=search_by_value.get(val), role="option")
+                   for val, label in normalized]
     opt_els.append(Div(t("msg.no_results"), cls="combobox-option combobox-option--empty", style="display:none"))
 
     record_type = record_type or ({"contact_id": "contact", "customer_id": "contact", "supplier_id": "contact",
@@ -859,7 +992,7 @@ def searchable_select(
         selected_record = bool(value and not value.startswith("__"))
         jump = A(icon("eye"), href=safe_url(record_prefix + quote(value, safe="")) if selected_record else None,
                  hidden=not selected_record, cls="combobox-record-link", target="_blank", rel="noopener",
-                 title=t("documents.view_item_details") if record_type == "item" else t("ai.open_record"))
+                 **tip_attrs(t("documents.view_item_details") if record_type == "item" else t("ai.open_record"), label=True))
     wrap_attrs: dict = {"cls": "combobox-wrap"}
     if record_prefix:
         wrap_attrs["data_record_prefix"] = record_prefix
@@ -959,31 +1092,13 @@ def paired_display_cell(
         pri_disp = EMPTY
     sec_disp = display_unit(secondary_value) if secondary_value not in (None, "") else EMPTY
     both_empty = pri_disp == EMPTY and sec_disp == EMPTY
-    pri_span = (
-        Span(
-            pri_disp,
-            cls="paired-primary",
-            title=t("label.dblclick_to_edit"),
-            hx_get=pri_edit,
-            hx_target="closest td",
-            hx_swap="outerHTML",
-            hx_trigger="dblclick",
-        )
-        if primary_editable
-        else Span(pri_disp, cls="paired-primary paired-primary--readonly")
-    )
+    # The whole cell opens the primary editor, so its unused space reacts like the figure.
+    pri_span = Span(pri_disp, cls="paired-primary" if primary_editable else "paired-primary paired-primary--readonly")
     if hide_empty_secondary and sec_disp == EMPTY and not both_empty:
         sec_disp = icon("pencil", size=0.75) if secondary_editable else ""
     sec_span = (
-        Span(
-            sec_disp,
-            cls="paired-secondary",
-            title=t("label.dblclick_to_edit"),
-            hx_get=sec_edit,
-            hx_target="closest td",
-            hx_swap="outerHTML",
-            hx_trigger="dblclick",
-        )
+        # consume: the unit's double-click opens the unit editor only, not the cell's as well.
+        Span(sec_disp, cls="paired-secondary", hx_trigger="dblclick consume", **_paired_edit_attrs(sec_edit))
         if secondary_editable
         else Span(sec_disp, cls="paired-secondary paired-secondary--readonly")
     )
@@ -991,9 +1106,18 @@ def paired_display_cell(
     parts = (pri_span,) if both_empty else (pri_span, Span(" ", cls="paired-sep"), sec_span)
     return Td(
         *parts,
-        cls=f"cell cell--paired",
+        cls="cell cell--paired",
         data_col=primary_field,
+        hx_trigger="dblclick" if primary_editable else None,
+        **(_paired_edit_attrs(pri_edit, target="this") if primary_editable else {}),
     )
+
+
+def _paired_edit_attrs(edit_url: str, target: str = "closest td") -> dict:
+    """What makes a paired cell, or one value in it, open its editor: the request that swaps
+    the cell for the editor, and the editing hint."""
+    return {"hx_get": edit_url, "hx_target": target, "hx_swap": "outerHTML",
+            "data_tip": t("label.dblclick_to_edit")}
 
 
 def purchase_display_cell(
@@ -1012,28 +1136,12 @@ def purchase_display_cell(
     pu_disp = display_unit(pu_val) if pu_val not in (None, "") else EMPTY
     cf_disp = str(cf_val) if cf_val not in (None, "") else EMPTY
     sb_disp = display_unit(sb_val) if sb_val not in (None, "") else EMPTY
-    pu_span = Span(
-        pu_disp,
-        cls="paired-primary",
-        title=t("label.dblclick_to_edit"),
-        hx_get=pu_edit,
-        hx_target="closest td",
-        hx_swap="outerHTML",
-        hx_trigger="dblclick",
-    )
+    pu_span = Span(pu_disp, cls="paired-primary", hx_trigger="dblclick", **_paired_edit_attrs(pu_edit))
     # No purchase unit: nothing converts yet, so one mark that opens the unit editor, not "-- → 1 --".
     parts = (pu_span,) if pu_val in (None, "") else (
         pu_span,
-        Span(" → ", cls="paired-sep", title=t("table.purchase_unit_conversion_hint")),
-        Span(
-            cf_disp,
-            cls="paired-secondary",
-            title=t("label.dblclick_to_edit"),
-            hx_get=cf_edit,
-            hx_target="closest td",
-            hx_swap="outerHTML",
-            hx_trigger="dblclick",
-        ),
+        Span(" → ", cls="paired-sep", data_tip=t("table.purchase_unit_conversion_hint")),
+        Span(cf_disp, cls="paired-secondary", hx_trigger="dblclick", **_paired_edit_attrs(cf_edit)),
         Span(" ", cls="paired-sep"),
         Span(sb_disp, cls="paired-tertiary cell-readonly"),
     )
@@ -1081,6 +1189,7 @@ def editable_cell(
     searchable: bool = False,
     opened: str | None = None,
     opened_version: int | None = None,
+    include: str = "",
     extra_vals: dict | None = None,
 ) -> FT:
     """Table cell in edit mode. Fires HTMX PATCH on blur/change, swaps itself back to display_cell.
@@ -1098,6 +1207,8 @@ def editable_cell(
                read against it).
     opened_version: the item version the editor opened on, sent back beside ``opened`` (a cost
                cell's save is refused once the item has moved).
+    include:   a selector of more inputs the save sends beside the value (a list cell sends the
+               fingerprint of the list its table rendered).
     extra_vals: fields saved together with the value (the sell unit a quantity is given in)."""
     # Grey hint for empty inputs (e.g. a reorder suggestion). Kept separate from `value`
     # so it can never be saved: HTML placeholder is shown only while the input is empty and
@@ -1116,7 +1227,8 @@ def editable_cell(
     vals = {**({} if opened is None else {"opened": opened}),
             **({} if opened is None or opened_version is None else {"opened_version": opened_version}),
             **(extra_vals or {})}
-    swap = dict(hx_patch=patch_url, hx_target="closest td", hx_swap="outerHTML", hx_include="this",
+    swap = dict(hx_patch=patch_url, hx_target="closest td", hx_swap="outerHTML",
+                hx_include=f"this,{include}" if include else "this",
                 **({"hx_vals": json.dumps(vals)} if vals else {}))
     # Apply label_map to options for selects; a (value, label) option already has its label.
     if options is not None and label_map:
@@ -1271,31 +1383,31 @@ def _display_val(value, cell_type: str, currency: str | None = None,
         return Span(label or EMPTY, cls=badge_cls)
     if cell_type == "money":
         try:
-            return Span(fmt_money(s, currency), cls="cell-money") if s else empty_mark()
+            return Span(fmt_money(s, currency), cls="cell-money") if s else not_set_mark()
         except ValueError:
-            return empty_mark()
+            return not_set_mark()
     if cell_type == "rate":
-        return Span(fmt_rate(s, currency), cls="cell-money") if s else empty_mark()
+        return Span(fmt_rate(s, currency), cls="cell-money") if s else not_set_mark()
     if cell_type == "number":
         if not s:
-            return empty_mark()
+            return not_set_mark()
         return Span(_normalize_number_str(s), cls="cell-number")
     if cell_type == "date":
         # Store may hold a full timestamp; the cell shows the day, matching _fmt("date").
-        return Span(s[:10], cls="cell-text") if s else empty_mark()
+        return Span(s[:10], cls="cell-text") if s else not_set_mark()
     if cell_type == "weight":
-        return Span(f"{s} ct", cls="cell-weight") if s else empty_mark()
+        return Span(f"{s} ct", cls="cell-weight") if s else not_set_mark()
     if cell_type == "tags":
         tags = value if isinstance(value, list) else []
-        return Span(*[Span(t, cls="tag-pill tag-pill--sm") for tag in tags]) if tags else empty_mark()
+        return Span(*[Span(t, cls="tag-pill tag-pill--sm") for tag in tags]) if tags else not_set_mark()
     if cell_type == "image":
         if s:
             return Img(src=safe_url(s), cls="cell-thumbnail", loading="lazy", alt="")
-        return Span("＋", cls="cell-image-empty", title=t("table.drop_image_upload_hint"))
+        return Span("＋", cls="cell-image-empty", data_tip=t("table.drop_image_upload_hint"))
     if cell_type == "textarea":
         # Multi-line text: preserve line breaks on display (CSS white-space: pre-wrap).
-        return Span(s, cls="cell-textarea") if s else empty_mark()
-    return Span(s, cls="cell-text") if s else empty_mark()
+        return Span(s, cls="cell-textarea") if s else not_set_mark()
+    return Span(s, cls="cell-text") if s else not_set_mark()
 
 
 def display_cell(
@@ -1338,7 +1450,7 @@ def display_cell(
     # edit trigger below is unchanged, so the cell stays fully editable.
     if placeholder not in (None, "") and (value is None or str(value).strip() in ("", EMPTY)):
         inner = Span(str(placeholder), cls="cell-suggestion", style="color:#9aa0a6;",
-                     title=t("table.suggested_value_hint"))
+                     data_tip=t("table.suggested_value_hint"))
     _edit = edit_url or f"/api/items/{entity_id}/field/{field}/edit"
     _safe_id = entity_id.replace(":", "-")
     _safe_field = re.sub(r"[^A-Za-z0-9_-]", "_", field)
@@ -1371,14 +1483,13 @@ def display_cell(
             cls=f"cell cell--image cell--droppable{_x}",
             data_entity_id=entity_id,
             data_col=field,
-            title=t("table.drag_drop_image_upload_hint"),
+            data_tip=t("table.drag_drop_image_upload_hint"),
         )
 
     if link_href and value is not None and str(value).strip() and str(value).strip() != EMPTY:
         return Td(
             A(inner, href=safe_url(link_href), cls="table-link"),
             id=_cell_id,
-            title=t("label.dblclick_to_edit"),
             hx_get=_edit,
             hx_target="this",
             hx_swap="outerHTML",
@@ -1391,7 +1502,6 @@ def display_cell(
         return Td(
             A(inner, href=f"/inventory/{entity_id}", cls="table-link"),
             id=_cell_id,
-            title=t("label.dblclick_to_edit"),
             hx_get=_edit,
             hx_target="this",
             hx_swap="outerHTML",
@@ -1403,7 +1513,6 @@ def display_cell(
     return Td(
         inner,
         id=_cell_id,
-        title=t("label.dblclick_to_edit"),
         hx_get=_edit,
         hx_target="this",
         hx_swap="outerHTML",
@@ -1421,7 +1530,7 @@ def not_applicable_cell(entity_id: str, field: str, message: FT | str = "") -> F
     return Td(
         message or Span(t("table.not_applicable"), cls="cell-na"),
         id=_cell_id,
-        title=t("table.not_applicable_hint"),
+        data_tip=t("table.not_applicable_hint"),
         hx_get=f"/api/items/{entity_id}/field/{field}/edit",
         hx_target="this",
         hx_swap="outerHTML",
@@ -1546,6 +1655,10 @@ def data_row(
                  data_weight_unit=row.get("weight_unit", ""),
                  data_sell_by=row.get("sell_by", ""),
                  data_status=status_val,
+                 data_splitting=None if splitting_allowed(row) else "off",
+                 # Why an inventory bulk action cannot take this lot (INV-031), by the rule the
+                 # action's own check applies; the bulk menu disables the action and shows the reason.
+                 **(_bulk_refusals(row) if entity_type == "inventory" else {}),
                  disabled=row_read_only,
            ), cls="col-checkbox")] if show_checkboxes else []
     row_cls = "data-row data-row--inactive" if status_val in INACTIVE_ITEM_STATUSES else "data-row"
@@ -1686,13 +1799,13 @@ def data_table(
                   cls="sort-link"),
                 funnel,
                 cls=th_cls, data_key=key, draggable="true",
-                title=t("table.drag_to_reorder_columns"),
+                data_tip=t("table.drag_to_reorder_columns"),
                 style=th_style,
             )
         return Th(field_label(f), funnel, cls=th_cls, data_key=key, draggable="true",
-                   title=t("table.drag_to_reorder_columns"), style=th_style)
+                   data_tip=t("table.drag_to_reorder_columns"), style=th_style)
 
-    checkbox_th = [Th(Input(type="checkbox", id="select-all-rows", title=t("label.select_all")), cls="col-checkbox")] if show_checkboxes else []
+    checkbox_th = [Th(Input(type="checkbox", id="select-all-rows", aria_label=t("label.select_all")), cls="col-checkbox")] if show_checkboxes else []
     header = Thead(Tr(
         *checkbox_th,
         *([] if match_labels is None else [Th("", cls="col-match")]),
@@ -1796,7 +1909,7 @@ def data_table(
       var show = prefs[key] !== false;
       th.style.display = show ? '' : 'none';
       liveRows.forEach(function(tr) {
-        var td = tr.querySelector('[data-col="' + key + '"]');
+        var td = tr.querySelector('[data-col="' + CSS.escape(key) + '"]');
         if (td) td.style.display = show ? '' : 'none';
       });
     });
@@ -1913,12 +2026,12 @@ def data_table(
       }
       // Move TH (and any virtual followers) before the drop target
       var thead_tr = table.querySelector('thead tr');
-      var srcTh = thead_tr.querySelector('th[data-key="' + effectiveDragKey + '"]');
+      var srcTh = thead_tr.querySelector('th[data-key="' + CSS.escape(effectiveDragKey) + '"]');
       if (!srcTh) return;
       thead_tr.insertBefore(srcTh, th);
       // Place virtual followers immediately after the primary
       (VIRTUAL_FOLLOWERS[effectiveDragKey] || []).forEach(function(vk) {
-        var vth = thead_tr.querySelector('th[data-key="' + vk + '"]');
+        var vth = thead_tr.querySelector('th[data-key="' + CSS.escape(vk) + '"]');
         if (vth) srcTh.insertAdjacentElement('afterend', vth);
       });
       // Re-order body cells to match header
@@ -1959,11 +2072,11 @@ def data_table(
     var thead_tr = table.querySelector('thead tr');
     var actionsTh = thead_tr.querySelector('.col-actions');
     storedOrder.forEach(function(key) {
-      var th2 = thead_tr.querySelector('th[data-key="' + key + '"]');
+      var th2 = thead_tr.querySelector('th[data-key="' + CSS.escape(key) + '"]');
       if (th2 && actionsTh) thead_tr.insertBefore(th2, actionsTh);
       // Place virtual followers immediately after their primary
       (VIRTUAL_FOLLOWERS[key] || []).forEach(function(vk) {
-        var vth = thead_tr.querySelector('th[data-key="' + vk + '"]');
+        var vth = thead_tr.querySelector('th[data-key="' + CSS.escape(vk) + '"]');
         if (vth && actionsTh) thead_tr.insertBefore(vth, actionsTh);
       });
     });
@@ -1994,11 +2107,27 @@ var I18N_NEW_DOC_TYPE=_CELERP_BULK_CFG.newDocType;
 var I18N_N_SELECTED=_CELERP_BULK_CFG.nSelected;
 
 var CelerpSelection=(function(){
-  var KEY=_CELERP_BULK_CFG.selectionKey,_map={};
-  function _save(){try{sessionStorage.setItem(KEY,JSON.stringify(_map))}catch(e){}}
+  var KEY=_CELERP_BULK_CFG.selectionKey,VIEW_KEY=KEY+'_view',_map={};
+  // A selection belongs to one view of the list (INV-038): the rows its search and filters
+  // admit, which the list names on its content box (selection_view). Paging, sorting and column
+  // setup show the same view. Another view starts with nothing selected, so no bulk action
+  // takes a row the reader cannot see.
+  function _view(){
+    var el=document.querySelector('[data-selection-view]');
+    return el?el.dataset.selectionView:'';
+  }
+  function _save(){try{sessionStorage.setItem(KEY,JSON.stringify(_map));sessionStorage.setItem(VIEW_KEY,_view())}catch(e){}}
   function _load(){try{_map=JSON.parse(sessionStorage.getItem(KEY)||'{}')}catch(e){_map={}}}
   _load();
   return {
+    // Whether that dropped a selection, so the reader can be told (keepSelectionCurrent).
+    keepToView:function(){
+      var made=null;try{made=sessionStorage.getItem(VIEW_KEY)}catch(e){}
+      if(made===_view()) return false;
+      var dropped=Object.keys(_map).length>0;
+      _map={};_save();
+      return dropped;
+    },
     add:function(id,meta){_map[id]=meta;_save()},
     remove:function(id){delete _map[id];_save()},
     has:function(id){return id in _map},
@@ -2007,7 +2136,18 @@ var CelerpSelection=(function(){
     ids:function(){return Object.keys(_map)},
     all:function(){return Object.assign({},_map)},
     syncCheckboxes:function(){
-      document.querySelectorAll('.row-select').forEach(function(cb){cb.checked=!!_map[cb.value]});
+      document.querySelectorAll('.row-select').forEach(function(cb){cb.checked=!cb.disabled&&!!_map[cb.value]});
+    },
+    // The bar's count. A selection outlives a page change, so selected rows this
+    // page does not show are named: an action from the bar acts on them too.
+    label:function(){
+      var shown={};
+      document.querySelectorAll('.row-select').forEach(function(cb){shown[cb.value]=true});
+      var ids=Object.keys(_map),off=ids.filter(function(id){return !shown[id]});
+      var text=I18N_N_SELECTED.replace('{n}',ids.length);
+      if(!off.length) return text;
+      var names=off.slice(0,5).map(function(id){return _map[id].sku||_map[id].name||id}).join(', ')+(off.length>5?', ...':'');
+      return text+' ('+_CELERP_BULK_CFG.nNotShown.replace('{n}',off.length).replace('{names}',function(){return names})+')';
     }
   };
 })();
@@ -2327,13 +2467,17 @@ function sendToTypeChanged(docType, docLabel){
     }).catch(function(){});
 }
 (function(){
-  function _meta(cb){return {sku:cb.dataset.sku||'',name:cb.dataset.name||'',qty:cb.dataset.qty||'0',weight:cb.dataset.weight||'',weight_unit:cb.dataset.weightUnit||'',sell_by:cb.dataset.sellBy||'',status:cb.dataset.status||''};}
+  function _meta(cb){return {sku:cb.dataset.sku||'',name:cb.dataset.name||'',qty:cb.dataset.qty||'0',weight:cb.dataset.weight||'',weight_unit:cb.dataset.weightUnit||'',sell_by:cb.dataset.sellBy||'',status:cb.dataset.status||'',splitting:cb.dataset.splitting||'',refuse:{make_available:cb.dataset.refuseMakeAvailable||'',expire:cb.dataset.refuseExpire||''}};}
+  // An action some selected lot cannot take (INV-031) stays in the menu, disabled, with the
+  // reason its own check gives on the option and in the hint beside the menu.
+  function refuseOn(all,action){var ids=Object.keys(all);for(var i=0;i<ids.length;i++){
+    var r=(all[ids[i]].refuse||{})[action];if(r)return r;}return '';}
   function updateBulkToolbar(){
     var n=CelerpSelection.count();
     var toolbar=document.getElementById('bulk-toolbar');
     var countEl=document.getElementById('bulk-count');
     var clearBtn=document.getElementById('bulk-clear-btn');
-    if(countEl) countEl.textContent=I18N_N_SELECTED.replace('{n}',n);
+    if(countEl) countEl.textContent=CelerpSelection.label();
     if(toolbar){if(n>0){toolbar.classList.add('is-active')}else{toolbar.classList.remove('is-active')}}
     if(clearBtn){clearBtn.style.display=n>0?'':'none'}
     var all=CelerpSelection.all();
@@ -2347,8 +2491,23 @@ function sendToTypeChanged(docType, docLabel){
     var revertOpt=document.querySelector('#bulk-action-select option[value="revert_to_draft"]');
     if(makeAvailOpt) makeAvailOpt.hidden=!hasDraft;
     if(revertOpt) revertOpt.hidden=!hasNonDraft;
+    var splitOpt=document.querySelector('#bulk-action-select option[value="split"]');
+    if(splitOpt) splitOpt.hidden=Object.keys(all).some(function(id){return all[id].splitting==='off'});
     var deleteOpt=document.querySelector('#bulk-action-select option[value="delete"]');
     if(deleteOpt) deleteOpt.hidden=!(deleteOpt.hasAttribute('data-samples')||((hasDraft||hasDeleted)&&!hasNonDraft));
+    // An action some selected lot cannot take (INV-031) stays in the menu, off, under its
+    // blocked label where it has one, with the reason on the option and in the hint beside the menu.
+    var reasons=[];
+    ['make_available','expire'].forEach(function(action){
+      var opt=document.querySelector('#bulk-action-select option[value="'+action+'"]');
+      if(!opt)return;
+      var why=refuseOn(all,action);
+      opt.disabled=!!why;
+      if(opt.dataset.blockedLabel) opt.textContent=why?opt.dataset.blockedLabel:opt.dataset.label;
+      if(why){opt.title=why;if(!opt.hidden)reasons.push((opt.dataset.label||opt.textContent)+': '+why);}else{opt.removeAttribute('title');}
+    });
+    var hint=document.getElementById('bulk-action-hint');
+    if(hint){hint.textContent=reasons.join(' ');hint.hidden=!reasons.length;}
   }
   var table=document.getElementById('data-table');
   if(!table) return;
@@ -2356,7 +2515,7 @@ function sendToTypeChanged(docType, docLabel){
   if(selectAll){
     selectAll.type='checkbox';
     selectAll.addEventListener('change',function(){
-      table.querySelectorAll('tbody .row-select').forEach(function(cb){
+      table.querySelectorAll('tbody .row-select:not(:disabled)').forEach(function(cb){
         if(selectAll.checked){CelerpSelection.add(cb.value,_meta(cb));cb.checked=true}
         else{CelerpSelection.remove(cb.value);cb.checked=false}
       });
@@ -2380,12 +2539,30 @@ function sendToTypeChanged(docType, docLabel){
     updateBulkToolbar();
     _resetBulkActions();
   });
-  document.body.addEventListener('htmx:afterSwap',function(e){
+  // The selection as this page may show it: none from another view (the reader is told when
+  // that dropped one), no row that cannot be ticked, and each selected row on the page with its
+  // current figures (a quantity changed since it was ticked).
+  function keepSelectionCurrent(){
+    if(CelerpSelection.keepToView()) celerpToast(_CELERP_BULK_CFG.selectionCleared,'info');
+    document.querySelectorAll('.row-select').forEach(function(cb){
+      if(!CelerpSelection.has(cb.value)) return;
+      if(cb.disabled) CelerpSelection.remove(cb.value); else CelerpSelection.add(cb.value,_meta(cb));
+    });
+    CelerpSelection.syncCheckboxes();updateBulkToolbar();
+  }
+  // After the settle, when a search or filter has put its own address in place.
+  document.body.addEventListener('htmx:afterSettle',function(e){
+    // A cell saved in place carries its row's new figures: its tick box, and the selection, take them.
+    var saved=document.querySelectorAll('#data-table [data-row-figures]');
+    saved.forEach(function(td){
+      var row=td.closest('tr'),cb=row&&row.querySelector('.row-select');
+      if(cb) Object.assign(cb.dataset,JSON.parse(td.dataset.rowFigures));
+      td.removeAttribute('data-row-figures');
+    });
+    if(saved.length) keepSelectionCurrent();
     if(e.detail&&e.detail.target){
       var tid=e.detail.target.id;
-      if(tid==='inventory-content'||tid==='data-table'){
-        CelerpSelection.syncCheckboxes();updateBulkToolbar();
-      }
+      if(tid==='inventory-content'||tid==='contacts-content'||tid==='data-table') keepSelectionCurrent();
     }
   });
   // Guard: register body-level htmx handlers only once per page load
@@ -2450,12 +2627,11 @@ function sendToTypeChanged(docType, docLabel){
       } else if(col==='pieces'){
         span.textContent=fmt||'--';
       }
-      span.classList.toggle('cell-empty',span.textContent==='--');
+      span.classList.toggle('cell-empty',span.textContent==='--');span.classList.toggle('cell-unset',span.textContent==='--');
     });
   });
   } // end if(!window.__celerpHtmxHandlers)
-  CelerpSelection.syncCheckboxes();
-  updateBulkToolbar();
+  keepSelectionCurrent();
 })();
 """
     # The top scrollbar mirrors .table-scroll-wrap. A 1px shim provides its scrollable width.
@@ -2501,6 +2677,8 @@ function sendToTypeChanged(docType, docLabel){
             "aNewSku": t("table.a_new_sku"),
             "newDocType": t("table.new_doc_type"),
             "nSelected": t("label.n_selected"),
+            "nNotShown": t("label.n_not_shown"),
+            "selectionCleared": t("label.selection_cleared"),
             "selectionKey": selection_key,
             "confirmArchive": t("table.confirm_archive_selected"),
             "confirmRestore": t("table.confirm_restore_selected"),
@@ -2532,10 +2710,12 @@ function sendToTypeChanged(docType, docLabel){
 
 
 def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str] | None = None,
-                   layout: dict | None = None) -> FT:
+                   layout: dict | None = None, table_selector: str = "#data-table") -> FT:
     """Generic column manager dropdown. Toggles column visibility and order in the signed-in
     user's column setup (``layout``, saved on the server under ``entity_type``), the same copy
     ``data_table`` reads, so the manager UI and the table's own JS share one state.
+    ``table_selector`` finds the table it manages: its headers carry ``data-key`` and each row's
+    cells ``data-col``. A table a search swaps in again gets the saved setup once it settles.
 
     Features:
     - Checkbox toggle per column with immediate visibility apply
@@ -2572,25 +2752,30 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
   function loadOrder(){return COLS.get('order')}
   function saveOrder(o){COLS.set('order',o)}
   function applyVis(prefs){
-    var t=document.getElementById('data-table');if(!t)return;
+    var t=document.querySelector(CFG.sel);if(!t)return;
     var ths=Array.from(t.querySelectorAll('thead th[data-key]'));
     var rows=Array.from(t.querySelectorAll('tbody tr.data-row'));
     ths.forEach(function(th){
       var k=th.dataset.key,show=prefs[k]!==false;
       th.style.display=show?'':'none';
-      rows.forEach(function(tr){var td=tr.querySelector('[data-col="'+k+'"]');if(td)td.style.display=show?'':'none';});
+      rows.forEach(function(tr){var td=tr.querySelector('[data-col="'+CSS.escape(k)+'"]');if(td)td.style.display=show?'':'none';});
     });
   }
   function applyOrderToTable(order){
     if(!order||!order.length)return;
-    var t=document.getElementById('data-table');if(!t)return;
+    var t=document.querySelector(CFG.sel);if(!t)return;
     var htr=t.querySelector('thead tr');if(!htr)return;
     var actTh=htr.querySelector('.col-actions');
-    order.forEach(function(k){var th=htr.querySelector('th[data-key="'+k+'"]');if(th&&actTh)htr.insertBefore(th,actTh);else if(th)htr.appendChild(th);});
+    // One saved order serves tables whose columns differ (drafts show Last updated, some lists
+    // Weight): a column the order does not name keeps its place among the others.
+    var shown=Array.from(htr.querySelectorAll('th[data-key]')).map(function(h){return h.dataset.key;});
+    order=order.filter(function(k){return shown.indexOf(k)!==-1;});
+    shown.forEach(function(k,i){if(order.indexOf(k)===-1)order.splice(Math.min(i,order.length),0,k);});
+    order.forEach(function(k){var th=htr.querySelector('th[data-key="'+CSS.escape(k)+'"]');if(th&&actTh)htr.insertBefore(th,actTh);else if(th)htr.appendChild(th);});
     var allThs=Array.from(htr.querySelectorAll('th[data-key]'));
     t.querySelectorAll('tbody tr.data-row').forEach(function(tr){
       var cbTd=tr.querySelector('.col-checkbox'),mTd=tr.querySelector('.col-match'),aTd=tr.querySelector('.col-actions');
-      var data=allThs.map(function(h){return tr.querySelector('[data-col="'+h.dataset.key+'"]');}).filter(Boolean);
+      var data=allThs.map(function(h){return tr.querySelector('[data-col="'+CSS.escape(h.dataset.key)+'"]');}).filter(Boolean);
       var out=[];if(cbTd)out.push(cbTd);if(mTd)out.push(mTd);out=out.concat(data);if(aTd)out.push(aTd);
       out.forEach(function(td){tr.appendChild(td);});
     });
@@ -2599,13 +2784,13 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
     if(!order||!order.length)return;
     var labels=menu.querySelectorAll('label[data-col]');if(!labels.length)return;
     var parent=labels[0].parentNode;
-    order.forEach(function(key){var lbl=menu.querySelector('label[data-col="'+key+'"]');if(lbl)parent.appendChild(lbl);});
+    order.forEach(function(key){var lbl=menu.querySelector('label[data-col="'+CSS.escape(key)+'"]');if(lbl)parent.appendChild(lbl);});
   }
   function pickerOrder(){
     return Array.from(menu.querySelectorAll('label[data-col]')).map(function(l){return l.dataset.col;});
   }
-  function syncCB(){var p=loadVis()||{};menu.querySelectorAll('input[type=checkbox]').forEach(function(c){c.checked=p[c.value]!==false;});}
-  btn.addEventListener('click',function(e){e.stopPropagation();var o=menu.style.display!=='none';menu.style.display=o?'none':'';if(!o)syncCB();});
+  function syncCB(){var p=loadVis()||{};menu.querySelectorAll('input[type=checkbox]').forEach(function(c){if(c.value in p)c.checked=p[c.value]!==false;});}
+  btn.addEventListener('click',function(e){e.stopPropagation();var o=menu.style.display!=='none';menu.style.display=o?'none':'';if(!o){syncCB();celerpFitMenu(menu);}});
   document.addEventListener('click',function(e){if(!btn.contains(e.target)&&!menu.contains(e.target))menu.style.display='none';});
   menu.addEventListener('change',function(e){
     if(e.target.type!=='checkbox')return;
@@ -2632,15 +2817,21 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
     applyOrderToPicker(e.detail.order);
     saveOrder(e.detail.order);
   });
-  var sv=loadVis();if(sv)applyVis(sv);
-  var so=loadOrder();
-  if(so){applyOrderToPicker(so);applyOrderToTable(so);}
+  function applySaved(){
+    var sv=loadVis();if(sv)applyVis(sv);
+    var so=loadOrder();if(so)applyOrderToTable(so);
+  }
+  // The toolbar comes before its table: a page still loading applies the setup once it is read.
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',applySaved);else applySaved();
+  applyOrderToPicker(loadOrder());
+  // A search or a page change swaps the rows in again: they take the saved setup too.
+  document.body.addEventListener('htmx:afterSettle',function(){if(document.body.contains(btn))applySaved();});
   menu.style.display='none';
 })();
 """
     reset_onclick = call("celerpResetColumns", [entity_type])
     return Div(
-        Button(t("btn.manage_columns"), id="col-mgr-btn", cls="btn btn--secondary", type="button"),
+        Button(t("btn.columns"), id="col-mgr-btn", cls="btn btn--secondary", type="button"),
         Div(
             *checkboxes,
             Button(
@@ -2649,13 +2840,13 @@ def column_manager(schema: list[dict], entity_type: str, visible_cols: list[str]
                 cls="btn btn--sm btn--ghost col-mgr-reset-btn",
                 type="button",
                 onclick=reset_onclick,
-                title=t("btn.reset_columns_title"),
+                data_tip=t("btn.reset_columns_title"),
             ),
             cls="column-menu",
             id="col-mgr-menu",
             style="display:none",
         ),
-        Script(_mgr_js, data_cfg=js_value({'table': entity_type, 'layout': layout or {}, 'all': col_data, 'defaults': default_keys})),
+        Script(_mgr_js, data_cfg=js_value({'table': entity_type, 'sel': table_selector, 'layout': layout or {}, 'all': col_data, 'defaults': default_keys})),
         cls="column-manager",
     )
 
@@ -2726,9 +2917,11 @@ def server_pager(offset: int, limit: int, total: int, href, *,
                   total=f"{total:,}")
     else:
         label = t("table.page_range_none", total=f"{total:,}")
-    return Nav(*controls,
+    # Rows per page on the left, the range in the middle, the page buttons on the right (GEN-094),
+    # in that order in the page too, so Tab moves through them as they are seen.
+    return Nav(_page_size_select(page_sizes, limit, lambda n: href(0, n), hx_target, nav_js),
                Span(label, cls="page-count"),
-               _page_size_select(page_sizes, limit, lambda n: href(0, n), hx_target, nav_js),
+               Div(*controls, cls="page-buttons"),
                cls="pagination")
 
 
@@ -2768,10 +2961,11 @@ def cursor_pager(page: dict, limit: int, href, *, page_sizes: tuple[int, ...] = 
 
     label = (t("table.page_range", first=f"{newer + 1:,}", last=f"{newer + len(items):,}", total=f"{total:,}")
              if items else t("table.page_range_none", total=f"{total:,}"))
-    return Nav(_edge(t("btn.prev"), {"after": items[0]["id"]} if items and newer else (None if items else {})),
-               _edge(t("btn.next"), {"before": items[-1]["id"]} if items and page.get("has_older") else None),
+    return Nav(_page_size_select(page_sizes, limit, lambda n: href({}, n), hx_target, None),
                Span(label, cls="page-count"),
-               _page_size_select(page_sizes, limit, lambda n: href({}, n), hx_target, None),
+               Div(_edge(t("btn.prev"), {"after": items[0]["id"]} if items and newer else (None if items else {})),
+                   _edge(t("btn.next"), {"before": items[-1]["id"]} if items and page.get("has_older") else None),
+                   cls="page-buttons"),
                cls="pagination")
 
 
@@ -2791,12 +2985,14 @@ def pagination(page: int, total: int, per_page: int, base_url: str, extra_params
     def _href(offset: int, limit: int) -> str:
         return f"{base_url}?page={offset // limit + 1}&per_page={limit}{suffix}"
 
-    return server_pager((page - 1) * per_page, per_page, total, _href)
+    # A list page offers 20, 50 or 100 rows a page (GEN-069); a larger per_page in the URL still works.
+    return server_pager((page - 1) * per_page, per_page, total, _href, page_sizes=(20, 50, 100))
 
 
 def search_bar(placeholder: str = "", target: str = "#data-table", url: str = "",
                help: FT | None = None, label: str = "", value: str = "") -> FT:
-    placeholder = placeholder or t("table.search_dots")
+    # The scope label reads inside the box when the page gives no placeholder of its own (GEN-075).
+    placeholder = placeholder or label or t("table.search_dots")
     # Enter key → insert comma (for barcode scanner multi-scan: each scan ends with Enter,
     # becoming a comma-separated OR query without submitting the form).
     enter_js = (
@@ -2821,16 +3017,18 @@ def search_bar(placeholder: str = "", target: str = "#data-table", url: str = ""
         cls="search-input",
         id="search-input",
         onkeydown=enter_js,
-        title=t("table.search_barcode_hint"),
+        data_tip=t("table.search_barcode_hint"),
     )
     # Wrap only when a help affordance is attached (e.g. search_help from
     # ui.components.shell) so pages without one keep their exact markup.
+    if label:
+        # The scope ("Search available inventory") is the box's accessible name, so the on-page
+        # box is told apart from the global header search without a caption floating over it.
+        inp.attrs["aria-label"] = label
     inner = Div(inp, help, cls="page-search-wrap") if help is not None else inp
     if not label:
         return inner
-    # Small centered scope label ("Search available inventory") so the on-page
-    # box is instantly distinguishable from the global header search.
-    return Div(Small(label, cls="search-scope-label"), inner, cls="search-scope")
+    return Div(inner, cls="search-scope")
 
 
 def search_results(fragment: FT, page_url: str, *out_of_band: FT):
@@ -2939,16 +3137,21 @@ def col_resize_script(table_selector: str, table: str, layout: dict | None):
     resize_js = (
         "(function(){var CFG=JSON.parse(document.currentScript.dataset.cfg);"
         "var SEL=CFG.sel,COLS=celerpColumns(CFG.table,CFG.layout),MIN=3;function ck(h){var m=(h.className||'').match(/col-[a-z-]+/);"
-            "return m?m[0]:'';}document.querySelectorAll(SEL).forEach(function(t){"
-            "if(t.dataset.colResize)return;t.dataset.colResize='1';var ths=Array.from(t.querySelectorAll('thead th')).filter(function(h){"
+            "return m?m[0]:'';}"
+            # A table in a hidden tab measures nothing: it is set up once it shows, never from widths of 0.
+            "function whenShown(t,go){if(t.offsetWidth){go();return;}var ro=new ResizeObserver(function(){"
+            "if(!t.offsetWidth)return;ro.disconnect();go();});ro.observe(t);}"
+            "document.querySelectorAll(SEL).forEach(function(t){"
+            "if(t.dataset.colResize)return;t.dataset.colResize='1';setup(t);});"
+            "function setup(t){var ths=Array.from(t.querySelectorAll('thead th')).filter(function(h){"
             "return getComputedStyle(h).display!=='none';});if(!ths.length)return;function tw(){"
             'return t.offsetWidth||1;}function pct(h){return h.offsetWidth/tw()*100;'
             '}function save(){var w={};ths.forEach(function(h){var k=ck(h);if(k)w[k]=parseFloat(h.style.width)||pct(h);'
-            '});COLS.set(\'widths\',w);}requestAnimationFrame(function(){'
+            '});COLS.set(\'widths\',w);}requestAnimationFrame(function(){whenShown(t,function(){'
             "var sv=COLS.get('widths');"
             'var ws=ths.map(function(h){var k=ck(h);return(sv&&sv[k]!=null)?sv[k]:pct(h);'
             '});var s=ws.reduce(function(a,b){return a+b;},0)||1;ths.forEach(function(h,'
-            "i){h.style.width=(ws[i]/s*100)+'%';});});ths.forEach(function(h,idx){"
+            "i){h.style.width=(ws[i]/s*100)+'%';});});});ths.forEach(function(h,idx){"
             "if(idx>=ths.length-1)return;if(h.querySelector('.col-resize-handle'))return;"
             "var d=document.createElement('div');d.className='col-resize-handle';h.style.position='relative';"
             "h.appendChild(d);d.addEventListener('mousedown',function(e){var nx=ths[idx+1],"
@@ -2958,6 +3161,6 @@ def col_resize_script(table_selector: str, table: str, layout: dict | None):
             "}h.style.width=a+'%';nx.style.width=b+'%';}function up(){document.removeEventListener('mousemove',"
             "mv);document.removeEventListener('mouseup',up);document.body.style.cursor='';"
             "save();}document.addEventListener('mousemove',mv);document.addEventListener('mouseup',"
-            'up);e.preventDefault();e.stopPropagation();});});});})();'
+            'up);e.preventDefault();e.stopPropagation();});});}})();'
     )
     return Script(resize_js, data_cfg=js_value({"sel": table_selector, "table": table, "layout": layout or {}}))

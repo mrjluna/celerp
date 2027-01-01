@@ -151,6 +151,26 @@ async def test_stock_given_back_no_longer_counts_as_used(session):
     assert await suggest_reorder(session, co.id, eid) == {"reorder_point": None, "reorder_qty": None}
 
 
+# Quantities used in the window -> (reorder point, reorder quantity). The single totals are the
+# ones Celerp Connect's daily usage rule for Shopify stores is held to (its reorder rule
+# tests), so both suggest the same units; the split ones total exactly 45 and 90.
+_USED_TO_LEVELS = [
+    ([1], (1, 1)), ([45], (4, 7)), ([90], (7, 14)), ([100], (8, 16)), ([450], (35, 70)), ([1234], (96, 192)),
+    ([2.2, 38.6, 4.2], (4, 7)), ([2.2, 74.9, 12.9], (7, 14)),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("used,levels", _USED_TO_LEVELS)
+async def test_suggestion_does_not_round_up_whole_units(session, used, levels):
+    co = await _company(session, "WholeCo")
+    eid = "item:whole-1"
+    await _emit(session, co.id, eid, "item.created", {"sku": "W", "name": "A", "quantity": 2000, "sell_by": "kg"})
+    for quantity in used:
+        await _emit(session, co.id, eid, "item.consumed", {"quantity_consumed": quantity})
+    assert await suggest_reorder(session, co.id, eid) == dict(zip(("reorder_point", "reorder_qty"), levels))
+
+
 @pytest.mark.asyncio
 async def test_suggest_no_history_is_blank(session):
     co = await _company(session, "BlankCo")
@@ -250,7 +270,7 @@ async def test_expiring_alert_and_rearm(session):
     await ProjectionEngine.rebuild(session)
 
     n = await run_all_alerts(session, co.id)
-    assert n is not None and "Expiring soon" in n.body and "Milk" in n.body
+    assert n is not None and "Expired or expiring soon" in n.body and "Milk" in n.body
     assert await run_all_alerts(session, co.id) is None  # idempotent
 
     await _emit(session, co.id, "item:e", "item.quantity.adjusted", {"new_qty": 0})
@@ -293,7 +313,7 @@ async def test_combined_digest_is_one_notification(session):
     n = await run_all_alerts(session, co.id)
     assert n is not None
     assert await _notif_count(session, co.id) == 1  # ONE combined digest
-    assert "Low stock" in n.body and "Expiring soon" in n.body and "Overdue invoices" in n.body
+    assert "Low stock" in n.body and "Expired or expiring soon" in n.body and "Overdue invoices" in n.body
 
 
 @pytest.mark.asyncio

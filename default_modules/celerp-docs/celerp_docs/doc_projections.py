@@ -6,8 +6,9 @@ from __future__ import annotations
 from copy import deepcopy
 from decimal import Decimal
 
+from celerp.services.doc_balance import CREDITED_DOC_TYPES, UNISSUED_STATUSES, amount_due, payment_balances, payment_status
 from celerp.services.document_lines import received_line_index
-from celerp.services.money import discount_from_inputs, document_line_amount, held, money_net, money_total, round_money, to_decimal, to_float, to_stored_float, CURRENCY
+from celerp.services.money import discount_from_inputs, document_line_amount, held, money_net, money_total, round_money, to_decimal, to_float, to_stored_float
 from celerp_docs.doc_constants import LEGACY_CONTACT_FIELDS
 from celerp_docs.doc_money import LIST_TOTAL_FIELDS, list_money, list_totals
 
@@ -49,6 +50,12 @@ def _legacy_list_totals(state: dict) -> dict:
 # The totals a recalculated list can restore (list.totals_recalculated). They belong to that list
 # alone: a list created from another one's state (duplicate, import) starts without them.
 RESTORE_POINT = "totals_before_recalc"
+
+
+def _drop_receipt(current: dict) -> None:
+    """Take off a transfer the receipt an earlier version's Move left on it."""
+    for k in ("result", "to_location_id"):
+        current.pop(k, None)
 
 
 def _list_fields(current: dict, event_type: str, data: dict) -> dict:
@@ -118,54 +125,21 @@ def _apply_list_totals(current: dict, data: dict) -> dict:
     return current
 
 
-# A document in one of these statuses was never issued, or no longer stands: it holds no
-# payment, and nothing it is paid makes it read as paid.
-UNISSUED_STATUSES = frozenset({"draft", "void"})
-
-
-# Only a credit note and the invoice it credits settle each other (``credited``). A bill is
-# settled by its payments and supplier returns alone, so a ``credited`` an older release
-# wrote on one takes nothing off what it owes.
-CREDITED_DOC_TYPES = frozenset({"invoice", "credit_note"})
-
-
-def _credited(state: dict):
-    return to_decimal(state.get("credited", 0) or 0) if state.get("doc_type") in CREDITED_DOC_TYPES else Decimal(0)
-
-
-def _payment_balances(state: dict, paid) -> tuple[Decimal, Decimal]:
-    """Return document-currency paid and outstanding balances. Goods sent back to the supplier
-    owe nothing: what their return took off accounts payable (``returned_credit``) comes off
-    the total the same as a payment, once. The part of it the bill had already paid moved to a
-    supplier credit note (``supplier_credit``), so it stays settled here and is owed on the
-    note instead. What an issued credit note settled between itself and the invoice it
-    credits (``credited``, CREDITED_DOC_TYPES) is owed by neither."""
-    paid_d, unsettled = _unsettled(state, paid)
-    return paid_d, round_money(max(Decimal(0), unsettled), str(state.get("currency") or "USD"))
-
-
-def _unsettled(state: dict, paid) -> tuple[Decimal, Decimal]:
-    """(paid, what the document owes less what is paid and credited on it) in document
-    currency: below zero by what payments and credit notes settled beyond the total, as a
-    credit note that came for a refund does until the refund takes its part back off the payment."""
-    currency = str(state.get(CURRENCY) or "USD")
-    owed = round_money(money_net(state.get("total", 0), state.get("returned_credit", 0))
-                       + to_decimal(state.get("supplier_credit", 0) or 0), currency)
-    paid_d = round_money(max(Decimal(0), to_decimal(paid)), currency)
-    return paid_d, owed - paid_d - round_money(_credited(state), currency)
+def _copy_issue_snapshot(current: dict, data: dict) -> None:
+    """What an Issue saved: lines saved with their items (celerp-docs ``customs_snapshot``) replace
+    the lines, and the document language it was issued in is kept, as are the legal facts a
+    governed issue froze (celerp.compliance.guard.legal_facts). An event from before either
+    keeps the lines it had, read from the items as they are now, and reads its language live."""
+    if "line_items" in data:
+        current.update({k: data[k] for k in ("line_items", "customs_saved")})
+    for key in ("document_language", "legal_facts"):
+        if data.get(key):
+            current[key] = data[key]
 
 
 def _left_of(payment: dict) -> Decimal:
     """What a payment still holds of amount_paid: its amount less what was refunded of it."""
     return money_net(payment.get("amount"), payment.get("refunded"))
-
-
-def payment_status(state: dict, paid: Decimal, outstanding: Decimal) -> str:
-    """Paid once nothing is owed; partial while a payment or an issued credit note
-    (``credited``) has settled part of it; otherwise final."""
-    if outstanding == 0:
-        return "paid"
-    return "partial" if paid > 0 or _credited(state) > 0 else "final"
 
 
 def _receipt_status(current: dict) -> str:
@@ -205,7 +179,7 @@ def _status_without_receipts(state: dict) -> str:
         return before or "draft"
     if before == "draft" and not state.get("finalized"):
         return "draft"
-    status = payment_status(state, *_payment_balances(state, to_decimal(state.get("amount_paid", 0))))
+    status = payment_status(state, *payment_balances(state, to_decimal(state.get("amount_paid", 0))))
     return "awaiting_payment" if status == "final" and before == "awaiting_payment" else status
 
 
@@ -220,14 +194,14 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
         current.setdefault("status", "draft")
         current.setdefault("linked", [])
         current.setdefault("amount_paid", 0.0)
-        current.setdefault("amount_outstanding", to_float(current.get("total", 0) or 0))
+        current.setdefault("amount_outstanding", to_stored_float(amount_due(current)))
         current.setdefault("files", [])
         if current["status"] in UNISSUED_STATUSES and (current.get("amount_paid") or current.get("payments")):
             # An older import could store a draft or void document as paid; no payment was
             # ever recorded on it, so it holds none.
             current["amount_paid"] = 0.0
             current.pop("payments", None)
-            _, outstanding = _payment_balances(current, 0)
+            _, outstanding = payment_balances(current, 0)
             current["amount_outstanding"] = 0.0 if current["status"] == "void" else to_stored_float(outstanding)
     elif event_type == "doc.pushed":
         # Outbound write-back: record the id the platform returned so this doc is never
@@ -258,12 +232,12 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
         # If total changed (e.g. line items added/removed on a draft), recalculate outstanding
         # based on how much has already been paid or credited - never let outstanding go negative.
         if "total" in data.get("fields_changed", {}) or "line_items" in data.get("fields_changed", {}):
-            _, outstanding = _payment_balances(current, current.get("amount_paid", 0))
+            _, outstanding = payment_balances(current, current.get("amount_paid", 0))
             current["amount_outstanding"] = to_stored_float(outstanding)
         elif "credited" in data["fields_changed"] and current.get("doc_type") not in CREDITED_DOC_TYPES:
             # An older release settled a credit note on a bill: the bill still owes what its
             # payments and returns leave, and stands as they make it.
-            paid, outstanding = _payment_balances(current, current.get("amount_paid", 0))
+            paid, outstanding = payment_balances(current, current.get("amount_paid", 0))
             current["amount_outstanding"] = to_stored_float(outstanding)
             if current.get("status") in ("final", "partial", "paid"):
                 current["status"] = payment_status(current, paid, outstanding)
@@ -289,15 +263,25 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
         # Durable "has been issued" marker: the status is later overwritten by
         # doc.sent, so the Issue button relies on this flag, not the status.
         current["finalized"] = True
+        current.pop("statutory_issue", None)  # what an accepted governed issue waited to post
+        # Finalizing again posts the withholding in today's shape, so an upgraded bill no
+        # longer needs its withholding correction and the one it had is reversed with the
+        # entries the revert to draft reversed.
+        current.pop("legacy_wht_entry", None)
+        current.pop("withholding_correction", None)
         # Invoice finalize assigns real ref_id (INV-...) and preserves proforma ref
         if data.get("ref_id"):
             current["ref_id"] = data["ref_id"]
             current["doc_number"] = data["ref_id"]
         if data.get("source_proforma_ref"):
             current["source_proforma_ref"] = data["source_proforma_ref"]
+        if data.get("issue_date"):  # a governed document stored without a date: its tax point
+            current["issue_date"] = data["issue_date"]
+        _copy_issue_snapshot(current, data)
     elif event_type == "doc.converted_to_bill":
         current["status"] = "awaiting_payment"
         current["finalized"] = True  # a converted bill is issued
+        _copy_issue_snapshot(current, data)
         if data.get("ref_id"):
             current["ref_id"] = data["ref_id"]
             current["doc_number"] = data["ref_id"]
@@ -305,6 +289,22 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
             current["source_po_ref"] = data["source_po_ref"]
         if data.get("doc_type"):
             current["doc_type"] = data["doc_type"]
+    elif event_type == "doc.statutory":
+        # The tax authority's answer to a governed issue: the legal facts it leaves (none
+        # after a rejection), the number a rejection voids, and the authority's message.
+        if data.get("legal_facts"):
+            current["legal_facts"] = data["legal_facts"]
+        else:
+            current.pop("legal_facts", None)
+            current.pop("statutory_issue", None)
+        if data.get("issue"):
+            current["statutory_issue"] = data["issue"]
+        if data.get("void_number"):
+            current["void_numbers"] = [*(current.get("void_numbers") or []), data["void_number"]]
+        if data.get("message"):
+            current["statutory_message"] = data["message"]
+        else:
+            current.pop("statutory_message", None)
     elif event_type == "doc.fund_changed":
         # Change fund writes the document's new choices with doc.updated; this event records
         # the change itself (reason, before and after) on the ledger.
@@ -321,6 +321,11 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
                 current["pre_void_status"] = data["pre_void_status"]
             if data.get("pre_void_fulfillment"):
                 current["pre_void_fulfillment"] = data["pre_void_fulfillment"]
+            if data.get("reversed_on"):
+                current["reversed_on"] = data["reversed_on"]
+            # A voided document has no refused void or cancellation left to resolve.
+            if facts := current.get("legal_facts"):
+                current["legal_facts"] = {k: v for k, v in facts.items() if k not in ("void_refused", "cancel_refused")}
     elif event_type == "doc.reverted_to_draft":
         current["status"] = "draft"
         current["finalized"] = False  # back to an editable, un-issued draft
@@ -343,7 +348,7 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
             current.pop("returned_items", None)
             current.pop("supplier_credit", None)
             if current.pop("returned_credit", None):
-                _, outstanding = _payment_balances(current, current.get("amount_paid", 0))
+                _, outstanding = payment_balances(current, current.get("amount_paid", 0))
                 current["amount_outstanding"] = to_stored_float(outstanding)
             # Clear entity_id from line items so they appear as "Not Received" again.
             for li in current.get("line_items", []):
@@ -357,10 +362,11 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
         # Revert lines (revert-lines) reverts fulfillment explicitly.
     elif event_type == "doc.unvoided":
         current["status"] = data.get("restored_status", "final")
-        _, outstanding = _payment_balances(current, current.get("amount_paid", 0))
+        _, outstanding = payment_balances(current, current.get("amount_paid", 0))
         current["amount_outstanding"] = to_stored_float(outstanding)
         current.pop("void_reason", None)
         current.pop("pre_void_status", None)
+        current.pop("reversed_on", None)
     elif event_type == "doc.closed":
         # Terminal-but-reversible close for a resolved memo. fulfillment_status is
         # orthogonal and left untouched, keeping the fulfilled_items audit trail.
@@ -374,7 +380,7 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
         for key in ("pre_close_status", "close_reason", "converted_to", "converted_to_type", "pre_convert_status"):
             current.pop(key, None)
     elif event_type == "doc.payment.received":
-        paid, outstanding = _payment_balances(
+        paid, outstanding = payment_balances(
             current, to_decimal(current.get("amount_paid", 0)) + to_decimal(data["amount"]))
         current["amount_paid"] = to_stored_float(paid)
         # A draft or void document never reads as paid: the payment stays on record (so it
@@ -407,6 +413,7 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
             # the real charge stays on record to refund or credit.
             "charged_amount": data.get("charged_amount"),
             "books": data.get("books"),
+            "withheld": data.get("withheld"),
             "status": "active",
         })
         if data.get("allocation"):
@@ -427,7 +434,7 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
             target["status"] = "voided"
             target["void_reason"] = data.get("void_reason")
             target["refund_date"] = data.get("refund_date")
-            paid, outstanding = _payment_balances(
+            paid, outstanding = payment_balances(
                 current, to_decimal(current.get("amount_paid", 0)) - _left_of(target))
             current["amount_paid"] = to_stored_float(paid)
             current["amount_outstanding"] = to_stored_float(outstanding)
@@ -462,7 +469,7 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
         if changed:
             # As a void: what is left of the payment comes off amount_paid, and
             # everything else in it stays.
-            paid, outstanding = _payment_balances(
+            paid, outstanding = payment_balances(
                 current, to_decimal(current.get("amount_paid", 0)) - (_left_of(removed) if removed else Decimal(0)))
             current["amount_paid"] = to_stored_float(paid)
             current["amount_outstanding"] = to_stored_float(outstanding)
@@ -475,7 +482,8 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
         if target is not None:
             target["refunded"] = to_stored_float(to_decimal(target.get("refunded", 0)) + refunded)
             target["refund_count"] = int(target.get("refund_count", 0)) + 1
-        paid, outstanding = _payment_balances(
+            target["refund_date"] = data.get("refund_date")
+        paid, outstanding = payment_balances(
             current, to_decimal(current.get("amount_paid", 0)) - refunded)
         current["amount_paid"] = to_stored_float(paid)
         current["amount_outstanding"] = to_stored_float(outstanding)
@@ -485,7 +493,7 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
         target = next((p for p in current.get("payments", []) if p.get("index") == data["payment_index"]), None)
         if target is not None:
             target["refunded"] = to_stored_float(max(Decimal(0), to_decimal(target.get("refunded", 0)) - restored))
-        paid, outstanding = _payment_balances(
+        paid, outstanding = payment_balances(
             current, to_decimal(current.get("amount_paid", 0)) + restored)
         current["amount_paid"] = to_stored_float(paid)
         current["amount_outstanding"] = to_stored_float(outstanding)
@@ -575,7 +583,7 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
             if data.get("supplier_credit"):
                 current["supplier_credit"] = to_stored_float(
                     to_decimal(current.get("supplier_credit", 0) or 0) + to_decimal(data["supplier_credit"]))
-            _, outstanding = _payment_balances(current, current.get("amount_paid", 0))
+            _, outstanding = payment_balances(current, current.get("amount_paid", 0))
             current["amount_outstanding"] = to_stored_float(outstanding)
 
         if "all_returned" in data:
@@ -598,7 +606,7 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
                               ("supplier_credit", data.get("supplier_credit"))):
             if amount:
                 current[field] = to_stored_float(money_net(current.get(field, 0), amount))
-        paid, outstanding = _payment_balances(current, current.get("amount_paid", 0))
+        paid, outstanding = payment_balances(current, current.get("amount_paid", 0))
         current["amount_outstanding"] = to_stored_float(outstanding)
         if current["returned_items"]:
             current["status"] = "partial_returned"
@@ -637,7 +645,7 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
         current["status"] = "received"
         current.setdefault("linked", [])
         current.setdefault("amount_paid", 0.0)
-        current.setdefault("amount_outstanding", to_float(current.get("total", 0) or 0))
+        current.setdefault("amount_outstanding", to_stored_float(amount_due(current)))
     elif event_type in ("doc.file_attached", "list.file_attached"):
         current.setdefault("files", [])
         current["files"].append({
@@ -721,6 +729,15 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
         current = _apply_list_totals(_list_fields(current, event_type, data), data)
         if event_type == "list.updated":
             current.pop(RESTORE_POINT, None)
+            changed = data.get("fields_changed") or {}
+            if "moved_to_location_id" in changed and current.get("list_type") == "transfer":
+                # An earlier version's Move recorded only where the goods went, on a list left
+                # finalized. That transfer is received; Receive must not move its goods again.
+                current.update(status="closed", result="received", to_location_id=current["moved_to_location_id"])
+            elif "list_type" in changed and current.get("result") == "received":
+                # That version could then give the list another type, which nothing received.
+                current["status"] = "finalized"
+                _drop_receipt(current)
     elif event_type == "list.totals_recalculated":
         # The current rule's totals for a list an earlier version totalled; what it held before
         # stays with it until the user restores it or edits the list.
@@ -736,12 +753,17 @@ def apply_documents_event(state: dict, event_type: str, data: dict) -> dict:
         # audits, the frozen on-hand snapshot (line_items with l["on_hand"]).
         current.update(data)
         current["status"] = "finalized"
+        current.pop("issue_again", None)
     elif event_type == "list.reverted":
         # finalized -> draft (go back, before any terminal action). Drop finalize milestones so the
         # badge/UX reflect a clean draft again.
         current["status"] = "draft"
         for k in ("finalized_at", "sent_at", "issued_at", "accepted_at"):
             current.pop(k, None)
+        if current.get("result") == "received":
+            _drop_receipt(current)
+        if data.get("issue_again"):
+            current["issue_again"] = True
     elif event_type == "list.closed":
         # finalized -> closed. The terminal outcome lives in `result`; terminal-specific fields
         # (converted_to / line_items+adjust_count for audit) ride along in data.

@@ -371,12 +371,19 @@ _WRITERS = {
     ("celerp/projections/engine.py", "Projection("): "the apply core every event goes through",
     ("celerp/projections/engine.py", "await session.execute(delete(Projection).where(Projection.company_id == company))"):
         "rebuild from the ledger, whose events were each judged when written",
+    ("celerp/projections/engine.py", "await session.execute(delete(Projection).where(*these))"):
+        "a rebuild writes each batch of replayed records once",
+    ("celerp/projections/engine.py", "await session.execute(insert(Projection), list(records.values()))"):
+        "a rebuild writes each batch of replayed records once",
     ("celerp/projections/engine.py", "row.state = state"):
         "a rebuild gives a record back the amounts it was booked at and keeps them on its last ledger entry, "
         "so every later replay yields the same record",
     ("celerp/events/engine.py", "transition = await ProjectionEngine.apply_event(session, entry)"): "emit_event, the hold check itself",
     ("celerp/routers/ledger.py", "await ProjectionEngine.rebuild(session, company_id=company_id)"): "rebuild from the judged ledger",
     ("celerp/services/company_backup.py", "await ProjectionEngine.rebuild(session, company_id)"): "whole-company restore",
+    ("celerp/localization/upgrade.py",
+     '"UPDATE projections SET state = CAST(:s AS json), version = version + 1, updated_at = now() "'):
+        "the tax codes upgrade, which writes the ledger event for each change beside it",
     ("celerp/services/company_backup.py", "await ProjectionEngine.rebuild(session, company_id, keep_booked=True)"):
         "whole-company restore of a backup from older projection rules, keeping the amounts each record was booked at",
     ("celerp/services/company_backup.py", "proj.state = state"):

@@ -16,12 +16,9 @@ from __future__ import annotations
 
 from fasthtml.common import *
 
+from ui.assets import static_url
+from ui.components.cards import cell_edit_actions
 from ui.components.encode import js_value
-
-
-# Static asset paths (served by Starlette StaticFiles at /static/...)
-_CSS = "/static/vendor/intl-tel-input/intlTelInput.min.css"
-_JS  = "/static/vendor/intl-tel-input/intlTelInputWithUtils.min.js"
 
 
 def phone_head_items() -> list:
@@ -31,8 +28,8 @@ def phone_head_items() -> list:
     may render a phone edit cell.
     """
     return [
-        Link(rel="stylesheet", href=_CSS),
-        Script(src=_JS),
+        Link(rel="stylesheet", href=static_url("vendor/intl-tel-input/intlTelInput.min.css")),
+        Script(src=static_url("vendor/intl-tel-input/intlTelInputWithUtils.min.js")),
     ]
 
 
@@ -107,18 +104,20 @@ def phone_input_td(
         ),
         Input(type="hidden", id=hidden_id, name="value", value=value),
         Script(init_js, data_cfg=js_value({'inputId': str(input_id), 'hiddenId': str(hidden_id)})),
-        Button(
-            t("btn.save"), type="button",
-            hx_patch=patch_url,
-            hx_target=target, hx_swap="outerHTML",
-            hx_include=f"#{hidden_id}",
-            cls="btn btn--primary btn--xs ml-sm",
-        ),
-        Button(
-            t("btn.cancel"), type="button",
-            hx_get=cancel_url,
-            hx_target=target, hx_swap="outerHTML",
-            cls="btn btn--secondary btn--xs ml-xs",
+        cell_edit_actions(
+            Button(
+                t("btn.save"), type="button",
+                hx_patch=patch_url,
+                hx_target=target, hx_swap="outerHTML",
+                hx_include=f"#{hidden_id}",
+                cls="btn btn--primary btn--xs",
+            ),
+            Button(
+                t("btn.cancel"), type="button",
+                hx_get=cancel_url,
+                hx_target=target, hx_swap="outerHTML",
+                cls="btn btn--secondary btn--xs",
+            ),
         ),
         cls="cell cell--editing",
     )

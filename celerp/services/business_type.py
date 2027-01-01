@@ -23,8 +23,11 @@ from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from celerp.models.projections import Projection
+from celerp.services import nav_overrides
 from celerp.services.company_lock import locked_company
 from celerp.modules.boundary import take_company_locks
 from celerp.modules.loader import module_label
@@ -47,6 +50,13 @@ class UnknownBusinessType(ValueError):
 
 def _changed_keys(before: dict, after: dict) -> list[str]:
     return sorted(k for k in {*before, *after} if before.get(k) != after.get(k))
+
+
+async def _uses_memo_documents(session: AsyncSession, company_id: uuid.UUID) -> bool:
+    """Whether the company has any memo or consignment, whatever its status."""
+    return (await session.execute(select(Projection.entity_id).where(
+        Projection.company_id == company_id, Projection.entity_type == "doc",
+        Projection.state["doc_type"].as_string().in_(nav_overrides.MEMO_ENTRY_DOC_TYPES.values())).limit(1))).first() is not None
 
 
 async def set_business_type(
@@ -73,9 +83,16 @@ async def set_business_type(
     with_presets = reconcile_preset_settings(with_categories, previous_preset, target)
     with_defaults = reconcile_vertical_defaults(with_presets, previous_vertical, vertical)
     await check_units_change(session, company_id, settings_units(before), settings_units(with_defaults))
-    company.settings = {**with_defaults, "vertical": vertical}
-
     changed = previous_vertical != vertical
+    # The menu default of the type (nav_overrides) is decided when the type changes: it applies
+    # only to a company that has no memo or consignment then.
+    menu_default = not await _uses_memo_documents(session, company_id) if changed else before.get(nav_overrides.DEFAULT_APPLIES)
+    company.settings = {
+        **{k: v for k, v in with_defaults.items() if k != nav_overrides.DEFAULT_APPLIES},
+        **({nav_overrides.DEFAULT_APPLIES: True} if menu_default else {}),
+        "vertical": vertical,
+    }
+
     demo = {"replaced": 0, "kept": 0}
     if changed:
         demo = await replace_demo_items(session, company_id, actor_id, vertical)

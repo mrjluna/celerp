@@ -72,10 +72,13 @@ READ_SAFE = {
     "ui.api_client.invoice_lines_preview": "POST /docs/{id}/invoice-lines with dry_run returns the preview; "
                                            "it writes nothing",
     "ui.api_client.memo_tax_rate_preview": "POST /docs/{id}/tax-rate with dry_run returns the preview; it writes nothing",
+    "ui.api_client.plan_import_rows": "POST /items/import/rows/preview plans the mapped rows; it writes nothing",
     "ui.api_client.check_setup_code": "POST /auth/setup-code/check checks the setup code without using it up; "
                                       "it writes nothing",
     "ui.api_client.get_billing_portal_url": "POST /settings/cloud/billing-portal asks the relay for a portal link; "
                                             "nothing is saved",
+    "ui.api_client.get_checkout_handoff": "POST /settings/cloud/checkout-handoff asks the relay for a checkout "
+                                          "token; nothing is saved",
     "ui.api_client.statement_preview": "POST /accounting/reconciliation/statement-preview/{job_id} checks a reading "
                                        "job's statements again with the edits in the body; it writes nothing",
     "celerp.ai.files.keep_uploads": "keeps uploaded files in the upload store on disk, not in the database; it holds "
@@ -84,6 +87,8 @@ READ_SAFE = {
                                         "request through it can make a company write",
     "celerp.services.company_lock.end_before_waiting": "commits only a transaction that read: it refuses one that "
                                                        "wrote or holds its company (holds_work) before the commit",
+    "ui.api_client.refresh_access_token": "POST /auth/token/refresh renews the login a long call is made with; it "
+                                          "writes the login's own session, not company data",
     "celerp.credentials.issue_upload_ticket": "creates the login's session nonce row in user_auth_state when it has "
                                               "none, not company data: the ticket itself is not stored",
 }

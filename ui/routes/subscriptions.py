@@ -29,6 +29,7 @@ from celerp.output.document_context import prepare_document_output
 from celerp.services.record_quantities import template_label
 from celerp.accounting_roles import RECOGNIZE_FIELD
 from celerp.services.business_time import business_today
+from celerp.tax_regimes import tax_day
 from celerp_subscriptions.billing import (CELERP, ENDED, MOVING, OWNERS, REFUSED, amendments_of, bills, decision_shown, doc_kind,
                                          lines_on, ownership, send_written)
 from celerp_subscriptions.periods import BILLED, COLLECT_MODE, UNRESOLVED, shown
@@ -38,7 +39,8 @@ from ui.components.icons import import_icon
 from ui.components.preview_confirm import FORM_ATTRS, PREVIEW_ATTRS, binding_input, confirmed_binding, BINDING
 from ui.components.operation_key import FIELD, operation_key_vals, operation_key_input, required_operation_key, submitted_operation_key
 from ui.api_client import APIError, error_message
-from ui.components.list_page import filter_field, filter_panel, list_page_header
+from ui.components.list_page import (filter_field, filter_panel, list_footer, list_footer_totals,
+                                     list_page_header)
 from ui.components.shell import base_shell, module_active, page_header, refusal_fix, toast_header
 from ui.components.table import (EMPTY, breadcrumbs, display_enum, select_all_th, empty_state_cta, fmt_money, pagination, per_page_value,
                                  NUM, search_bar, searchable_select, search_results, status_cards)
@@ -240,10 +242,10 @@ def _counted(label: str) -> tuple[str, Callable[[dict], str | None]]:
 
 
 def _amendments_change(c: dict) -> str | None:
-    """Each amendment the change added, by the day it takes effect."""
-    old = c.get("old") or []
+    """Each amendment the change added, by the day it takes effect; one it only ended is not new."""
+    old = [{**a, "ends": None} for a in c.get("old") or [] if isinstance(a, dict)]
     return ", ".join(sentence("subscriptions.history_amended", day=a.get("effective"))
-                     for a in c.get("new") or [] if isinstance(a, dict) and a not in old) or None
+                     for a in c.get("new") or [] if isinstance(a, dict) and {**a, "ends": None} not in old) or None
 
 
 def _owner_until(record: dict) -> str | None:
@@ -335,12 +337,13 @@ def _sub_status_cards(items: list[dict], state: dict) -> FT:
     return Div(status_cards(cards, base, active_status or None, currency=None, show_all_card=False), id="sub-status-cards")
 
 
-def _data_table(*parts, compact: bool = False) -> FT:
+def _data_table(*parts, compact: bool = False, sticky: bool = False) -> FT:
     """A data table in the scroll box every data table has, so a wide row scrolls inside it
     instead of pushing the page wider than the screen. ``compact`` tightens the cell padding
-    for a matrix with a column per month."""
+    for a matrix with a column per month; ``sticky`` keeps a list's column header at the top
+    of its rows (GEN-069)."""
     cls = "data-table data-table--compact" if compact else "data-table"
-    return Div(Table(*parts, cls=cls), cls="table-scroll-wrap")
+    return Div(Table(*parts, cls=cls + (" sticky-head" if sticky else "")), cls="table-scroll-wrap")
 
 
 def _doc_links(docs) -> list:
@@ -369,7 +372,9 @@ def _sub_table(subs: list[dict], state: dict, any_exist: bool) -> FT:
         return Div(P(t("subscriptions.none_in_view"), cls="text-muted"), id="sub-table")
     if not subs:
         text = _LIST_TEXT[state["kind"]]
-        return Div(empty_state_cta(t(text["empty"]), t(text["new"]), text.get("form") or _new_url(state),
+        # The all-kinds page names the direction it is on (sales or purchasing).
+        empty = text["empty"] or f"subscriptions.empty_{state['direction']}"
+        return Div(empty_state_cta(t(empty), t(text["new"]), text.get("form") or _new_url(state),
                                    hx_post=not text.get("form")), id="sub-table")
 
     def _row(s: dict) -> FT:
@@ -391,8 +396,9 @@ def _sub_table(subs: list[dict], state: dict, any_exist: bool) -> FT:
 
     return Div(
         _data_table(
-            Thead(Tr(Th(t("th.name")), Th(t("th.contact")), Th(t("th.frequency")), Th(t("th.next_due")), Th(t("th.status"), style="text-align:center"))),
+            Thead(Tr(Th(t("th.name")), Th(t("th.contact")), Th(t("th.frequency")), Th(t("th.next_due")), Th(t("th.status"), cls="cell--center"))),
             Tbody(*[_row(s) for s in subs]),
+            sticky=True,
         ),
         id="sub-table",
     )
@@ -784,7 +790,7 @@ _QUANTITIES_JS = """
   if(window.__celerpQuantities)return;window.__celerpQuantities=true;
   document.addEventListener('htmx:configRequest',function(e){
     var f=e.detail.elt.closest('form[data-quantities]');if(!f)return;var q={};
-    f.querySelectorAll('.amend-qty').forEach(function(box){q[box.dataset.line]=box.value;});
+    f.querySelectorAll('.amend-qty').forEach(function(box){if(box.value)q[box.dataset.line]=box.value;});
     e.detail.parameters.quantities=JSON.stringify(q);});
 })();
 """
@@ -1088,7 +1094,8 @@ def _owner_preview(preview: dict) -> list:
     the preview's binding."""
     if preview["owner"] == STRIPE:
         shown = [P(t("subscriptions.hand_back_preview_cancelled") if preview["stripe_cancel"]
-                   else t("subscriptions.hand_back_preview"))]
+                   else t("subscriptions.hand_back_preview")),
+                 P(t("subscriptions.hand_back_preview_quantities")) if preview["drops_quantity_changes"] else ""]
     elif preview["first_period"] is None:
         shown = [P(sentence("subscriptions.takeover_preview_ends", date=preview["terms"]["ends"]))]
     else:
@@ -1186,13 +1193,13 @@ def _quantity_text(value) -> str:
 
 
 def _quantities_section(entity_id: str, sub: dict, today, doc_refs: dict[str, str]) -> FT | str:
-    """Each line's quantity in force today, a box for its new quantity and the date the change
-    takes effect (today unless chosen), and the changes made so far, newest first, each with the
+    """Each line's quantity in force today, an empty box for its new quantity and the date the
+    change takes effect (today unless chosen), and the changes made so far, newest first, each with the
     documents that settled the days already billed, each by its number (``doc_refs``, the
-    periods answer's ``amendment_refs``). The boxes post as the one ``quantities``
-    field (a JSON object of line id to quantity), so a long agreement stays under the form's
-    field limit. A change is undone by changing the quantity
-    back from the same date."""
+    periods answer's ``amendment_refs``). The boxes that hold a quantity post as the one
+    ``quantities`` field (a JSON object of line id to quantity), so a long agreement stays under
+    the form's field limit and a line left empty keeps the changes planned for it. A change is
+    undone by typing the old quantity from the same date, or from a later one to end it then."""
     lines = [li for li in lines_on(sub, today) if li.get("line_id")]
     if not lines:
         return ""
@@ -1201,14 +1208,16 @@ def _quantities_section(entity_id: str, sub: dict, today, doc_refs: dict[str, st
     def _line_row(li: dict) -> FT:
         qty = _quantity_text(li.get("quantity"))
         return Tr(Td(li.get("description") or EMPTY), Td(qty, cls="cell--number"),
-                  Td(Input(type="number", value=qty, min="0", step="any", data_line=li["line_id"],
+                  Td(Input(type="number", placeholder=EMPTY, min="0", step="any", data_line=li["line_id"],
                            cls="form-input form-input--sm form-input--width-sm amend-qty"), cls="cell--number"))
 
     def _change_row(a: dict) -> FT:
         shown_lines = ", ".join(f"{by_id.get(li.get('line_id'), li.get('description') or EMPTY)}: "
                                 f"{_quantity_text(li.get('quantity'))}" for li in a.get("line_items") or [])
         docs = _doc_links((d, doc_refs.get(d) or d) for d in (a.get("credit_note_id"), a.get("invoice_id")) if d)
-        return Tr(Td(sentence("subscriptions.amend_from", day=a.get("effective"))), Td(shown_lines or EMPTY),
+        ends = a.get("ends")
+        return Tr(Td(sentence("subscriptions.amend_from_until", day=a.get("effective"), until=ends) if ends
+                     else sentence("subscriptions.amend_from", day=a.get("effective"))), Td(shown_lines or EMPTY),
                   _sentence_cell(*docs) if docs else Td(EMPTY))
 
     changes = list(reversed(amendments_of(sub)))
@@ -1329,7 +1338,7 @@ async def _all_agreements(token: str, direction: str | None = None, *, review: b
 # Subscribers makes its agreements through its New subscriber form (_subscriber_form), so its New
 # button and empty state lead there.
 _LIST_PATHS = {"": "/subscriptions", "retainer": "/retainers", "subscription": "/subscribers"}
-_LIST_TEXT = {"": {"new": "page.new_subscription", "empty": "label.no_subscription_templates_found"},
+_LIST_TEXT = {"": {"new": "page.new_subscription", "empty": None},
               "retainer": {"new": "page.new_retainer", "empty": "subscriptions.retainers_empty", "title": "nav.retainers"},
               "subscription": {"new": "page.new_subscriber", "empty": "subscriptions.subscribers_empty",
                                "title": "nav.subscribers", "form": "#new-subscriber"}}
@@ -1450,6 +1459,17 @@ def _plans_table(plans: list[dict], counts: dict[str, int], price_list: str, cur
     return _data_table(Thead(Tr(Th(t("subscriptions.plan")), Th(price_list, cls="cell--number"),
                                 Th(t("nav.subscribers"), cls="cell--number"))),
                        Tbody(*[_row(p) for p in plans]))
+
+
+def _list_title(state: dict) -> str:
+    """A list view's title: its kind's own, or the side's Subscriptions."""
+    side = "sales" if state["direction"] == "sales" else "purchasing"
+    return t(_LIST_TEXT[state["kind"]].get("title") or f"nav.subscriptions_{side}")
+
+
+def _list_count(state: dict, total: int) -> FT:
+    """The list footer's count of every agreement the view matches."""
+    return Span(t("label.list_count", label=_list_title(state), count=total), cls="doc-summary-item")
 
 
 def _listed(items: list[dict], state: dict) -> list[dict]:
@@ -1760,7 +1780,7 @@ def setup_routes(app) -> None:
         side = "sales" if direction == "sales" else "purchasing"
         nav_key = f"subscriptions_{side}" if not kind else path.lstrip("/")
         text = _LIST_TEXT[kind]
-        title = t(text.get("title") or f"nav.subscriptions_{side}")
+        title = _list_title(state)
         company = getattr(request.state, "auth_company", None)
         if company is None:
             try:
@@ -1821,8 +1841,10 @@ def setup_routes(app) -> None:
             _PANEL_ESC_JS,
             _subscriber_form(await _plans(token), state) if text.get("form") else "",
             cards,
-            table,
-            pagination(page, total, per_page, path, extra),
+            # The rows fill a tall window under a pinned footer (GEN-069): the count of every
+            # match over the rows per page, the range and the pager.
+            Div(table, list_footer(_list_count(state, total), pagination(page, total, per_page, path, extra),
+                                   totals_id="sub-count"), data_list_fill="1"),
             cls="page-content list-page",
         )
         return await base_shell(content, title=title, request=request, nav_active=nav_key)
@@ -1924,9 +1946,10 @@ def setup_routes(app) -> None:
         except APIError as exc:
             api.raise_if_signed_out(exc)
             return Div(error_message(exc), id="sub-table", cls="flash flash--warning")
-        _, table, _ = _list_views(items, state)
+        _, table, total = _list_views(items, state)
         params = {k: v for k, v in request.query_params.items() if k != "kind"}
-        return search_results(table, _LIST_PATHS[state["kind"]] + "?" + urlencode(params))
+        return search_results(table, _LIST_PATHS[state["kind"]] + "?" + urlencode(params),
+                              list_footer_totals(_list_count(state, total), id="sub-count", oob=True))
 
     # --- Create blank draft → redirect to detail ---
 
@@ -1993,14 +2016,14 @@ def setup_routes(app) -> None:
         except Exception:
             pass
 
+        co = await _get_company(token)
+        tz = co.get("timezone") or "UTC"
         company_taxes: list = []
         try:
-            company_taxes = await api.get_document_taxes(token, doc_type)
+            company_taxes = await api.get_document_taxes(token, doc_type, tax_day(None, tz))
         except Exception:
             pass
 
-        co = await _get_company(token)
-        tz = co.get("timezone") or "UTC"
         company_currency = co.get("currency") or "USD"
         co_settings: dict = co.get("settings") or {}
         co_connectors: set[str] = set()
@@ -2075,6 +2098,8 @@ def setup_routes(app) -> None:
             quantities = {"": math.nan}
         if not all(math.isfinite(q) for q in quantities.values()):
             return _action_error(t("subscriptions.err_amend_quantity"))
+        if not quantities:
+            return _action_error(t("subscriptions.err_amend_none"))
         body = {"effective": str(form.get("effective", "")).strip(), "quantities": quantities,
                 "request_key": str(form.get(FIELD, "")).strip()}
         try:

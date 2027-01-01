@@ -322,10 +322,11 @@ def read_kept(value, lang: str | None = None) -> str:
         return text
 
 
-def t_or(key: str, fallback: str, /, **kwargs) -> str:
-    """Translate *key* when a catalog has it, else return *fallback* (text the server
-    already wrote in English). A translation missing one of *kwargs* falls back too."""
-    lang = _current_lang.get()
+def t_or(key: str, fallback: str, /, lang: str | None = None, **kwargs) -> str:
+    """Translate *key* (in *lang*, else the context language) when a catalog has it, else
+    return *fallback* (text the server already wrote in English). A translation missing one
+    of *kwargs* falls back too."""
+    lang = lang or _current_lang.get()
     text = _cached_load(lang).get(key) or _cached_load("en").get(key)
     if text is None:
         return fallback
@@ -357,17 +358,17 @@ _DOC_TYPE_LABEL_KEYS = {
     "list": "enum.doc_type.list",
     "consignment_in": "settings.doc_type_consignment_in",
     "receipt": "settings.doc_type_receipt",
-    "production_order": "documents.page_stock_orders",
+    "production_order": "enum.doc_type.production_order",
     "subscription_invoice": "subscriptions.type_sales",
     "subscription_po": "subscriptions.type_purchasing",
 }
 
 
-def doc_type_label(dt: str) -> str:
-    """Human label for a doc_type, in the request language; unknown types fall
-    back to a title-cased form of the raw value."""
+def doc_type_label(dt: str, lang: str | None = None) -> str:
+    """Human label for a doc_type, in ``lang`` (the request language when None); unknown
+    types fall back to a title-cased form of the raw value."""
     key = _DOC_TYPE_LABEL_KEYS.get(dt)
-    return t(key) if key else dt.replace("_", " ").title()
+    return t(key, lang=lang) if key else dt.replace("_", " ").title()
 
 
 def doc_ref_label(doc: dict | None, doc_id: str | None = None) -> str:
@@ -473,7 +474,8 @@ def _refusal_param(name: str, value):
     """A refusal param as the user reads it: a nested refusal (a sidebar item's ``nav.``
     label without its icon), or a list of them (``steps`` and ``reasons`` joined by
     semicolons unless every one is a whole sentence, ``reasons`` closed by a full stop, others
-    as sentences), in the user's language; a
+    as sentences), in the user's language; ``lines`` (names, each a string or a nested refusal)
+    joined by commas; a
     ``role`` as its label and ``roles`` as their labels; ``type``/``types`` as account types;
     ``status`` as an item status, ``lot_status`` as one read mid-sentence and
     ``doc_status`` as a document status, each only when the value is an enum slug (a
@@ -488,6 +490,8 @@ def _refusal_param(name: str, value):
         text = refusal_text(value)
         # A sidebar item named in a sentence reads as its label, without its icon.
         return _ICON.sub("", text) if str(value.get("message_key") or "").startswith("nav.") else text
+    if name == "lines" and isinstance(value, list):
+        return ", ".join(refusal_text(v) if isinstance(v, dict) else str(v) for v in value)
     if isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
         texts = [refusal_text(v) for v in value]
         if name not in ("steps", "reasons") or all(t.endswith(_SENTENCE_END) for t in texts):
@@ -604,22 +608,38 @@ def current_lang() -> str:
     return _current_lang.get()
 
 
-# Native display name per language code, for the language switcher and the AI prompt.
-# Which languages exist is decided by available_langs() (disk catalogs plus any a module
-# contributes); this map only supplies the human-readable name.
-_LANG_NATIVE_LABELS: dict[str, str] = {
-    "en": "English", "am": "አማርኛ", "th": "ไทย", "zh": "中文", "ja": "日本語",
-    "ko": "한국어", "es": "Español", "fr": "Français", "de": "Deutsch",
-    "pt": "Português", "it": "Italiano", "nl": "Nederlands", "ru": "Русский",
-    "ar": "العربية", "hi": "हिन्दी", "vi": "Tiếng Việt", "id": "Bahasa Indonesia",
-    "ms": "Bahasa Melayu", "tr": "Türkçe", "pl": "Polski", "sv": "Svenska",
+# Each language's name in itself and in English, per language code. The switcher shows the
+# native name and finds a language by either; the AI prompt names the reader's language
+# natively. Which languages exist is decided by available_langs() (disk catalogs plus any a
+# module contributes); this map only supplies the human-readable names.
+_LANG_NAMES: dict[str, tuple[str, str]] = {
+    "en": ("English", "English"), "am": ("አማርኛ", "Amharic"), "th": ("ไทย", "Thai"),
+    "zh": ("中文", "Chinese"), "ja": ("日本語", "Japanese"), "ko": ("한국어", "Korean"),
+    "es": ("Español", "Spanish"), "fr": ("Français", "French"), "de": ("Deutsch", "German"),
+    "pt": ("Português", "Portuguese"), "it": ("Italiano", "Italian"), "nl": ("Nederlands", "Dutch"),
+    "ru": ("Русский", "Russian"), "ar": ("العربية", "Arabic"), "hi": ("हिन्दी", "Hindi"),
+    "vi": ("Tiếng Việt", "Vietnamese"), "id": ("Bahasa Indonesia", "Indonesian"),
+    "ms": ("Bahasa Melayu", "Malay"), "tr": ("Türkçe", "Turkish"), "pl": ("Polski", "Polish"),
+    "sv": ("Svenska", "Swedish"),
 }
 
 
 def lang_label(code: str) -> str:
     """The language's name in itself, or the uppercased code for a language with no entry
     here (e.g. one contributed by a module)."""
-    return _LANG_NATIVE_LABELS.get(code, code.upper())
+    return _LANG_NAMES.get(code, (code.upper(),))[0]
+
+
+def lang_search(code: str) -> str:
+    """What the switcher finds a language by, lower-cased: its native name, its English name
+    and its code, so "Thai", "ไทย" and "th" all find Thai."""
+    return " ".join(dict.fromkeys((*_LANG_NAMES.get(code, ()), code))).lower()
+
+
+def language_options() -> list[tuple[str, str, str]]:
+    """Every available language as (code, its name in itself, the names it is searched by),
+    for a language picker."""
+    return [(code, lang_label(code), lang_search(code)) for code in available_langs()]
 
 
 class I18nMiddleware:

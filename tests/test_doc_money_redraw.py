@@ -29,9 +29,10 @@ _LINE_EDITOR = {"/docs/{entity_id}/lines", "/docs/{entity_id}/items/csv", "/docs
 # Writes whose page script reloads the page once they answer (the price-list change).
 _CLIENT_RELOADS = {"/docs/{entity_id}/reprice"}
 # Writes that change no money: notes, files, sharing, previews, text fields of a finalized line,
-# and the fund choice of a record from outside (stored on a record with no posted entry; no amount moves).
+# the fund choice of a record from outside (stored on a record with no posted entry; no amount moves)
+# and the country pack's document fields (stored in the document's attributes).
 _NO_MONEY = {
-    "/docs/{entity_id}/funds",
+    "/docs/{entity_id}/funds", "/docs/{entity_id}/pack-fields/{key}",
     "/docs/{entity_id}/notes", "/docs/{entity_id}/notes/{note_id}", "/docs/{entity_id}/files",
     "/docs/{entity_id}/files/{file_id}", "/docs/{entity_id}/files/{file_id}/tag",
     "/docs/{entity_id}/files/{file_id}/description", "/docs/{entity_id}/share",
@@ -113,7 +114,9 @@ async def test_a_header_save_redraws_the_money_only_when_it_changes_it(field):
 
 
 def test_the_page_marks_every_money_figure_it_redraws():
-    """The totals panel, Outstanding and the payments are each marked, under one id, on the page."""
+    """The totals panel, Outstanding, the payments and the summary strip's own money figures are
+    each marked, under one id, on the page. The strip itself is not: its click-to-edit facts are
+    never replaced, so a value being typed there is not lost to a redraw."""
     from fasthtml.common import to_xml
     from ui.routes.documents import _doc_detail
 
@@ -123,4 +126,11 @@ def test_the_page_marks_every_money_figure_it_redraws():
     html = to_xml(_doc_detail(doc))
     marked = re.findall(r'<[a-z]+[^>]*data-doc-money="true"[^>]*>', html)
     ids = [re.search(r'id="([^"]+)"', tag).group(1) for tag in marked]
-    assert {"doc-total-panel", "doc-outstanding", "doc-payments"} <= set(ids) and len(ids) == len(set(ids)), ids
+    assert {"doc-total-panel", "doc-outstanding", "doc-payments", "strip-doc-total", "strip-doc-outstanding"} <= set(ids), ids
+    assert len(ids) == len(set(ids)), ids
+    strip = re.search(r'<div[^>]*class="doc-summary-strip"[^>]*>', html).group(0)
+    assert "data-doc-money" not in strip
+    for tag in marked:
+        assert "hx-get" not in tag, tag
+    po = to_xml(_doc_detail({**doc, "doc_type": "purchase_order", "status": "draft"}))
+    assert re.search(r'<div[^>]*id="strip-currency"[^>]*data-doc-money="true"|<div[^>]*data-doc-money="true"[^>]*id="strip-currency"', po)

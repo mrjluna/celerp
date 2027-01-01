@@ -19,12 +19,12 @@ import ui.api_client as api
 from ui.api_client import APIError, raise_if_signed_out
 from ui.components.activity import QTY_FIELD_KEYS, fmt_price, fmt_qty, is_money_field
 from ui.components.cloud_gate import (
-    subscribe_url,
-    topup_url,
+    commercial_cta,
     is_partner_managed,
 )
 from ui.components.icons import icon
-from ui.components.shell import base_shell, load_error
+from ui.components.shell import base_shell, load_error, page_header, page_title
+from ui.components.table import breadcrumbs
 from ui.config import get_token as _token, get_role
 from ui.i18n import doc_type_label, read_kept, refusal_text, t, t_or, get_lang, tier_label
 from ui.security import not_permitted_redirect
@@ -97,15 +97,19 @@ def _credits_exhausted_text(detail: dict, lang: str) -> str:
     return t("ai.credits_exhausted", lang, limit=int(detail.get("base_limit", detail.get("limit", 0)) or 0))
 
 
+def _buy_link(intent: str, sku: str, direct_key: str, lang: str | None, **attrs) -> FT:
+    """A control that sells credits or a plan: the checkout, or on a partner-managed
+    installation the partner's own contact."""
+    href, label = commercial_cta(intent, sku, t(direct_key, lang), lang)
+    return A(label, href=safe_url(href), target="_blank", **attrs)
+
+
 def _quota_exceeded_card(detail: dict, lang: str = "en") -> tuple[FT, FT]:
     """The card shown when an AI query is refused for hitting the quota.
 
-    Routes both destinations through the commercial policy: the top-up CTA via
-    ``topup_url()`` and the upgrade CTA via ``subscribe_url("ai")``. A
-    relay-supplied ``detail.upgrade_url`` is never used - the resolver alone
-    decides the destination, so a partner-managed install is never sent to a
-    direct Celerp checkout. The upgrade label's direct price is suppressed under
-    partner_managed.
+    Both actions are ``_buy_link``s. A relay-supplied ``detail.upgrade_url`` is
+    never used - the resolver alone decides the destination, so a partner-managed
+    install is never sent to a direct Celerp checkout.
     """
     is_ai_tier = detail.get("tier") in PAID_TIERS
     if is_ai_tier:
@@ -113,9 +117,7 @@ def _quota_exceeded_card(detail: dict, lang: str = "en") -> tuple[FT, FT]:
             _msg_bubble("ai", _credits_exhausted_text(detail, lang)),
             Div(
                 P(t("msg.need_more_topup_credits_never_expire", lang), cls="ai-upgrade-label"),
-                A(t("msg.buy_more_credits", lang),
-                  href=safe_url(topup_url()),
-                  target="_blank", cls="btn btn--primary"),
+                _buy_link("topup", "ai", "msg.buy_more_credits", lang, cls="btn btn--primary"),
                 cls="ai-upgrade-cta",
             ),
         )
@@ -129,7 +131,7 @@ def _upgrade_cta(label: str, lang: str) -> FT:
     """``label`` above the one action that opens the Connect + AI plan."""
     return Div(
         P(label, cls="ai-upgrade-label"),
-        A(t("msg.get_the_ai_plan", lang), href=safe_url(subscribe_url("ai")), target="_blank", cls="btn btn--primary"),
+        _buy_link("subscribe", "ai", "msg.get_the_ai_plan", lang, cls="btn btn--primary"),
         cls="ai-upgrade-cta",
     )
 
@@ -256,9 +258,7 @@ def _plan_cards(counts: dict, lang: str) -> FT:
             P(t("msg.automated_daily_backups", lang), cls="ai-showcase__cta-feature"),
             *count_line("ai.plan_lifetime_credits", "cloud", "ai-showcase__cta-feature--highlight"),
             Div(
-                A(t("msg.start_with_cloud_relay", lang),
-                  href=safe_url(subscribe_url("cloud")),
-                  target="_blank", cls="btn btn--outline"),
+                _buy_link("subscribe", "cloud", "msg.start_with_cloud_relay", lang, cls="btn btn--outline"),
                 P(t("msg.cancel_anytime", lang), cls="ai-showcase__cta-fine"),
                 cls="ai-showcase__cta-actions",
             ),
@@ -272,9 +272,7 @@ def _plan_cards(counts: dict, lang: str) -> FT:
             P(t("msg.batch_invoice_pdf_processing", lang), cls="ai-showcase__cta-feature"),
             P(t("msg.agentic_record_creation", lang), cls="ai-showcase__cta-feature"),
             Div(
-                A(t("msg.get_the_ai_plan", lang),
-                  href=safe_url(subscribe_url("ai")),
-                  target="_blank", cls="btn btn--accent"),
+                _buy_link("subscribe", "ai", "msg.get_the_ai_plan", lang, cls="btn btn--accent"),
                 P(t("msg.cancel_anytime", lang), cls="ai-showcase__cta-fine"),
                 cls="ai-showcase__cta-actions",
             ),
@@ -412,13 +410,15 @@ def setup_ui_routes(app) -> None:
         if not token:
             return RedirectResponse("/login", status_code=302)
         return await base_shell(
+            breadcrumbs([(t("nav.settings"), "/settings/general"), (t("page.ai_settings"), None)]),
+            page_header(t("page.ai_settings")),
             Div(
                 id="ai-settings-content",
                 hx_get="/ai/settings-content",
                 hx_trigger="load",
                 hx_swap="innerHTML",
             ),
-            title="AI Settings - Celerp",
+            title=page_title("page.ai_settings"),
             nav_active="ai",
             request=request,
         )
@@ -454,7 +454,6 @@ def setup_ui_routes(app) -> None:
         )
 
         return Div(
-            H2(t("page.ai_settings"), cls="ai-settings__title"),
             quota_section,
             *([usage_table] if usage_table is not None else []),
             cls="ai-settings",
@@ -974,10 +973,8 @@ def setup_ui_routes(app) -> None:
             from celerp.gateway.state import get_session_token
             session_token = get_session_token()
             result = await api.ai_quota_status(token, session_token)
-            # Compute the top-up destination server-side through the commercial
-            # policy so the client never builds a direct checkout URL itself.
             if isinstance(result, dict):
-                result = {**result, "topup_url": topup_url(), "paid": result.get("tier") in PAID_TIERS}
+                result = {**result, "paid": result.get("tier") in PAID_TIERS}
             return JSONResponse(result)
         except Exception:
             return JSONResponse({"unknown": True})
@@ -988,7 +985,7 @@ def setup_ui_routes(app) -> None:
 # ---------------------------------------------------------------------------
 
 def _quota_section(status: dict | None) -> FT:
-    """Render quota overview. Falls back to local-install message if no relay.
+    """Render quota overview. Without an account, says what the assistant needs.
 
     ``status`` is None when the quota status failed to load; the ``unknown`` and
     ``disconnected`` sentinels carry no figures, so they render as not loaded too.
@@ -1003,7 +1000,8 @@ def _quota_section(status: dict | None) -> FT:
     if status.get("local"):
         return Div(
             H3(t("page.quota"), cls="ai-settings__section-title"),
-            P(t("msg.local_install_no_usage_limits"), cls="ai-settings__local-msg"),
+            P(t("ai.free_no_account_body"), cls="ai-settings__local-msg"),
+            A(t("ai.free_create_account"), href="/ai"),
             cls="ai-settings__quota",
         )
 
@@ -1050,8 +1048,7 @@ def _quota_section(status: dict | None) -> FT:
                 else (t("ai.resets_on", date=resets_at) if resets_at else ""),
                 cls="ai-settings__reset-date",
             ),
-            *([A(t("msg.buy_more_credits"), href=safe_url(topup_url()), target="_blank",
-                 cls="ai-settings__buy-link")] if status.get("tier") in PAID_TIERS else []),
+            *([_buy_link("topup", "ai", "msg.buy_more_credits", None, cls="ai-settings__buy-link")] if status.get("tier") in PAID_TIERS else []),
             cls="ai-settings__quota-footer",
         ),
         cls="ai-settings__quota",
@@ -1267,8 +1264,9 @@ def _outcome_text(outcome: dict, lang: str = "en") -> tuple[bool, str]:
 # Proposal fields the app already names under another catalog key; every other field
 # reads as ``field.<key>``.
 _LABEL_KEYS = {
+    "authority_reference": "documents.authority_reference",
     "doc_type": "label.document_type", "extra": "documents.receive_as_extra", "contact_type": "label.contact_type", "line_items": "th.items",
-    "together": "settings_accounting.bank_currency_together",
+    "together": "settings_accounting.bank_currency_together", "returned_qty": "field.quantity_returned",
     "unit_price": "th.unit_price", "line_total": "th.total", "subtotal": "label.subtotal",
     "tax": "label.tax", "notes": "label.notes", "note": "label.notes", "file_ids": "label.files",
     "account_code": "label.account", "kind": "th.type", "amount": "label.amount", "date": "th.date",
@@ -1279,7 +1277,10 @@ _LABEL_KEYS = {
     "bank_account_id": "field.bank_id", "answer": "bank.answer_label", "body": "label.message",
     "doc_id": "th.document", "docs": "page.documents", "fund_id": "th.fund", "is_active": "label.is_active",
     "line_id": "th.line", "lines": "bank.th_count", "path": "th.file", "session_id": "acct.source_reconciliation",
-    "splits": "bank.split", "also_produces": "inventory.also_produces", "cost_share": "inventory.cost_share",
+    "splits": "bank.split", "inclusive": "th.prices_include_tax", "shipping_taxes": "documents.shipping_tax",
+    "withheld": "documents.withheld", "branch": "field.branch_id", "day": "th.date",
+    "confirm": "settings_sales.numbering_confirm", "latest": "settings_sales.numbering_confirm_latest",
+    "also_produces": "inventory.also_produces", "cost_share": "inventory.cost_share",
 }
 
 
@@ -2032,7 +2033,8 @@ def _showcase_view(lang: str = "en", *, offer: dict | None = None, owner: bool |
     scenarios_json = json.dumps(scenarios)
     return Div(
         Div(
-            H1(t("page.meet_your_ai_operator"), cls="ai-showcase__headline"),
+            H1(t("nav.ai_assistant"), cls="page-title"),
+            H2(t("page.meet_your_ai_operator"), cls="ai-showcase__headline"),
             P(
                 t("ai.showcase_subtitle", lang),
                 cls="ai-showcase__sub",
@@ -2237,9 +2239,12 @@ def _chat_view(
         # Main chat area
         Div(
             Div(
+                H1(t("nav.ai_assistant", lang), cls="ai-chat__title"),
                 Span(badge, id="ai-quota-display", cls="ai-quota"),
-                *([A(t("msg.buy_more_credits", lang), id="ai-topup-link", href="#",
-                     target="_blank", cls="ai-topup-link", style="display:none;")] if paid else []),
+                *([_buy_link("topup", "ai", "msg.buy_more_credits", lang, id="ai-topup-link",
+                             cls="ai-topup-link", style="display:none;")] if paid else []),
+                A(icon("pencil"), Span(t("ai.new_conversation", lang)), href="/ai",
+                  cls="btn btn--secondary btn--sm ai-chat__new"),
                 cls="ai-chat__header",
             ),
             # Messages + empty state
@@ -2286,7 +2291,7 @@ def _chat_view(
                         cls="ai-input__field",
                         autocomplete="off",
                         onkeydown="celerpAiComposerKey(event)",
-                        oninput="celerpAiCountPrompt()",
+                        oninput="celerpAiPromptChanged()",
                     ),
                     Button(t("btn.send", lang), type="submit", cls="btn btn--primary ai-input__send"),
                     Button(
@@ -2389,7 +2394,10 @@ function celerpAiRefreshComposer() {
     var receiptReady = ids.length > 0 && ids.every(function(id) {
         return CELERP_AI_RECEIPT_FILES[id] === true;
     });
-    if (send) send.disabled = blocked;
+    // Send waits for a question: something typed, or files to read.
+    var query = document.getElementById('ai-query-input');
+    var empty = !(query && query.value.trim()) && ids.length === 0;
+    if (send) send.disabled = blocked || empty;
     if (receipts) receipts.disabled = blocked || !receiptReady;
     if (fileInput) fileInput.disabled = blocked;
     var zone = document.getElementById('ai-chat-dropzone');
@@ -2419,6 +2427,12 @@ function celerpAiCountPrompt() {
     var limit = Number(count.dataset.limit), length = Array.from(field.value).length;
     count.textContent = length + ' / ' + limit;
     count.classList.toggle('ai-input__count--over', length > limit);
+}
+
+// The prompt was typed in or filled in: its count and the Send button follow it.
+function celerpAiPromptChanged() {
+    celerpAiCountPrompt();
+    celerpAiRefreshComposer();
 }
 
 function celerpAiOpenFilePicker() {
@@ -2451,6 +2465,20 @@ function celerpAiScrollToFoot() {
     if (m) m.scrollTop = m.scrollHeight;
 }
 
+// A thread opened or reloaded starts at its newest message.
+celerpAiScrollToFoot();
+window.addEventListener('load', celerpAiScrollToFoot);
+
+// It stays there when its box resizes, as it does when the quota line arrives below it.
+(function () {
+    var m = document.getElementById('ai-messages');
+    if (!m || !window.ResizeObserver) return;
+    var atFoot = true;
+    m.addEventListener('scroll', function () { atFoot = celerpAiAtFoot(); });
+    // The empty state's suggestions stay where they are.
+    new ResizeObserver(function () { if (atFoot && m.querySelector('.ai-msg')) celerpAiScrollToFoot(); }).observe(m);
+})();
+
 function celerpAiAtFoot() {
     var m = document.getElementById('ai-messages');
     return !m || m.scrollTop + m.clientHeight >= m.scrollHeight - 8;
@@ -2469,12 +2497,14 @@ function celerpAiFillQuery(text, needsFiles) {
             }
             var inp = document.getElementById('ai-query-input');
             inp.value = text;
+            celerpAiPromptChanged();
             inp.focus();
             return;
         }
     }
     var inp = document.getElementById('ai-query-input');
     inp.value = text;
+    celerpAiPromptChanged();
     inp.focus();
 }
 
@@ -2699,8 +2729,7 @@ function _celerpAiUploadFormData(formData, fileNames, receiptEligible) {
         if (remaining < 10) {
             badge.classList.add('ai-quota--low');
         }
-        if (remaining < 20 && link && data.topup_url) {
-            celerpSetUrl(link, 'href', data.topup_url);
+        if (remaining < 20 && link) {
             link.style.display = 'inline';
         }
     })

@@ -7,6 +7,7 @@ Used by contacts, documents, and any other entity that supports file attachments
 Single source for document tag slugs via _DOCUMENT_TAGS.
 """
 from __future__ import annotations
+from celerp.services.attachments import is_missing_file
 from ui.components.cards import section_header
 
 from ui.components.icons import icon
@@ -275,6 +276,14 @@ def file_upload_zone(entity_id: str, base_url: str, *, ai: bool = False) -> FT:
     )
 
 
+def upload_control(entity_id: str, base_url: str) -> FT:
+    """The upload zone on its own, for a record that lists its files itself: a refusal shows in
+    the notice above it, and the route answers a stored file with where to go next."""
+    sid = _safe_id(entity_id)
+    return Div(Div(id=f"files-notice-{sid}", role="status", cls="files-notice"),
+               file_upload_zone(entity_id, base_url), Script(FILES_JS), id=f"files-section-{sid}")
+
+
 def files_section(
     entity_type: str,
     entity_id: str,
@@ -297,8 +306,10 @@ def files_section(
     compact: bool = False,
     base_url: str | None = None,
     tags: tuple[str, ...] | None = None,
+    empty_text: str | None = None,
 ) -> FT:
-    """Render the files section for any entity.
+    """Render the files section for any entity (``empty_text``: what an empty list says,
+    "No files yet." unless the caller names the record).
 
     Args:
         entity_type:  e.g. "contact", "doc", "item"
@@ -523,6 +534,7 @@ def files_section(
                 if (show_preview and f.get("mime", "").startswith("image/")) else "",
                 A(fname, href=safe_url(file_download_url), target="_blank", rel="noopener",
                   cls="file-link file-link--clip", title=fname),
+                Span(t("files.missing"), cls="badge badge--warning") if is_missing_file(f.get("url")) else "",
                 cls="files-name-cell",
             ),
             tag_cell,
@@ -603,7 +615,7 @@ def files_section(
     table = Table(
         Thead(Tr(*header_cells)),
         Tbody(*file_rows) if file_rows else Tbody(
-            Tr(Td(P(t("label.no_files_yet"), cls="empty-state-msg"), colspan=str(col_count)))
+            Tr(Td(P(empty_text or t("label.no_files_yet"), cls="muted"), colspan=str(col_count)))
         ),
         id=f"files-table-{sid}",
         cls="data-table data-table--compact",

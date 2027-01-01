@@ -22,7 +22,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from unittest.mock import AsyncMock, patch, MagicMock
 
-from test_helpers import make_test_token, authed_cookies
+from test_helpers import make_test_token, authed_cookies, with_versions
 from ui.api_client import APIError
 
 
@@ -62,7 +62,7 @@ _COMPANY = {
     "settings": {},
     "current_role": "owner",
 }
-_TAXES = [{"name": "VAT", "rate": 7.0, "tax_type": "sales", "is_default": True, "description": ""}]
+_TAXES = with_versions([{"name": "VAT", "rate": 7.0, "tax_type": "sales", "is_default": True, "description": ""}])
 _TERMS = [{"name": "Net 30", "days": 30, "description": ""}]
 _USERS = [{"id": "u1", "name": "Alice", "email": "alice@example.com", "role": "admin", "is_active": True}]
 _MODULES = []
@@ -163,7 +163,7 @@ class TestSettingsGeneral:
         ):
             r = await ui_client.get("/settings/general?tab=company")
         assert r.status_code == 200
-        assert b"Settings" in r.content
+        assert b"Global Config" in r.content
 
     @pytest.mark.asyncio
     async def test_settings_general_users_tab(self, ui_client):
@@ -469,6 +469,35 @@ class TestProtectedPriceListDeletion:
         assert "celerpToast" in resp.headers.get("HX-Trigger", "")
         assert "base price list" in resp.headers.get("HX-Trigger", "")
 
+
+class TestPriceListIncludesTax:
+    @pytest.mark.asyncio
+    async def test_column_shows_the_flag_and_a_pick_saves_a_boolean(self, ui_client):
+        """The price lists table shows each list's Prices include tax as Yes or No; picking
+        one saves it as true or false, and the cell redraws from what the server holds."""
+        from fasthtml.common import to_xml
+        from ui.routes.settings import _price_lists_tab
+        lists = [{"name": "Cost"}, {"name": "Wholesale"}, {"name": "Retail", "prices_include_tax": True}]
+        page = to_xml(_price_lists_tab(lists, "Retail", "Retail"))
+        assert "Prices include tax" in page
+        assert "/settings/price-lists/2/prices_include_tax/edit" in page
+
+        ui_client.cookies.update(_authed())
+        saved = AsyncMock(return_value=None)
+        with (
+            patch("ui.api_client.get_price_lists", new=AsyncMock(side_effect=[
+                [dict(pl) for pl in lists], [dict(pl) for pl in lists],
+                [{"name": "Cost"}, {"name": "Wholesale"}, {"name": "Retail", "prices_include_tax": False}],
+            ])),
+            patch("ui.api_client.patch_price_lists", new=saved),
+        ):
+            edit = await ui_client.get("/settings/price-lists/2/prices_include_tax/edit")
+            resp = await ui_client.patch("/settings/price-lists/2/prices_include_tax", data={"value": "false"})
+        assert 'value="true" selected' in edit.text
+        assert saved.await_args.args[1][2]["prices_include_tax"] is False
+        assert resp.status_code == 200
+        assert ">No<" in resp.text
+
 # ── Restore journey: post-restart notice ──────────────────────────────────────
 
 class TestRestoreJourneyNotice:
@@ -517,7 +546,7 @@ class TestRestoreJourneyNotice:
             assert "a new session was started" not in r.text
 
             (tmp_path / RESTORE_NOTICE_FILE).unlink()
-            r2 = await ui_client.get("/login?reason=evicted")
+            r2 = await ui_client.get("/login?reason=evicted&by=192.0.2.7")
             assert "a new session was started" in r2.text  # an ordinary eviction is unchanged
             assert '<a href="https://celerp.com/pricing" target="_blank" rel="noopener noreferrer">relay service</a>' in r2.text
 
@@ -760,3 +789,16 @@ class TestColumnLayoutsRead:
         with patch("ui.api_client.get_column_prefs", new=AsyncMock(side_effect=APIError(401, "expired"))):
             with pytest.raises(APIError):
                 await api_client.column_layouts("tok")
+
+
+def test_only_the_move_of_an_older_browser_copy_reads_a_column_setup_from_the_browser():
+    """The server's column setup is the one every table shows (GEN-073): no table script reads a
+    browser copy (celerp_cols_*, celerp_col_order_*, celerp_col_widths_*, celerp_dline_wpct_*)
+    ahead of it. Only celerp-page.js names them, to move an older copy to the server once."""
+    import re
+    from shipped_sources import APP_ROOTS, REPO
+    copy = re.compile(r"celerp_(cols|col_order|col_widths|dline_wpct)_")
+    readers = sorted(
+        p.relative_to(REPO).as_posix() for base in APP_ROOTS for p in (REPO / base).rglob("*")
+        if p.suffix in (".py", ".js", ".html") and "__pycache__" not in p.parts and copy.search(p.read_text(errors="ignore")))
+    assert readers == ["ui/static/celerp-page.js"]

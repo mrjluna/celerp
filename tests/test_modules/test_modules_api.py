@@ -279,6 +279,22 @@ class TestModulesAPIEndpoints:
             )
 
     @pytest.mark.asyncio
+    async def test_no_module_reads_running_before_celerp_serves_it(self, client, monkeypatch):
+        """While the web app is still starting, module pages answer "still starting",
+        so the list must not call any module running yet."""
+        from celerp.modules import outcome
+
+        async def _still_starting(app, engine):
+            return False
+
+        monkeypatch.setattr(outcome, "confirm_ui_report", _still_starting)
+        token = await _register(client)
+        default_modules = Path(__file__).parent.parent.parent / "default_modules"
+        with patch.dict(os.environ, {"MODULE_DIR": str(default_modules)}):
+            r = await client.get("/companies/me/modules", headers=_h(token))
+        assert r.status_code == 200, r.text
+        assert r.json() and not [m["name"] for m in r.json() if m["running"]]
+
     async def test_is_running_counts_folded_modules(self):
         """Unit guard for the single source of truth used by the activating page."""
         from celerp.modules.loader import is_core_folded, is_running
@@ -424,6 +440,38 @@ class TestModuleProvenanceAndDelete:
                 data={"source": "marketplace"})
         assert r.status_code == 422, r.text
         assert not (module_dir / "acme-up").exists()
+
+    @pytest.mark.asyncio
+    async def test_upload_installs_the_package_and_names_it(self, client, tmp_path):
+        from celerp.modules.meta import read_meta
+        token = await _register(client)
+        module_dir = tmp_path / "modules"
+        module_dir.mkdir()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("acme-up/__init__.py", _PKG_INIT.format(name="acme-up", disp="Up"))
+        with patch.dict(os.environ, {"MODULE_DIR": str(module_dir)}):
+            r = await client.post(
+                "/companies/me/modules/import", headers=_h(token),
+                files={"file": ("acme-up.zip", buf.getvalue(), "application/zip")},
+                data={"source": "community"})
+        assert r.status_code == 200, r.text
+        assert r.json()["ok"] is True and r.json()["name"] == "acme-up"
+        assert (module_dir / "acme-up" / "__init__.py").is_file()
+        assert read_meta(module_dir / "acme-up")["source"] == "community"
+
+    @pytest.mark.asyncio
+    async def test_import_from_a_folder_installs_the_package_and_names_it(self, client, tmp_path):
+        token = await _register(client)
+        module_dir = tmp_path / "modules"
+        module_dir.mkdir()
+        _write_pkg(tmp_path, "acme-folder")
+        with patch.dict(os.environ, {"MODULE_DIR": str(module_dir)}):
+            r = await client.post("/companies/me/modules/import-path", headers=_h(token),
+                                  json={"path": str(tmp_path / "acme-folder")})
+        assert r.status_code == 200, r.text
+        assert r.json()["ok"] is True and r.json()["name"] == "acme-folder"
+        assert (module_dir / "acme-folder" / "__init__.py").is_file()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("source", ["sideloaded", "community", None])

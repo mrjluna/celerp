@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Shared constants for the docs module."""
 
+from celerp.services.doc_balance import CREDIT_APPLICATION_METHODS  # noqa: F401 - read from here by Documents and its pages
 from celerp.services.list_behavior import SCAN_RUNS_FIELD
 from celerp.services.record_quantities import FULFILLABLE_STATUSES
 
@@ -34,6 +35,8 @@ INBOUND_DOC_TYPES: frozenset[str] = frozenset({"consignment_in", "bill"})
 DRAFT_REVERT_STATUSES = frozenset({"final", "sent", "awaiting_payment"})
 INBOUND_DRAFT_REVERT_STATUSES = DRAFT_REVERT_STATUSES | {"received", "partially_received", "fulfilled"}
 DRAFT_REVERT_RETURNED = frozenset({"partial_returned", "returned"})
+# The events after which a document no longer stands (void, back to draft).
+NO_LONGER_STANDS_EVENTS = ("doc.voided", "doc.reverted_to_draft")
 # The reasons POST /revert-to-draft refuses a document for (routes.revert_check, listed as
 # GET /docs/{id} revert_refused) that keep the document page from offering Revert to Draft:
 # a document in no status to go back from, and one whose payments or credit notes are undone
@@ -57,12 +60,6 @@ CONVERTIBLE_STATUSES: dict[str, frozenset[str]] = {
     "consignment_in": frozenset({"final", "sent", "received", "partially_received", "partial_returned", "returned"}),
 }
 
-
-# The payment methods that record a credit note applied to a document rather than money:
-# the receiving side names its source (an invoice's "credit_note", a bill's
-# "supplier_credit") and the note's own side is "applied". A pair moves no cash, so it is
-# never refunded or deleted, only voided as a pair.
-CREDIT_APPLICATION_METHODS: frozenset[str] = frozenset({"credit_note", "applied", "supplier_credit"})
 
 # Document types whose line prices are the company's own selling prices, so a
 # price that differs from its reference needs set_sales_doc_prices. Purchase and

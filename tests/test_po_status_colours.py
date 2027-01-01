@@ -14,7 +14,7 @@ _CSS = (Path(__file__).resolve().parent.parent / "ui" / "static" / "app.css").re
 # The colour variables of app.css, by the family a reader sees. --c-green holds the accent's
 # teal, a different colour from --c-green-dark.
 _FAMILY = {"c-accent": "teal", "c-yellow": "yellow", "c-green": "teal", "c-green-dark": "green",
-           "c-text2": "gray", "c-draft": "gray", "c-slate": "gray", "c-red": "red", "c-orange": "orange"}
+           "c-blue": "blue", "c-blue-dark": "blue", "c-amber-dark": "yellow", "c-text2": "gray", "c-draft": "gray", "c-slate": "gray", "c-red": "red", "c-orange": "orange"}
 
 
 def _rule_family(selector: str, prop_order: tuple[str, ...]) -> str | None:
@@ -39,7 +39,7 @@ def _badge_family(html: str) -> str | None:
 def _po_statuses():
     from ui.routes.documents import _DOC_CARDS
 
-    return _DOC_CARDS["purchase_order"][0]
+    return [kind for kind in _DOC_CARDS["purchase_order"][0] if kind != "all"]  # no document is "all"
 
 
 @pytest.mark.parametrize("status", _po_statuses())
@@ -51,7 +51,7 @@ def test_po_status_card_and_badges_share_one_colour(status):
     cards = re.findall(r'status-card--(?!active)([a-z-]+)', to_xml(_doc_status_cards({}, "purchase_order")))
     colour = cards[_DOC_CARDS["purchase_order"][0].index(status)]
     card = _rule_family(f".status-card--{colour}", ("border-left",))
-    badge_html = to_xml(doc_status_badge("purchase_order", status))
+    badge_html = to_xml(doc_status_badge({"doc_type": "purchase_order", "status": status}))
     assert card is not None, status
     assert _badge_family(badge_html) == card, (status, badge_html)
     header = to_xml(_doc_detail({"entity_id": "doc:PO-1", "doc_type": "purchase_order", "status": status,

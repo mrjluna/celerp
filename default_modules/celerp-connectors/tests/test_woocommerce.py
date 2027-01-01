@@ -43,6 +43,12 @@ def mock_upsert_order():
         yield m
 
 
+@pytest.fixture
+def no_repeated_sku():
+    with patch("celerp.connectors.upsert.repeated_sku_entries", new_callable=AsyncMock, return_value=[]) as m:
+        yield m
+
+
 # -- Auth helpers --
 
 def test_auth_parses_key_secret(ctx):
@@ -533,7 +539,7 @@ async def test_sync_orders_incremental(woo, ctx, mock_upsert_order):
 
 @pytest.mark.usefixtures("inside_execution")
 @pytest.mark.asyncio
-async def test_sync_inventory_out_uses_variation_endpoint(woo, ctx):
+async def test_sync_inventory_out_uses_variation_endpoint(woo, ctx, no_repeated_sku):
     item = {
         "sku": "V-1", "quantity": 7,
         "woocommerce_product_id": "20", "woocommerce_variation_id": "201",
@@ -550,7 +556,7 @@ async def test_sync_inventory_out_uses_variation_endpoint(woo, ctx):
 
 
 @pytest.mark.asyncio
-async def test_sync_inventory_out_refuses_fractional_without_write(woo, ctx):
+async def test_sync_inventory_out_refuses_fractional_without_write(woo, ctx, no_repeated_sku):
     item = {
         "sku": "F-1", "quantity": 1.5, "woocommerce_product_id": "10",
         "external_link": {"product_id": "10", "manage_stock": True},
@@ -565,7 +571,7 @@ async def test_sync_inventory_out_refuses_fractional_without_write(woo, ctx):
 
 
 @pytest.mark.asyncio
-async def test_sync_inventory_out_refuses_parent_managed_variation(woo, ctx):
+async def test_sync_inventory_out_refuses_parent_managed_variation(woo, ctx, no_repeated_sku):
     item = {
         "sku": "V-1", "quantity": 3,
         "woocommerce_product_id": "20", "woocommerce_variation_id": "201",
@@ -964,16 +970,45 @@ async def test_preview_shows_store_and_celerp_stock_and_what_goes_out(woo, conne
     preview = await build_preview(woo, ctx, _WIDEST, date(2026, 9, 1), datetime(2026, 9, 1, tzinfo=timezone.utc), config_id=1)
     by_sku = {m["sku"]: m for m in preview.matches}
     assert by_sku["COUNT-1"]["stock"] == 9 and by_sku["COUNT-1"]["celerp_stock"] == 4
-    assert by_sku["COUNT-1"]["stock_change"] == {"store": 9, "celerp": 4}
+    assert by_sku["COUNT-1"]["stock_change"] == {"store": 9, "celerp": 4, "at": {}}
     assert by_sku["SAME-1"]["stock_change"] is None
     assert by_sku["FREE-1"]["stock"] is None and by_sku["FREE-1"]["stock_change"] is None
     assert [(n["sku"], n["stock"]) for n in preview.new] == [("NEW-9", 5)]
     assert preview.stock_changes == 1
+    # What Start keeps of the review: the store figure each changed count was read at.
+    assert preview.reviewed_stock == {"item:counted": {"store": 9, "celerp": 4, "at": {}}}
 
     preview = await build_preview(woo, ctx, {**_WIDEST, "stock": "off"}, date(2026, 9, 1), datetime(2026, 9, 1, tzinfo=timezone.utc),
                                    config_id=1)
     assert preview.stock_changes == 0
     assert all(m["stock_change"] is None for m in preview.matches)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_preview_shows_every_product_value_that_goes_out(woo, connector_session):
+    """A price the store has none for and the item's images go out, so both are shown; with
+    products only coming in, neither goes out and neither is shown."""
+    from celerp.connectors.first_sync import build_preview
+
+    session = connector_session
+    cid = await seed_company(session, "PreviewSent")
+    await add_item(session, cid, "item:mug", "MUG-1", quantity=1, name="Mug", description="Ours", retail_price=99.0,
+                   files=[{"id": "f1", "mime": "image/png", "is_hero": True, "filename": "mug.png"},
+                          {"id": "f2", "mime": "application/pdf", "filename": "certificate.pdf"}])
+    await connect(session, cid, "woocommerce", _WIDEST)
+    ctx = ConnectorContext(company_id=str(cid), access_token="ck:cs", store_handle="https://store.example.com")
+    respx.get("https://store.example.com/wp-json/wc/v3/products").mock(return_value=httpx.Response(200, json=[
+        {"id": 1, "sku": "MUG-1", "name": "Mug", "description": "Theirs", "regular_price": "", "price": ""}]))
+    respx.get("https://store.example.com/wp-json/wc/v3/orders").mock(return_value=httpx.Response(200, json=[]))
+    start = datetime(2026, 9, 1, tzinfo=timezone.utc)
+
+    preview = await build_preview(woo, ctx, _WIDEST, start.date(), start, config_id=1)
+    assert preview.matches[0]["differences"] == {
+        "description": ("Ours", "Theirs"), "sale_price": (99.0, None), "images": ("mug.png", None)}
+
+    preview = await build_preview(woo, ctx, {**_WIDEST, "products": "inbound"}, start.date(), start, config_id=1)
+    assert preview.matches[0]["differences"] == {"description": ("Ours", "Theirs")}
 
 
 @pytest.mark.asyncio

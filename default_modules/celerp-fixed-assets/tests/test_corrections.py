@@ -184,8 +184,9 @@ async def test_s3_classification_default_and_override_authority(fa):
     blank = await fa.post(f"/assets/{car}/correct", {"changes": {"life_months": 48}, "classification": "error",
                                                      "preview": True, "op_key": "o"})
     assert blank.status_code == 422 and "reason" in refusal_text(blank.json()["detail"]).lower()
+    # Posted in the year of the run: a later year would charge it to retained earnings.
     done = await _correct(fa, car, {"life_months": 48}, classification="error",
-                          override_reason="Life was keyed wrong")
+                          override_reason="Life was keyed wrong", posting_date="2026-04-20")
     stored = await fa.state(done["correction"]["id"])
     assert stored["classification"] == "error" and stored["default_classification"] == "estimate"
     assert stored["override_reason"] == "Life was keyed wrong"

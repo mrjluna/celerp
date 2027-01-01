@@ -3,23 +3,34 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import sys
 import zoneinfo as _zi
 from collections.abc import Awaitable, Callable
+from datetime import date, timedelta
 from typing import Any
+from urllib.parse import urlencode, urlsplit
 
 from fasthtml.common import *
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
 import ui.api_client as api
+from ui.components.branding import company_logo
 from ui.components.icons import icon, import_icon
 from ui.api_client import APIError
 from ui.components.attrs import hx_vals
-from ui.components.shell import base_shell, page_header, flash, toast_header, page_title, error_flash
-from ui.components.table import EMPTY, editable_cell, searchable_select, unwrap_address
-from celerp.tax_regimes import TAX_TYPES, country_name, missing_pack_refusal, pack_missing, tax_country
+from ui.components.shell import base_shell, page_header, flash, relay_status_dot, toast_header, page_title, error_flash
+from ui.components.cards import cell_edit_actions, section_card
+from ui.components.tax_upgrade import tax_upgrade_links
+from ui.components.operation_key import operation_key_input
+from ui.components.preview_confirm import binding_input
+from ui.components.table import EMPTY, bulk_toolbar, editable_cell, name_first_button, name_first_form, name_first_slot, not_set_mark, searchable_select, select_all_th, unwrap_address
+from celerp.localization.subdivision import subdivision_label, subdivision_names
+from celerp.localization.taxcodes import NoRateInForce, TaxCode, list_fingerprint, version_on
+from celerp.tax_regimes import TAX_LIST_PAGES, TAX_TYPES, country_name, taxes_on
+from celerp.services.company_logo import LOGO_FORMATS, MAX_LOGO_BYTES
 from celerp.services.currencies import KNOWN_CURRENCY_CODES
 from celerp.services.periods import FISCAL_YEAR_STARTS
 from celerp.services.units import plain_number
@@ -32,8 +43,9 @@ from ui.security import not_permitted_redirect, owner_refusal, upload_sender
 from ui.config import get_role as _get_role
 from celerp.services.auth import MIN_PASSWORD_LENGTH
 from celerp.services.pricing import PRICE_FACTOR_KEYS, ROUNDING_CHOICES
-from ui.i18n import category_label, get_lang, refusal_text, t, tier_label
+from ui.i18n import category_label, get_lang, lang_label, language_options, refusal_text, t, tier_label
 from ui.routes.documents import _action_error
+from ui.routes.reports import _company_today
 from ui.routes.setup import business_type_label, business_type_options
 from ui.components.encode import call, EVENT, html_response, inert_media_type, safe_url, THIS
 from celerp.services.money import to_float
@@ -152,7 +164,8 @@ def _category_row(key: str, display_name: str, field_count: int) -> FT:
             A(t("settings.edit"),
               href=_cat_fields_url(key),
               cls="btn btn--secondary btn--xs"),
-            Button("x", cls="btn btn--danger btn--xs",
+            Button(t("btn.delete"), cls="btn btn--danger btn--xs",
+                   hx_confirm=t("settings.confirm_delete_category", name=display_name),
                    hx_delete=f"/settings/categories/{_q(key, safe='')}",
                    hx_target="closest tr",
                    hx_swap="outerHTML"),
@@ -231,11 +244,22 @@ def _load_cat_schema_sorted(fields_raw: list[dict]) -> list[dict]:
 _TAX_FIELDS = frozenset({"name", "rate", "tax_type", "is_default", "is_compound", "description"})
 _TAX_BOOL_FIELDS = frozenset({"is_default", "is_compound"})
 _TAX_SELECT_FIELDS = _TAX_BOOL_FIELDS | {"tax_type"}
+# A rate version's editable fields, each with its cell editor type.
+_VERSION_FIELDS = {"rate": "rate", "valid_from": "date", "valid_to": "date"}
 _YES_NO = {"true": True, "yes": True, "1": True, "false": False, "no": False, "0": False}
 
 
-def _list_delete(gname: str, pname: str, redir: str):
-    """DELETE /{idx} for a settings list kept as one array: drop that row and save the rest."""
+def _tax_fingerprint(prefix: str, taxes: list[dict], oob: bool = False) -> FT:
+    """The fingerprint of the tax list a table rendered, sent with every edit of that table so
+    the server refuses an edit made on a list someone else changed since (a save swaps in the
+    fingerprint of the list it left)."""
+    return Input(type="hidden", id=f"{prefix}-fingerprint", name="fingerprint", value=list_fingerprint(taxes),
+                 **({"hx_swap_oob": "true"} if oob else {}))
+
+
+def _list_delete(gname: str, pname: str, redir: str, *, fingerprinted: bool = False):
+    """DELETE /{idx} for a settings list kept as one array: drop that row and save the rest;
+    a ``fingerprinted`` list is saved with the fingerprint of the list the row was deleted from."""
     async def delete_row(request: Request, idx: int):
         from starlette.responses import Response as _R
         token = _token(request)
@@ -245,219 +269,353 @@ def _list_delete(gname: str, pname: str, redir: str):
             rows = await getattr(api, gname)(token)
             if 0 <= idx < len(rows):
                 rows.pop(idx)
-                await getattr(api, pname)(token, rows)
+                # htmx sends a DELETE's values in the query string.
+                await getattr(api, pname)(token, rows, *([request.query_params.get("fingerprint", "")] if fingerprinted else []))
         except APIError as e:
             return api.refusal_response(e)
         return _R("", status_code=204, headers={"HX-Redirect": redir})
     return delete_row
 
 
-def _register_tax_crud(app, prefix: str, get_fn_name: str, patch_fn_name: str, redirect_url: str):
-    """Register GET edit, PATCH, POST new, DELETE for tax CRUD at /settings/{prefix}/...
+def _list_append(gname: str, pname: str, redir: str, row: dict, *, fingerprinted: bool = False):
+    """POST /new for a settings list kept as one array: add a copy of ``row`` and save; a
+    ``fingerprinted`` list is saved with the fingerprint of the list the row was added to."""
+    async def create_row(request: Request):
+        from starlette.responses import Response as _R
+        token = _token(request)
+        if not token:
+            return _R("", status_code=401, headers={"HX-Redirect": "/login"})
+        try:
+            rows = await getattr(api, gname)(token)
+            rows.append(copy.deepcopy(row))
+            await getattr(api, pname)(token, rows, *([str((await request.form()).get("fingerprint", ""))] if fingerprinted else []))
+        except APIError as e:
+            return api.refusal_response(e)
+        return _R("", status_code=204, headers={"HX-Redirect": redir})
+    return create_row
 
-    get_fn_name/patch_fn_name are attribute names on the ``api`` module, resolved
-    at call time so that ``unittest.mock.patch`` can intercept them.
-    """
 
-    async def _tax_at(request: Request, gname: str, idx: int, field: str) -> dict | FT:
-        """The tax row ``idx`` of the list ``gname`` reads (an empty row past its end), or the
-        cell-error paragraph to show instead."""
+
+async def _read_taxes(request: Request, gname: str) -> list[dict] | FT:
+    """The list ``gname`` reads, or the cell-error paragraph to show instead."""
+    token = _token(request)
+    if not token:
+        return P(t("error.session_expired"), cls="cell-error")
+    try:
+        return await getattr(api, gname)(token)
+    except APIError as e:
+        if e.status == 401:
+            raise
+        return P(str(e.detail), cls="cell-error")
+
+
+async def _tax_at(request: Request, gname: str, idx: int, field: str) -> dict | FT:
+    """The tax row ``idx`` of the list ``gname`` reads (an empty row past its end), or the
+    cell-error paragraph to show instead."""
+    if idx < 0 or field not in _TAX_FIELDS:
+        return P(t("error.invalid_value"), cls="cell-error")
+    taxes = await _read_taxes(request, gname)
+    if not isinstance(taxes, list):
+        return taxes
+    return taxes[idx] if idx < len(taxes) else {}
+
+
+async def _version_at(request: Request, gname: str, idx: int, v: int, field: str) -> dict | FT:
+    """Rate version ``v`` of tax row ``idx``, or the cell-error paragraph to show instead."""
+    taxes = await _read_taxes(request, gname)
+    if not isinstance(taxes, list):
+        return taxes
+    if field not in _VERSION_FIELDS or not (0 <= idx < len(taxes) and 0 <= v < len(taxes[idx]["versions"])):
+        return P(t("error.invalid_value"), cls="cell-error")
+    return taxes[idx]["versions"][v]
+
+
+async def _cell_day(request: Request, field: str) -> date | None:
+    """The company's today for a rate cell (the rate shown is the one in force that day)."""
+    return date.fromisoformat(await _company_today(_token(request))) if field == "rate" else None
+
+
+def _tax_edit(pfx, gname):
+    async def tax_field_edit(request: Request, idx: int, field: str):
+        tax = await _tax_at(request, gname, idx, field)
+        if not isinstance(tax, dict):
+            return tax
+        restore_url = f"/settings/{pfx}/{idx}/{field}/display"
+        esc_js = call("celerpCellKey", THIS, EVENT, {"url": restore_url})
+        if field in _TAX_SELECT_FIELDS:
+            if field in _TAX_BOOL_FIELDS:
+                val = str(bool(tax.get(field))).lower()
+                choices = [("true", "settings.yes"), ("false", "settings.no")]
+            else:
+                val = str(tax.get(field, "") or "")
+                choices = [(v, f"enum.tax_type.{v}") for v in TAX_TYPES]
+            return Td(
+                Select(
+                    *[Option(t(label), value=v, selected=(v == val)) for v, label in choices],
+                    name="value",
+                    hx_patch=f"/settings/{pfx}/{idx}/{field}",
+                    hx_target="closest td", hx_swap="outerHTML", hx_include=f"this,#{pfx}-fingerprint",
+                    hx_trigger="change",
+                    cls="cell-input cell-input--select", autofocus=True,
+                    onkeydown=esc_js,
+                ),
+                cls="cell cell--editing",
+            )
+        # Typed fields use the shared cell editor: Enter saves, Escape restores, and an
+        # untouched editor puts the shown cell back without a write.
+        val = _rate_on(tax, await _cell_day(request, field)) if field == "rate" else tax.get(field)
+        if field == "rate" and val not in (None, ""):
+            val = plain_number(to_float(val))
+        return editable_cell(str(idx), field, val, cell_type="rate" if field == "rate" else "text",
+                             patch_url=f"/settings/{pfx}/{idx}/{field}", restore_url=restore_url,
+                             cls_extra="cell--number" if field == "rate" else "",
+                             include=f"#{pfx}-fingerprint")
+    return tax_field_edit
+
+
+def _tax_display(pfx, gname):
+    async def tax_field_display(request: Request, idx: int, field: str):
+        """The display cell again (the Escape cancel handler)."""
+        tax = await _tax_at(request, gname, idx, field)
+        if not isinstance(tax, dict):
+            return tax
+        return _tax_display_cell(idx, field, tax, await _cell_day(request, field), prefix=pfx)
+    return tax_field_display
+
+
+def _tax_patch(pfx, gname, pname):
+    async def tax_field_patch(request: Request, idx: int, field: str):
         token = _token(request)
         if not token:
             return P(t("error.session_expired"), cls="cell-error")
         if idx < 0 or field not in _TAX_FIELDS:
             return P(t("error.invalid_value"), cls="cell-error")
+        form = await request.form()
+        value = str(form.get("value", ""))
+        if field in _TAX_BOOL_FIELDS and value.strip().lower() not in _YES_NO:
+            return P(t("settings.value_must_be_yes_or_no"), cls="cell-error")
+        if field == "tax_type" and value not in TAX_TYPES:
+            return P(t("error.invalid_tax_type", value=repr(value)), cls="cell-error")
+        if field == "rate":
+            try:
+                rate = api.typed_amount(value)
+            except APIError as e:
+                return P(str(e.detail), cls="cell-error")
+            except ValueError:
+                return P(t("settings.rate_must_be_a_number"), cls="cell-error")
+        day = await _cell_day(request, field)
+        at = None
         try:
+            taxes = await getattr(api, gname)(token)
+            if idx < len(taxes):
+                if field == "rate":
+                    # The rate shown is the one in force today, so the edit changes that version.
+                    try:
+                        at = version_on(TaxCode.model_validate(taxes[idx]), day)
+                    except NoRateInForce:
+                        return P(t("settings.no_rate_in_force", name=taxes[idx].get("name", ""), date=day),
+                                 cls="cell-error")
+                    taxes[idx]["versions"][at]["rate"] = rate
+                elif field in _TAX_BOOL_FIELDS:
+                    taxes[idx][field] = _YES_NO[value.strip().lower()]
+                else:
+                    taxes[idx][field] = value
+            await getattr(api, pname)(token, taxes, str(form.get("fingerprint", "")))
             taxes = await getattr(api, gname)(token)
         except APIError as e:
             if e.status == 401:
                 raise
             return P(str(e.detail), cls="cell-error")
-        return taxes[idx] if idx < len(taxes) else {}
+        tax = taxes[idx] if idx < len(taxes) else {}
+        # The version the rate cell edited also shows in the rate versions under the row.
+        version = (_version_cell(pfx, idx, at, "rate", tax["versions"][at], oob=True)
+                   if at is not None and at < len(tax.get("versions", [])) else "")
+        return (_tax_display_cell(idx, field, tax, day, prefix=pfx), version,
+                _tax_fingerprint(pfx, taxes, oob=True))
+    return tax_field_patch
 
-    def _make_edit(pfx, gname):
-        async def tax_field_edit(request: Request, idx: int, field: str):
-            tax = await _tax_at(request, gname, idx, field)
-            if not isinstance(tax, dict):
-                return tax
-            restore_url = f"/settings/{pfx}/{idx}/{field}/display"
-            esc_js = call("celerpCellKey", THIS, EVENT, {"url": restore_url})
-            if field in _TAX_SELECT_FIELDS:
-                if field in _TAX_BOOL_FIELDS:
-                    val = str(bool(tax.get(field))).lower()
-                    choices = [("true", "settings.yes"), ("false", "settings.no")]
-                else:
-                    val = str(tax.get(field, "") or "")
-                    choices = [(v, f"enum.tax_type.{v}") for v in TAX_TYPES]
-                return Td(
-                    Select(
-                        *[Option(t(label), value=v, selected=(v == val)) for v, label in choices],
-                        name="value",
-                        hx_patch=f"/settings/{pfx}/{idx}/{field}",
-                        hx_target="closest td", hx_swap="outerHTML", hx_include="this",
-                        hx_trigger="change",
-                        cls="cell-input cell-input--select", autofocus=True,
-                        onkeydown=esc_js,
-                    ),
-                    cls="cell cell--editing",
-                )
-            # Typed fields use the shared cell editor: Enter saves, Escape restores, and an
-            # untouched editor puts the shown cell back without a write.
-            val = tax.get(field)
-            if field == "rate" and val not in (None, ""):
-                val = plain_number(to_float(val))
-            return editable_cell(str(idx), field, val, cell_type="rate" if field == "rate" else "text",
-                                 patch_url=f"/settings/{pfx}/{idx}/{field}", restore_url=restore_url,
-                                 cls_extra="cell--number" if field == "rate" else "")
-        return tax_field_edit
 
-    def _make_display(pfx, gname):
-        async def tax_field_display(request: Request, idx: int, field: str):
-            """The display cell again (the Escape cancel handler)."""
-            tax = await _tax_at(request, gname, idx, field)
-            return _tax_display_cell(idx, field, tax, prefix=pfx) if isinstance(tax, dict) else tax
-        return tax_field_display
+def _tax_version_edit(pfx, gname):
+    async def version_field_edit(request: Request, idx: int, v: int, field: str):
+        version = await _version_at(request, gname, idx, v, field)
+        if not isinstance(version, dict):
+            return version
+        val = version.get(field)
+        if field == "rate":
+            val = plain_number(to_float(val))
+        base = f"/settings/{pfx}/{idx}/versions/{v}/{field}"
+        return editable_cell(f"{idx}-{v}", field, "" if val is None else str(val), cell_type=_VERSION_FIELDS[field],
+                             patch_url=base, restore_url=f"{base}/display",
+                             cls_extra="cell--number" if field == "rate" else "", include=f"#{pfx}-fingerprint")
+    return version_field_edit
 
-    def _make_patch(pfx, gname, pname):
-        async def tax_field_patch(request: Request, idx: int, field: str):
-            token = _token(request)
-            if not token:
-                return P(t("error.session_expired"), cls="cell-error")
-            if idx < 0 or field not in _TAX_FIELDS:
+
+def _tax_version_display(pfx, gname):
+    async def version_field_display(request: Request, idx: int, v: int, field: str):
+        """The version cell again (the Escape cancel handler)."""
+        version = await _version_at(request, gname, idx, v, field)
+        if not isinstance(version, dict):
+            return version
+        return _version_cell(pfx, idx, v, field, version)
+    return version_field_display
+
+
+def _tax_version_patch(pfx, gname, pname):
+    async def version_field_patch(request: Request, idx: int, v: int, field: str):
+        token = _token(request)
+        form = await request.form()
+        raw = str(form.get("value", "")).strip()
+        if field == "rate":
+            try:
+                value = api.typed_amount(raw)
+            except APIError as e:
+                return P(str(e.detail), cls="cell-error")
+            except ValueError:
+                return P(t("settings.rate_must_be_a_number"), cls="cell-error")
+        elif field in _VERSION_FIELDS:
+            try:
+                value = date.fromisoformat(raw).isoformat() if raw else None
+            except ValueError:
+                return P(t("error.date_invalid", value=raw), cls="cell-error")
+        else:
+            return P(t("error.invalid_value"), cls="cell-error")
+        try:
+            taxes = await getattr(api, gname)(token)
+            if not (0 <= idx < len(taxes) and 0 <= v < len(taxes[idx]["versions"])):
                 return P(t("error.invalid_value"), cls="cell-error")
-            form = await request.form()
-            value = str(form.get("value", ""))
-            if field in _TAX_BOOL_FIELDS and value.strip().lower() not in _YES_NO:
-                return P(t("settings.value_must_be_yes_or_no"), cls="cell-error")
-            if field == "tax_type" and value not in TAX_TYPES:
-                return P(t("error.invalid_tax_type", value=repr(value)), cls="cell-error")
-            if field == "rate":
-                try:
-                    rate = api.typed_amount(value)
-                except APIError as e:
-                    return P(str(e.detail), cls="cell-error")
-                except ValueError:
-                    return P(t("settings.rate_must_be_a_number"), cls="cell-error")
+            taxes[idx]["versions"][v][field] = value
+            await getattr(api, pname)(token, taxes, str(form.get("fingerprint", "")))
+            taxes = await getattr(api, gname)(token)
+        except APIError as e:
+            if e.status == 401:
+                raise
+            return P(str(e.detail), cls="cell-error")
+        tax = taxes[idx]
+        # A version's rate or dates can change the rate in force today, shown in the row above.
+        return (_version_cell(pfx, idx, v, field, tax["versions"][v]),
+                _tax_display_cell(idx, "rate", tax, await _cell_day(request, "rate"), prefix=pfx, oob=True),
+                _tax_fingerprint(pfx, taxes, oob=True))
+    return version_field_patch
+
+
+def _tax_add_version(gname, pname, redir):
+    async def add_version(request: Request, idx: int):
+        from starlette.responses import Response as _R
+        token = _token(request)
+        try:
+            taxes = await getattr(api, gname)(token)
+            if 0 <= idx < len(taxes):
+                _append_version(taxes[idx]["versions"], date.fromisoformat(await _company_today(token)))
+                await getattr(api, pname)(token, taxes, str((await request.form()).get("fingerprint", "")))
+        except APIError as e:
+            return api.refusal_response(e)
+        return _R("", status_code=204, headers={"HX-Redirect": redir})
+    return add_version
+
+
+def _tax_remove_version(gname, pname, redir):
+    async def remove_version(request: Request, idx: int, v: int):
+        from starlette.responses import Response as _R
+        token = _token(request)
+        try:
+            taxes = await getattr(api, gname)(token)
+            if 0 <= idx < len(taxes) and 0 <= v < len(taxes[idx]["versions"]):
+                # The server refuses a code left with no version.
+                taxes[idx]["versions"].pop(v)
+                await getattr(api, pname)(token, taxes, request.query_params.get("fingerprint", ""))
+        except APIError as e:
+            return api.refusal_response(e)
+        return _R("", status_code=204, headers={"HX-Redirect": redir})
+    return remove_version
+
+
+def _register_list_cells(app, prefix: str, edit, patch, new_row, delete_row) -> None:
+    """The routes of a settings list kept as one array at /settings/{prefix}/...: a cell's editor
+    and its save, a new row and a row's delete."""
+    app.get(f"/settings/{prefix}/{{idx}}/{{field}}/edit")(edit)
+    app.patch(f"/settings/{prefix}/{{idx}}/{{field}}")(patch)
+    app.post(f"/settings/{prefix}/new")(new_row)
+    app.delete(f"/settings/{prefix}/{{idx}}")(delete_row)
+
+
+def _register_tax_cells(app, prefix: str, get_fn_name: str, patch_fn_name: str, redirect_url: str):
+    """The routes of a tax list at /settings/{prefix}/...: its cells and rows, and each row's
+    rate versions.
+
+    get_fn_name/patch_fn_name are attribute names on the ``api`` module, resolved
+    at call time so that ``unittest.mock.patch`` can intercept them.
+    """
+    _register_list_cells(
+        app, prefix, _tax_edit(prefix, get_fn_name), _tax_patch(prefix, get_fn_name, patch_fn_name),
+        _list_append(get_fn_name, patch_fn_name, redirect_url,
+                     {"name": "New Tax", "tax_type": "sales", "versions": [{"rate": 0.0}]}, fingerprinted=True),
+        _list_delete(get_fn_name, patch_fn_name, redirect_url, fingerprinted=True))
+    app.get(f"/settings/{prefix}/{{idx}}/{{field}}/display")(_tax_display(prefix, get_fn_name))
+    versions = f"/settings/{prefix}/{{idx}}/versions"
+    app.get(f"{versions}/{{v}}/{{field}}/edit")(_tax_version_edit(prefix, get_fn_name))
+    app.get(f"{versions}/{{v}}/{{field}}/display")(_tax_version_display(prefix, get_fn_name))
+    app.patch(f"{versions}/{{v}}/{{field}}")(_tax_version_patch(prefix, get_fn_name, patch_fn_name))
+    app.post(versions)(_tax_add_version(get_fn_name, patch_fn_name, redirect_url))
+    app.delete(f"{versions}/{{v}}")(_tax_remove_version(get_fn_name, patch_fn_name, redirect_url))
+
+
+
+
+def _term_edit(pfx, gname):
+    async def term_field_edit(request: Request, idx: int, field: str):
+        token = _token(request)
+        if not token:
+            return P(t("error.session_expired"), cls="cell-error")
+        try:
+            terms = await getattr(api, gname)(token)
+        except APIError as e:
+            return P(e.detail, cls="cell-error")
+        term = terms[idx] if idx < len(terms) else {}
+        val = str(term.get(field, "") or "")
+        input_type = "number" if field == "days" else "text"
+        return Td(
+            Input(
+                type=input_type, name="value", value=val,
+                hx_patch=f"/settings/{pfx}/{idx}/{field}",
+                hx_target="closest td", hx_swap="outerHTML", hx_include="this",
+                hx_trigger="blur delay:200ms",
+                cls="cell-input" + (" cell-input--number" if input_type == "number" else ""),
+                autofocus=True,
+            ),
+            cls="cell cell--editing",
+        )
+    return term_field_edit
+
+
+def _term_patch(pfx, gname, pname):
+    async def term_field_patch(request: Request, idx: int, field: str):
+        token = _token(request)
+        if not token:
+            return P(t("error.session_expired"), cls="cell-error")
+        form = await request.form()
+        value = str(form.get("value", ""))
+        if field == "days":
             try:
-                taxes = await getattr(api, gname)(token)
-                if idx < len(taxes):
-                    if field == "rate":
-                        taxes[idx][field] = rate
-                    elif field in _TAX_BOOL_FIELDS:
-                        taxes[idx][field] = _YES_NO[value.strip().lower()]
-                    else:
-                        taxes[idx][field] = value
-                await getattr(api, pname)(token, taxes)
-                taxes = await getattr(api, gname)(token)
+                days = api.typed_amount(value)
             except APIError as e:
-                if e.status == 401:
-                    raise
                 return P(str(e.detail), cls="cell-error")
-            tax = taxes[idx] if idx < len(taxes) else {}
-            return _tax_display_cell(idx, field, tax, prefix=pfx)
-        return tax_field_patch
-
-    def _make_new(gname, pname, redir):
-        async def create_tax(request: Request):
-            from starlette.responses import Response as _R
-            token = _token(request)
-            if not token:
-                return _R("", status_code=401, headers={"HX-Redirect": "/login"})
-            try:
-                taxes = await getattr(api, gname)(token)
-                taxes.append({"name": "New Tax", "rate": 0.0, "tax_type": "sales", "is_default": False, "description": ""})
-                await getattr(api, pname)(token, taxes)
-            except APIError as e:
-                return api.refusal_response(e)
-            return _R("", status_code=204, headers={"HX-Redirect": redir})
-        return create_tax
-
-
-    app.get(f"/settings/{prefix}/{{idx}}/{{field}}/edit")(_make_edit(prefix, get_fn_name))
-    app.patch(f"/settings/{prefix}/{{idx}}/{{field}}")(_make_patch(prefix, get_fn_name, patch_fn_name))
-    app.get(f"/settings/{prefix}/{{idx}}/{{field}}/display")(_make_display(prefix, get_fn_name))
-    app.post(f"/settings/{prefix}/new")(_make_new(get_fn_name, patch_fn_name, redirect_url))
-    app.delete(f"/settings/{prefix}/{{idx}}")(_list_delete(get_fn_name, patch_fn_name, redirect_url))
-
-
-def _register_terms_crud(app, prefix: str, get_fn_name: str, patch_fn_name: str, redirect_url: str):
-    """Register GET edit, PATCH, POST new, DELETE for terms CRUD at /settings/{prefix}/..."""
-
-    def _make_edit(pfx, gname):
-        async def term_field_edit(request: Request, idx: int, field: str):
-            token = _token(request)
-            if not token:
-                return P(t("error.session_expired"), cls="cell-error")
-            try:
-                terms = await getattr(api, gname)(token)
-            except APIError as e:
-                return P(e.detail, cls="cell-error")
-            term = terms[idx] if idx < len(terms) else {}
-            val = str(term.get(field, "") or "")
-            input_type = "number" if field == "days" else "text"
-            return Td(
-                Input(
-                    type=input_type, name="value", value=val,
-                    hx_patch=f"/settings/{pfx}/{idx}/{field}",
-                    hx_target="closest td", hx_swap="outerHTML", hx_include="this",
-                    hx_trigger="blur delay:200ms",
-                    cls="cell-input" + (" cell-input--number" if input_type == "number" else ""),
-                    autofocus=True,
-                ),
-                cls="cell cell--editing",
-            )
-        return term_field_edit
-
-    def _make_patch(pfx, gname, pname):
-        async def term_field_patch(request: Request, idx: int, field: str):
-            token = _token(request)
-            if not token:
-                return P(t("error.session_expired"), cls="cell-error")
-            form = await request.form()
-            value = str(form.get("value", ""))
-            if field == "days":
-                try:
-                    days = api.typed_amount(value)
-                except APIError as e:
-                    return P(str(e.detail), cls="cell-error")
-                except ValueError:
-                    return P(t("error.days_must_be_number"), cls="cell-error")
-                if days < 0:
-                    return P(t("error.days_negative"), cls="cell-error")
-                if not days.is_integer():
-                    return P(t("error.days_must_be_number"), cls="cell-error")
-            try:
-                terms = await getattr(api, gname)(token)
-                if idx < len(terms):
-                    terms[idx][field] = int(days) if field == "days" else value
-                await getattr(api, pname)(token, terms)
-                terms = await getattr(api, gname)(token)
-            except APIError as e:
-                return P(str(e.detail), cls="cell-error")
-            term = terms[idx] if idx < len(terms) else {}
-            return _term_display_cell(idx, field, term, prefix=pfx)
-        return term_field_patch
-
-    def _make_new(gname, pname, redir):
-        async def create_term(request: Request):
-            from starlette.responses import Response as _R
-            token = _token(request)
-            if not token:
-                return _R("", status_code=401, headers={"HX-Redirect": "/login"})
-            try:
-                terms = await getattr(api, gname)(token)
-                terms.append({"name": "New Term", "days": 30, "description": ""})
-                await getattr(api, pname)(token, terms)
-            except APIError as e:
-                return api.refusal_response(e)
-            return _R("", status_code=204, headers={"HX-Redirect": redir})
-        return create_term
-
-
-    app.get(f"/settings/{prefix}/{{idx}}/{{field}}/edit")(_make_edit(prefix, get_fn_name))
-    app.patch(f"/settings/{prefix}/{{idx}}/{{field}}")(_make_patch(prefix, get_fn_name, patch_fn_name))
-    app.post(f"/settings/{prefix}/new")(_make_new(get_fn_name, patch_fn_name, redirect_url))
-    app.delete(f"/settings/{prefix}/{{idx}}")(_list_delete(get_fn_name, patch_fn_name, redirect_url))
+            except ValueError:
+                return P(t("error.days_must_be_number"), cls="cell-error")
+            if days < 0:
+                return P(t("error.days_negative"), cls="cell-error")
+            if not days.is_integer():
+                return P(t("error.days_must_be_number"), cls="cell-error")
+        try:
+            terms = await getattr(api, gname)(token)
+            if idx < len(terms):
+                terms[idx][field] = int(days) if field == "days" else value
+            await getattr(api, pname)(token, terms)
+            terms = await getattr(api, gname)(token)
+        except APIError as e:
+            return P(str(e.detail), cls="cell-error")
+        term = terms[idx] if idx < len(terms) else {}
+        return _term_display_cell(idx, field, term, prefix=pfx)
+    return term_field_patch
 
 
 def _toast_response(message: str, *fragments: FT):
@@ -491,6 +649,7 @@ def _register_price_lists_crud(app, prefix: str, get_fn_name: str, patch_fn_name
             try:
                 price_lists = await getattr(api, gname)(token)
             except APIError as e:
+                api.raise_if_signed_out(e)
                 return P(e.detail, cls="cell-error")
             pl = price_lists[idx] if idx < len(price_lists) else {}
             val = str(pl.get(field, "") or "")
@@ -523,6 +682,21 @@ def _register_price_lists_crud(app, prefix: str, get_fn_name: str, patch_fn_name
                         *[Option(c, value=c, selected=_selected(c)) for c in ROUNDING_CHOICES],
                         name="value",
                         title=t("settings.rounding_tooltip"),
+                        hx_patch=f"/settings/{pfx}/{idx}/{field}",
+                        hx_target="closest td", hx_swap="outerHTML", hx_include="this",
+                        hx_trigger="change",
+                        cls="cell-input cell-input--select", autofocus=True,
+                    ),
+                    cls="cell cell--editing",
+                )
+            if field == "prices_include_tax":
+                included = pl.get(field) is True
+                return Td(
+                    Select(
+                        Option(t("settings.yes"), value="true", selected=included),
+                        Option(t("settings.no"), value="false", selected=not included),
+                        name="value",
+                        title=t("settings.prices_include_tax_tooltip"),
                         hx_patch=f"/settings/{pfx}/{idx}/{field}",
                         hx_target="closest td", hx_swap="outerHTML", hx_include="this",
                         hx_trigger="change",
@@ -569,6 +743,8 @@ def _register_price_lists_crud(app, prefix: str, get_fn_name: str, patch_fn_name
                             except ValueError:
                                 return _pl_cell_error(idx, field, price_lists[idx], pfx,
                                                       t("settings.enter_a_number_greater_than_0"))
+                    elif field == "prices_include_tax":
+                        price_lists[idx][field] = value == "true"
                     else:
                         if field == "name":
                             # Base and default are stored by name; a rename must carry them along
@@ -584,10 +760,12 @@ def _register_price_lists_crud(app, prefix: str, get_fn_name: str, patch_fn_name
                 price_lists = await getattr(api, gname)(token)
             except APIError as e:
                 # Re-fetch so the cell reverts to the value the server actually holds.
+                api.raise_if_signed_out(e)
                 try:
                     price_lists = await getattr(api, gname)(token)
                     pl = price_lists[idx] if idx < len(price_lists) else {}
-                except APIError:
+                except APIError as reread:
+                    api.raise_if_signed_out(reread)
                     pl = {}
                 return _pl_cell_error(idx, field, pl, pfx, _refusal_message(e))
             pl = price_lists[idx] if idx < len(price_lists) else {}
@@ -599,7 +777,8 @@ def _register_price_lists_crud(app, prefix: str, get_fn_name: str, patch_fn_name
                 try:
                     base_name = await api.get_base_price_list(token)
                     default_name = await api.get_default_price_list(token)
-                except APIError:
+                except APIError as e:
+                    api.raise_if_signed_out(e)
                     return cell
                 visible_names = [p.get("name", "") for p in price_lists if p.get("name") != "Cost"]
                 all_names = [p.get("name", "") for p in price_lists]
@@ -812,8 +991,8 @@ def setup_routes(app):
             return RedirectResponse("/settings/cloud", status_code=302)
         if tab == "ai":
             return RedirectResponse("/ai", status_code=302)
-        if tab in {"company", "users", "modules", "backup"}:
-            return RedirectResponse(f"/settings/general?tab={tab}", status_code=302)
+        if tab:
+            return RedirectResponse("/settings/general?" + urlencode({"tab": tab}), status_code=302)
         return RedirectResponse("/settings/general", status_code=302)
 
     # ── Preference endpoints ─────────────────────────────────────────
@@ -931,6 +1110,7 @@ def setup_routes(app):
         try:
             company = await api.get_company(token)
         except APIError as e:
+            api.raise_if_signed_out(e)
             return P(e.detail, cls="cell-error")
         val = str(company.get(field, "") or "")
 
@@ -960,6 +1140,29 @@ def setup_routes(app):
                 ),
                 *_company_cell_buttons(field),
                 onkeydown=_SAVE_CANCEL_KEYS,
+                cls="cell cell--editing",
+            )
+
+        if field == "country":
+            from ui.routes.setup import tax_country_options
+            return Td(
+                searchable_select(
+                    "value", tax_country_options(val), value=val,
+                    aria_label=t("label.country"), autofocus=True,
+                    hx_patch=f"/settings/company/{field}",
+                    hx_target="closest td", hx_swap="outerHTML", hx_trigger="change",
+                ),
+                cls="cell cell--editing",
+            )
+
+        if field == "document_language":
+            return Td(
+                searchable_select(
+                    "value", language_options(), value=val,
+                    aria_label=t("label.document_language"), autofocus=True,
+                    hx_patch=f"/settings/company/{field}",
+                    hx_target="closest td", hx_swap="outerHTML", hx_trigger="change",
+                ),
                 cls="cell cell--editing",
             )
 
@@ -1075,6 +1278,7 @@ def setup_routes(app):
             try:
                 result = await api.set_business_type(token, value)
             except APIError as e:
+                api.raise_if_signed_out(e)
                 return P(str(e.detail), cls="cell-error")
             cell = _company_display_cell(field, value)
             restart = bool(result.get("restart_required"))
@@ -1089,9 +1293,11 @@ def setup_routes(app):
                                                  persist=restart or bool(changes)))
 
         try:
-            await api.patch_company(token, {field: value})
+            # No document language is English: the empty choice clears the setting.
+            await api.patch_company(token, {field: (value or None) if field == "document_language" else value})
             company = await api.get_company(token)
         except APIError as e:
+            api.raise_if_signed_out(e)
             return P(str(e.detail), cls="cell-error")
         flat = {**company, **(company.get("settings") or {})}
         return _company_display_cell(field, flat.get(field))
@@ -1357,12 +1563,17 @@ def setup_routes(app):
         return _R("", status_code=204, headers={"HX-Redirect": "/settings/general?tab=users"})
 
     # ── Taxes PATCH endpoints ────────────────────────────────────────
-    _register_tax_crud(app, "taxes", "get_taxes", "patch_taxes", "/settings/sales?tab=taxes")
-    _register_tax_crud(app, "purchasing-taxes", "get_purchasing_taxes", "patch_purchasing_taxes", "/settings/purchasing?tab=taxes")
+    _register_tax_cells(app, "taxes", "get_taxes", "patch_taxes", TAX_LIST_PAGES["sales"])
+    _register_tax_cells(app, "purchasing-taxes", "get_purchasing_taxes", "patch_purchasing_taxes", TAX_LIST_PAGES["purchase"])
 
     # ── Payment Terms PATCH endpoints ────────────────────────────────
-    _register_terms_crud(app, "terms", "get_payment_terms", "patch_payment_terms", PAYMENT_TERMS_URL)
-    _register_terms_crud(app, "purchasing-terms", "get_purchasing_payment_terms", "patch_purchasing_payment_terms", "/settings/purchasing?tab=terms")
+    for terms, terms_get, terms_patch, terms_url in (
+            ("terms", "get_payment_terms", "patch_payment_terms", PAYMENT_TERMS_URL),
+            ("purchasing-terms", "get_purchasing_payment_terms", "patch_purchasing_payment_terms", "/settings/purchasing?tab=terms")):
+        _register_list_cells(
+            app, terms, _term_edit(terms, terms_get), _term_patch(terms, terms_get, terms_patch),
+            _list_append(terms_get, terms_patch, terms_url, {"name": "New Term", "days": 30, "description": ""}),
+            _list_delete(terms_get, terms_patch, terms_url))
 
     # ── Price Lists CRUD endpoints ───────────────────────────────────
     _register_price_lists_crud(app, "price-lists", "get_price_lists", "patch_price_lists", "/settings/contacts?tab=price-lists")
@@ -1674,16 +1885,25 @@ def setup_routes(app):
         return _R("", status_code=204, headers={"HX-Redirect": _cat_fields_url(category)})
 
     # ── Module toggle endpoints ──────────────────────────────────────
+    @app.get("/settings/locations/new")
+    async def new_location_form(request: Request):
+        """The new location's name, asked before anything is saved."""
+        return name_first_form("/settings/locations/new", t("btn.new_location"))
+
     @app.post("/settings/locations/new")
     async def create_location_route(request: Request):
         from starlette.responses import Response as _R
         token = _token(request)
         if not token:
             return _R("", status_code=401, headers={"HX-Redirect": "/login"})
+        name = str((await request.form()).get("name", "")).strip()
+        if not name:
+            return P(t("settings.name_required"), cls="cell-error")
         try:
-            await api.create_location(token, {"name": "New Location", "type": "warehouse", "address": None})
+            await api.create_location(token, {"name": name, "type": "warehouse", "address": None})
         except APIError as e:
-            return api.refusal_response(e)
+            api.raise_if_signed_out(e)
+            return P(api.error_message(e), cls="cell-error")
         return _R("", status_code=204, headers={"HX-Redirect": "/settings/inventory?tab=locations"})
 
     @app.get("/settings/locations/{location_id}/{field}/edit")
@@ -1694,6 +1914,7 @@ def setup_routes(app):
         try:
             locations = (await api.get_locations(token)).get("items", [])
         except APIError as e:
+            api.raise_if_signed_out(e)
             return P(e.detail, cls="cell-error")
         loc = next((l for l in locations if l.get("id") == location_id), {})
         if field == "country":
@@ -1703,6 +1924,22 @@ def setup_routes(app):
                 searchable_select(
                     "value", tax_country_options(country), value=country,
                     aria_label=t("label.country"), autofocus=True,
+                    hx_patch=f"/settings/locations/{location_id}/{field}",
+                    hx_target="closest td", hx_swap="outerHTML", hx_trigger="change",
+                ),
+                cls="cell cell--editing",
+            )
+        if field == "subdivision":
+            try:
+                names = subdivision_names((await api.get_company(token)).get("settings") or {})
+            except APIError as e:
+                api.raise_if_signed_out(e)
+                return P(e.detail, cls="cell-error")
+            return Td(
+                searchable_select(
+                    "value", [("", EMPTY)] + [(c, subdivision_label(c, names)) for c in names],
+                    value=_location_subdivision(loc.get("address")),
+                    aria_label=t("label.subdivision"), autofocus=True,
                     hx_patch=f"/settings/locations/{location_id}/{field}",
                     hx_target="closest td", hx_swap="outerHTML", hx_trigger="change",
                 ),
@@ -1748,18 +1985,16 @@ def setup_routes(app):
         patch_val: str | bool | dict = value
         if field == "is_default":
             patch_val = value.strip().lower() in {"true", "1", "yes"}
-        elif field in ("address", "country"):
-            if field == "country" and (refusal := missing_pack_refusal(value)):
-                return P(refusal, cls="cell-error")
-            if field == "country" and value and not tax_country(value):
-                return P(t("setup.invalid_country", value=repr(value)), cls="cell-error")
+        elif field in _LOC_ADDRESS_FIELDS:
             try:
                 current = next((l for l in (await api.get_locations(token)).get("items", [])
                                 if l.get("id") == location_id), {})
             except APIError as e:
+                api.raise_if_signed_out(e)
                 return P(str(e.detail), cls="cell-error")
-            # Address and country live in one address record: each keeps the other.
-            changes = {"text": value} if field == "address" else {"country": tax_country(value)}
+            # Address text, country and subdivision live in one address record: each keeps the others.
+            changes = {"address": {"text": value}, "country": {"country": value.strip().upper()},
+                       "subdivision": {"subdivision": value.strip()}}[field]
             patch_val = location_address(current.get("address"), **changes)
         if field == "is_default":
             # The default badge moves between rows, so the whole list is drawn again.
@@ -1769,18 +2004,15 @@ def setup_routes(app):
             except APIError as e:
                 return api.refusal_response(e)
             return _R("", status_code=204, headers={"HX-Redirect": "/settings/inventory?tab=locations"})
-        stored = "address" if field == "country" else field
+        stored = "address" if field in _LOC_ADDRESS_FIELDS else field
         try:
             saved = await api.patch_location(token, location_id, {stored: patch_val})
+            names = (subdivision_names((await api.get_company(token)).get("settings") or {})
+                     if field == "subdivision" else {})
         except APIError as e:
+            api.raise_if_signed_out(e)
             return P(str(e.detail), cls="cell-error")
-        cell = _location_display_cell(location_id, field, saved.get(stored))
-        if not saved.get("taxes_from"):
-            return cell
-        # Naming the country replaced the company's starting taxes: say so, with the way to them.
-        return html_response(cell, headers=toast_header(
-            t("settings.taxes_set_from_country", country=country_name(saved["taxes_from"])), persist=True,
-            action={"href": "/settings/sales?tab=taxes", "label": t("settings.review_taxes")}))
+        return _location_display_cell(location_id, field, saved.get(stored), names)
 
     @app.delete("/settings/locations/{location_id}")
     async def delete_location(request: Request, location_id: str):
@@ -1909,7 +2141,7 @@ def setup_routes(app):
                 Br(),
                 Span(t("settings.cloud_status_email_usage", email_used=email_used, email_quota=email_quota), cls="settings-hint"),
                 Br(),
-                A(t("settings.manage_subscription"), href="/settings/billing-portal", target="_blank", cls="auth-link"),
+                _manage_subscription_link(),
                 cls="cloud-status-connected",
             )
         return _cloud_relay_unconnected(iid)
@@ -1917,7 +2149,7 @@ def setup_routes(app):
     @app.get("/settings/billing-portal")
     async def billing_portal_redirect(request: Request):
         """Open the Stripe Billing Portal for the Celerp subscription (cancel,
-        change card, invoices). Linked from the Web Access connected-status card."""
+        change card, invoices). Linked from Web Access whatever the connection state."""
         if refused := await owner_refusal(request):
             return refused
         token = _token(request)
@@ -1927,7 +2159,10 @@ def setup_routes(app):
         try:
             url = await api.get_billing_portal_url(token)
         except APIError as e:
-            return await base_shell(error_flash(e), nav_active="web-access", request=request)
+            return await base_shell(
+                Div(error_flash(e), A(t("btn.back"), href="/settings/cloud", cls="btn btn--outline"),
+                    cls="billing-unavailable"),
+                nav_active="web-access", request=request)
         return RedirectResponse(url, status_code=302)
 
     def _relay_base() -> str:
@@ -2003,7 +2238,7 @@ def setup_routes(app):
         # Connected: the page chrome changes with the relay state (value-prop
         # landing vs connected tabs), so load the page fresh instead of
         # swapping only the panel.
-        return Response(status_code=204, headers={"HX-Redirect": "/settings/cloud"})
+        return _linked_response(request)
 
     @app.get("/topbar-company-switcher")
     async def topbar_company_switcher(request: Request):
@@ -2044,23 +2279,7 @@ def setup_routes(app):
                     data = r.json()
         except Exception:
             pass
-        connected = bool(data.get("connected"))
-        public_url = data.get("public_url") or ""
-        dot_cls = "relay-dot relay-dot--on" if connected else "relay-dot relay-dot--off"
-        if connected and public_url:
-            dot_title = f"{t('msg.relay_connected', lang)}: {public_url}"
-            dot_href = public_url
-            dot_target = "_blank"
-        else:
-            dot_title = t("msg.relay_not_connected", lang)
-            dot_href = "/settings/cloud"
-            dot_target = "_self"
-        dot = Span(
-            A(Span(cls=dot_cls, title=dot_title), href=safe_url(dot_href), target=dot_target,
-              cls="relay-dot-link", onclick="event.stopPropagation()"),
-            id="relay-dot-wrap",
-        )
-        return html_response(dot)
+        return html_response(relay_status_dot(data, lang))
 
     def _cloud_claim_selection(
         matches: list[dict], email: str, iid: str,
@@ -2313,8 +2532,7 @@ def setup_routes(app):
         notice = notice if notice in _CLAIM_NOTICES else None
         if data.get("connected"):
             # Same as cloud_activate: connecting changes the whole page, reload it.
-            target = f"/settings/cloud?notice={notice}" if notice else "/settings/cloud"
-            return Response(status_code=204, headers={"HX-Redirect": target})
+            return _linked_response(request, notice)
 
         # The account link is complete. If bounded activation was not
         # confirmed inline, Connect (or restart) safely redeems the same durable
@@ -2429,24 +2647,7 @@ def setup_routes(app):
         try:
             await api.delete_category(token, category_key)
         except APIError as e:
-            # The in-use refusal is a dict carrying its count; its text is already worded.
-            msg = e.detail["detail"] if isinstance(e.detail, dict) else str(e.detail)
-            return Tr(
-                Td(await _category_name(token, category_key), cls="cell"),
-                Td(
-                    A(t("settings.edit"), href=f"/settings/inventory?tab=category-library&cat={category_key}", cls="auth-link"),
-                    cls="cell",
-                ),
-                Td(
-                    Button(icon("x"), cls="btn btn--danger btn--xs",
-                           hx_delete=f"/settings/categories/{category_key}",
-                           hx_target="closest tr",
-                           hx_swap="outerHTML"),
-                    Span(msg, cls="error-inline"),
-                    cls="cell",
-                ),
-                cls="data-row",
-            )
+            return _action_error(_refusal_message(e))
         return Response("", status_code=200)
 
     @app.get("/settings/categories/{category_key}/edit")
@@ -2625,6 +2826,7 @@ def setup_routes(app):
                         hx_post=f"/backup/restore/{bid}",
                         hx_confirm=t("system_recovery.confirm"),
                         hx_target="#backup-flash", hx_swap="outerHTML",
+                        hx_disabled_elt="this",
                         cls="btn btn--xs btn--outline btn--danger ml-sm"),
                     cls="cell",
                 ),
@@ -2659,50 +2861,43 @@ def setup_routes(app):
         resp.headers["HX-Trigger"] = "backupDone"
         return resp
 
-    @app.get("/backup/export")
-    async def backup_export(request: Request):
-        """Stream the full local backup archive (.celerp-backup) to the browser.
+    async def _download_backup(request: Request, backup_id: str | None = None) -> Response:
+        """Stream a backup archive (.celerp-backup) to the browser: a fresh one of this
+        installation, or the cloud snapshot *backup_id*.
 
         Streamed (not buffered) so a multi-GB backup never sits in UI memory and isn't
         bound by the short default timeout; forwarding Content-Length gives the browser a
-        native download progress bar."""
+        native download progress bar. A download that fails opens a page saying why."""
         if refused := await owner_refusal(request):
             return refused
         import ui.api_client as _api
         from ui.streaming import ClosingStreamingResponse
-        token = _token(request)
         try:
-            stream, headers = await _api.export_backup(token)
+            stream, headers = await _api.export_backup(
+                _token(request), backup_id=backup_id, cloud_files=request.query_params.get("cloud_files") != "false")
         except _api.APIError as exc:
-            from fasthtml.common import Div
-            return html_response(Div(str(exc.detail), cls="flash flash--error"))
+            way_on = (exc.data or {}).get("params") or {}
+            return await base_shell(
+                Div(error_flash(exc),
+                    Div(A(t("btn.back"), href="/settings/system-recovery", cls="btn btn--outline"),
+                        A(t(way_on["action"]), href=safe_url(way_on["href"]), cls="btn btn--secondary")
+                        if way_on.get("href") else None, cls="flex-row gap-sm")),
+                request=request)
         return ClosingStreamingResponse(
             stream,
             media_type=inert_media_type(headers.get("content-type")),
             headers={k.title(): v for k, v in headers.items() if k != "content-type"},
         )
+
+    @app.get("/backup/export")
+    async def backup_export(request: Request):
+        """Download a full local backup."""
+        return await _download_backup(request)
 
     @app.get("/backup/export/{backup_id}")
     async def backup_export_cloud(request: Request, backup_id: str):
-        """Stream a cloud snapshot (rebuilt as .celerp-backup) to the browser.
-
-        Streamed (not buffered) so a multi-GB snapshot never sits in UI memory; the
-        browser's native download manager shows progress via the forwarded Content-Length."""
-        if refused := await owner_refusal(request):
-            return refused
-        import ui.api_client as _api
-        from ui.streaming import ClosingStreamingResponse
-        token = _token(request)
-        try:
-            stream, headers = await _api.export_backup(token, backup_id)
-        except _api.APIError as exc:
-            from fasthtml.common import Div
-            return html_response(Div(str(exc.detail), cls="flash flash--error"))
-        return ClosingStreamingResponse(
-            stream,
-            media_type=inert_media_type(headers.get("content-type")),
-            headers={k.title(): v for k, v in headers.items() if k != "content-type"},
-        )
+        """Download a cloud snapshot, rebuilt as a backup file."""
+        return await _download_backup(request, backup_id)
 
     def _recovery_result(request: Request, r) -> Response:
         """Relay a System Recovery import or restore response from the API.
@@ -2711,7 +2906,9 @@ def setup_routes(app):
         failed") at HTTP 200 for the HTMX swap; it is relayed verbatim so a
         failed restore is never reported as a success. The flash was encoded by the
         backup module; it is relayed with an inert type, which htmx swaps the same way. On success every session
-        has ended, so the browser's session cookies are dropped as well. Any
+        has ended, so the browser's session cookies are dropped as well. The requests
+        behind it have no time limit: a large installation on a slow disk takes as long
+        as it takes, and its result is what the page waits for. Any
         other status (403 for anyone but the installation owner) is an error flash.
         """
         from fasthtml.common import Div
@@ -2723,6 +2920,8 @@ def setup_routes(app):
         if r.headers.get(SESSION_ENDED_HEADER):
             from ui.config import clear_session_cookies
             clear_session_cookies(resp, request)
+            # The page keeps this answer until the person goes on to sign in (shell.py).
+            resp.headers[SESSION_ENDED_HEADER] = "1"
         return resp
 
     def _recovery_error(detail: str) -> Response:
@@ -2737,7 +2936,7 @@ def setup_routes(app):
         import httpx
         token = _token(request)
         try:
-            async with api._local_client(token, timeout=900.0, follow_redirects=False, bulk=True) as c:
+            async with api._local_client(token, timeout=None, follow_redirects=False, bulk=True) as c:
                 r = await c.post(f"/backup/restore/{backup_id}")
         except httpx.HTTPError as exc:
             return _recovery_error(str(exc) or repr(exc))
@@ -2769,13 +2968,13 @@ def setup_routes(app):
             await asyncio.to_thread(shutil.copyfileobj, file_field.file, tmp)
             tmp.close()
             try:
-                async with api._local_client(token, timeout=300.0, follow_redirects=False, bulk=True) as c:
+                async with api._local_client(token, timeout=None, follow_redirects=False, bulk=True) as c:
                     with open(tmp.name, "rb") as fh:
                         r = await c.post("/backup/import", files={"file": (file_field.filename, fh, file_field.content_type or "application/octet-stream")})
             finally:
                 _Path(tmp.name).unlink(missing_ok=True)
         except httpx.HTTPError as exc:
-            return _recovery_error(str(exc))
+            return _recovery_error(str(exc) or repr(exc))
         return _recovery_result(request, r)
 
     @app.post("/backup/import/continue")
@@ -2788,7 +2987,7 @@ def setup_routes(app):
         form = await request.form()
         data = {k: str(form.get(k) or "") for k in ("confirmation_id", "digest")}
         try:
-            async with api._local_client(token, timeout=900.0, follow_redirects=False, bulk=True) as c:
+            async with api._local_client(token, timeout=None, follow_redirects=False, bulk=True) as c:
                 r = await c.post("/backup/import/continue", data=data)
         except httpx.HTTPError as exc:
             return _recovery_error(str(exc) or repr(exc))
@@ -2860,19 +3059,19 @@ _SAVE_CANCEL_KEYS = (
 )
 
 
-def _company_cell_buttons(field: str) -> tuple[FT, FT]:
+def _company_cell_buttons(field: str) -> tuple[FT]:
     """Save and Cancel for a company field's edit cell."""
-    return (
+    return (cell_edit_actions(
         Button(t("btn.save"), type="button",
                hx_patch=f"/settings/company/{field}",
                hx_target="closest td", hx_swap="outerHTML",
                hx_include=f"#company-{field}-input",
-               cls="btn btn--primary btn--xs ml-sm cell-save"),
+               cls="btn btn--primary btn--xs cell-save"),
         Button(t("btn.cancel"), type="button",
                hx_get=f"/settings/company/{field}/display",
                hx_target="closest td", hx_swap="outerHTML",
-               cls="btn btn--secondary btn--xs ml-xs cell-cancel"),
-    )
+               cls="btn btn--secondary btn--xs cell-cancel"),
+    ),)
 
 
 def _company_display_cell(field: str, value) -> FT:
@@ -2885,10 +3084,14 @@ def _company_display_cell(field: str, value) -> FT:
         display = label_map.get(raw, raw)
     elif field == "vertical" and raw:
         display = business_type_label(raw) or EMPTY
+    elif field == "country":
+        display = country_name(raw) if raw else t("setup.country_other")
+    elif field == "document_language" and raw:
+        display = lang_label(raw)
     else:
         display = raw or EMPTY
     return Td(
-        Span(display, cls="cell-text"),
+        not_set_mark() if display == EMPTY else Span(display, cls="cell-text"),
         title=t("settings.click_to_edit"),
         hx_get=f"/settings/company/{field}/edit",
         hx_target="this", hx_swap="outerHTML", hx_trigger="click",
@@ -2920,23 +3123,64 @@ def _user_display_cell(user_id: str, field: str, value) -> FT:
     )
 
 
-def _tax_display_cell(idx: int, field: str, tax: dict, prefix: str = "taxes") -> FT:
-    val = tax.get(field, "")
+def _rate_on(tax: dict, day: date) -> float | None:
+    """The rate of a stored tax list row in force on ``day`` (taxes_on), None when no version is."""
+    [shown] = taxes_on([tax], day) or [{"rate": None}]
+    return shown["rate"]
+
+
+def _rate_text(rate) -> str:
+    """A rate as a tax list cell shows it."""
+    return f"{plain_number(to_float(rate))}%" if rate not in (None, "") else EMPTY
+
+
+def _tax_cell(display: str, edit_url: str, number: bool, cell_id: str | None, oob: bool) -> FT:
+    """A click-to-edit tax list cell; ``cell_id`` lets another cell's save swap it in place
+    (``oob``) when that save changes what it shows."""
+    return Td(
+        Span(display, cls="cell-text"),
+        title=t("settings.click_to_edit"),
+        hx_get=edit_url,
+        hx_target="this", hx_swap="outerHTML", hx_trigger="click",
+        cls="cell cell--clickable" + (" cell--number" if number else ""),
+        **({"id": cell_id} if cell_id else {}), **({"hx_swap_oob": "true"} if oob else {}),
+    )
+
+
+def _tax_display_cell(idx: int, field: str, tax: dict, day: date | None, prefix: str = "taxes",
+                      oob: bool = False) -> FT:
+    """One tax list cell; a rate cell shows the rate in force on ``day``, the company's today."""
+    val = _rate_on(tax, day) if field == "rate" else tax.get(field, "")
     if field == "rate":
-        display = f"{plain_number(to_float(val))}%" if val not in (None, "") else EMPTY
+        display = _rate_text(val)
     elif field in _TAX_BOOL_FIELDS:
         display = t("settings.yes") if val else t("settings.no")
     elif field == "tax_type":
         display = t(f"enum.tax_type.{val}") if val in TAX_TYPES else EMPTY
     else:
         display = str(val) if val and str(val).strip() else EMPTY
-    return Td(
-        Span(display, cls="cell-text"),
-        title=t("settings.click_to_edit"),
-        hx_get=f"/settings/{prefix}/{idx}/{field}/edit",
-        hx_target="this", hx_swap="outerHTML", hx_trigger="click",
-        cls="cell cell--clickable" + (" cell--number" if field == "rate" else ""),
-    )
+    return _tax_cell(display, f"/settings/{prefix}/{idx}/{field}/edit", field == "rate",
+                     f"{prefix}-{idx}-rate" if field == "rate" else None, oob)
+
+
+def _version_cell(prefix: str, idx: int, v: int, field: str, version: dict, oob: bool = False) -> FT:
+    """One cell of a tax code's rate versions: its rate, or the day it starts or ends (empty: no
+    start, or still open)."""
+    val = version.get(field)
+    display = _rate_text(val) if field == "rate" else (str(val) if val else EMPTY)
+    return _tax_cell(display, f"/settings/{prefix}/{idx}/versions/{v}/{field}/edit", field == "rate",
+                     f"{prefix}-{idx}-v{v}-{field}", oob)
+
+
+def _append_version(versions: list[dict], today: date) -> None:
+    """Add a rate version at the last version's rate, starting today or, when the last version
+    starts or ends later, the day after; an open last version now ends the day before."""
+    last = versions[-1]
+    start = max([today] + [date.fromisoformat(d) + timedelta(days=1)
+                           for d in (last.get("valid_from"), last.get("valid_to")) if d])
+    if not last.get("valid_to"):
+        last["valid_to"] = (start - timedelta(days=1)).isoformat()
+    versions.append({"rate": last["rate"], "valid_from": start.isoformat()})
 
 
 def _term_display_cell(idx: int, field: str, term: dict, prefix: str = "terms") -> FT:
@@ -2953,7 +3197,10 @@ def _term_display_cell(idx: int, field: str, term: dict, prefix: str = "terms") 
 
 def _price_list_display_cell(idx: int, field: str, pl: dict, prefix: str = "price-lists") -> FT:
     val = pl.get(field, "")
-    display = str(val) if val and str(val).strip() else EMPTY
+    if field == "prices_include_tax":
+        display = t("settings.yes") if val is True else t("settings.no")
+    else:
+        display = str(val) if val and str(val).strip() else EMPTY
     return Td(
         Span(display, cls="cell-text"),
         title=t("settings.click_to_edit"),
@@ -3090,6 +3337,8 @@ _LOC_TYPES: list[tuple[str, str]] = [
     ("address", "settings.loc_type_address"),
 ]
 _LOC_TYPE_VALUES: frozenset[str] = frozenset(v for v, _ in _LOC_TYPES)
+# The locations table columns that edit one part of the location's address record.
+_LOC_ADDRESS_FIELDS = ("address", "country", "subdivision")
 _LOC_TYPE_LABELS: dict[str, str] = {v: lbl for v, lbl in _LOC_TYPES}
 
 
@@ -3101,11 +3350,13 @@ def location_address(address, **changes) -> dict:
 
 
 def _location_country(address) -> str:
-    """The location's tax country code; a stored country whose pack is missing stays as stored."""
-    if not isinstance(address, dict):
-        return ""
-    value = address.get("country")
-    return str(value).strip().upper() if pack_missing(value) else tax_country(value)
+    """The country code on the location's address, "" when it names none."""
+    return str(address.get("country") or "").strip().upper() if isinstance(address, dict) else ""
+
+
+def _location_subdivision(address) -> str:
+    """The ISO 3166-2 code on the location's address, "" when it names none."""
+    return str(address.get("subdivision") or "") if isinstance(address, dict) else ""
 
 
 def _location_address_text(address) -> str:
@@ -3113,9 +3364,13 @@ def _location_address_text(address) -> str:
     return unwrap_address(location_address(address, country=""))
 
 
-def _location_display_cell(location_id: str, field: str, value) -> FT:
+def _location_display_cell(location_id: str, field: str, value, names: dict[str, str] | None = None) -> FT:
+    """A click-to-edit locations cell; ``names`` are the pack's subdivision names for that column."""
     if field == "address":
         display = _location_address_text(value)
+    elif field == "subdivision":
+        code = _location_subdivision(value)
+        display = subdivision_label(code, names or {}) if code else EMPTY
     elif field == "country":
         code = _location_country(value)
         display = country_name(code) if code else t("setup.country_other")
@@ -3181,14 +3436,16 @@ def _password_form(error: str = "", success: str = "", lang: str = "en") -> FT:
 
 
 def _company_settings_card(company: dict, lang: str = "en", can_change_business_type: bool = False) -> FT:
-    """The company's regional settings (Currency / Timezone / Fiscal Year Start / Opening balances
-    as at), plus Business Type for roles allowed to change it, edited inline via the existing
+    """The company's regional settings (Country / Currency / Timezone / Fiscal Year Start / Opening
+    balances as at, Document language), plus Business Type for roles allowed to change it, edited inline via the existing
     /settings/company/{field} routes. Sits to the right of the Contact Info card on Company Details, mirroring the customer/vendor settings card.
-    Language is omitted - it is set from the header language switcher, so duplicating it here would be
-    cruft."""
+    The interface language is omitted - it is set from the header language switcher; Document language
+    is the one documents print and are emailed in when the contact has none."""
     fields = [
+        ("country", t("label.country", lang)),
         ("currency", t("label.currency", lang)),
         ("timezone", t("label.timezone", lang)),
+        ("document_language", t("label.document_language", lang)),
         ("fiscal_year_start", t("label.fiscal_year_start", lang)),
         ("opening_balance_date", t("label.opening_balance_date", lang)),
     ]
@@ -3203,6 +3460,31 @@ def _company_settings_card(company: dict, lang: str = "en", can_change_business_
             cls="detail-table",
         ),
         cls="detail-card section-card",
+    )
+
+
+def company_logo_card(company: dict, lang: str = "en", error: str = "", focus: bool = False) -> FT:
+    """The company's own logo on Company Details: upload, replace or remove it, with the logo in
+    use shown. ``focus`` puts the keyboard back on the card after a change redrew it."""
+    own = company_logo(company.get("settings"), company.get("name") or "")
+    change = dict(hx_target="#company-logo-card", hx_swap="outerHTML")
+    return Div(
+        H3(t("company.logo", lang), cls="section-title"),
+        Div(own, cls="company-logo-preview") if own else None,
+        Div(
+            Label(t("company.logo_replace" if own else "company.logo_upload", lang),
+                  Input(type="file", name="file", id="company-logo-file", accept=",".join(LOGO_FORMATS.values()),
+                        aria_describedby="company-logo-hint", autofocus=focus, hx_post="/finance/company-logo",
+                        hx_trigger="change", hx_encoding="multipart/form-data", **change),
+                  cls="btn btn--sm btn--secondary file-btn"),
+            Button(t("btn.remove", lang), type="button", hx_delete="/finance/company-logo",
+                   hx_confirm=t("company.logo_confirm_remove", lang), cls="btn btn--sm btn--outline btn--danger",
+                   **change) if own else None,
+            cls="company-logo-actions",
+        ),
+        P(error, cls="cell-error", role="alert") if error else None,
+        P(t("company.logo_hint", lang, mb=MAX_LOGO_BYTES // 1024 // 1024), id="company-logo-hint", cls="form-hint"),
+        id="company-logo-card", cls="detail-card section-card",
     )
 
 
@@ -3541,42 +3823,150 @@ def _role_permissions_matrix(settings: dict | None, is_owner: bool, lang: str = 
     )
 
 
-def _taxes_tab(taxes: list[dict], lang: str = "en", prefix: str = "taxes", import_path: str | None = "/settings/import/taxes") -> FT:
+def _taxes_tab(taxes: list[dict], today: date, lang: str = "en", prefix: str = "taxes",
+               import_path: str | None = "/settings/import/taxes") -> FT:
     def _row(idx: int, tax: dict) -> FT:
         return Tr(
-            _tax_display_cell(idx, "name", tax, prefix=prefix),
-            _tax_display_cell(idx, "rate", tax, prefix=prefix),
-            _tax_display_cell(idx, "tax_type", tax, prefix=prefix),
-            _tax_display_cell(idx, "is_default", tax, prefix=prefix),
-            _tax_display_cell(idx, "is_compound", tax, prefix=prefix),
-            _tax_display_cell(idx, "description", tax, prefix=prefix),
+            _tax_display_cell(idx, "name", tax, today, prefix=prefix),
+            _tax_display_cell(idx, "rate", tax, today, prefix=prefix),
+            _tax_display_cell(idx, "tax_type", tax, today, prefix=prefix),
+            _tax_display_cell(idx, "is_default", tax, today, prefix=prefix),
+            _tax_display_cell(idx, "is_compound", tax, today, prefix=prefix),
+            _tax_display_cell(idx, "description", tax, today, prefix=prefix),
             Td(
                 Button(t("btn.delete"), cls="btn btn--danger btn--xs",
                        hx_delete=f"/settings/{prefix}/{idx}",
                        hx_confirm=t("settings.confirm_delete_tax", name=tax.get("name", "")),
-                       hx_swap="none"),
+                       hx_include=f"#{prefix}-fingerprint", hx_swap="none"),
                 cls="cell",
             ),
             cls="data-row",
         )
 
+    def _versions(idx: int, tax: dict) -> FT:
+        versions = tax.get("versions") or []
+        rows = [Tr(*[_version_cell(prefix, idx, v, field, version) for field in ("valid_from", "valid_to", "rate")],
+                   Td(Button(t("btn.remove"), cls="btn btn--danger btn--xs",
+                             hx_delete=f"/settings/{prefix}/{idx}/versions/{v}",
+                             hx_confirm=t("settings.confirm_remove_version", rate=plain_number(float(version["rate"])),
+                                          name=tax.get("name", "")),
+                             hx_include=f"#{prefix}-fingerprint", hx_swap="none"),
+                      cls="cell"),
+                   cls="data-row")
+                for v, version in enumerate(versions)]
+        return Tr(Td(Details(
+            Summary(t("settings.rate_versions", count=len(versions))),
+            Table(Thead(Tr(Th(t("th.valid_from")), Th(t("th.valid_to")), Th(t("th.rate"), cls="cell--number"), Th(""))),
+                  Tbody(*rows), cls="data-table"),
+            Button(t("btn.add_rate_version"), cls="btn btn--secondary btn--xs",
+                   hx_post=f"/settings/{prefix}/{idx}/versions", hx_include=f"#{prefix}-fingerprint", hx_swap="none",
+                   hx_trigger="click delay:250ms"),
+        ), colspan="7"))
+
     actions = [
         # Sent a moment after the click, behind the save an editor fires as it blurs (the card
         # queues its requests), so a rate typed just before the click is kept.
         Button(t("btn.new_tax"), cls="btn btn--primary",
-               hx_post=f"/settings/{prefix}/new", hx_swap="none", hx_trigger="click delay:250ms"),
+               hx_post=f"/settings/{prefix}/new", hx_include=f"#{prefix}-fingerprint", hx_swap="none",
+               hx_trigger="click delay:250ms"),
     ]
     if import_path:
         actions.append(A(import_icon(), t("btn.import_taxes_csv"), href=safe_url(import_path), cls="btn btn--secondary ml-sm"))
 
     return Div(
         Div(*actions, cls="page-actions mb-md"),
+        _tax_fingerprint(prefix, taxes),
         Table(
             Thead(Tr(Th(t("th.name")), Th(t("th.rate"), cls="cell--number"), Th(t("label.tax_type")), Th(t("th.default")), Th(t("th.compound")), Th(t("th.description")), Th(""))),
-            Tbody(*[_row(i, tax) for i, tax in enumerate(taxes)]),
+            Tbody(*[part for i, tax in enumerate(taxes) for part in (_row(i, tax), _versions(i, tax))]),
             cls="data-table",
         ),
         cls="settings-card", hx_sync="this:queue all",
+    )
+
+
+def _localization_card(settings: dict) -> FT:
+    """The country pack applied to the tax list beside the company's country, with Update
+    localization (its preview opens in the panel below), Undo of the update last applied, and
+    what the tax codes upgrade left to check while anything is left."""
+    applied = settings.get("localization") or {}
+    country = settings.get("country") or ""
+    status = (t("localization.applied", country=country_name(applied.get("country") or ""),
+                version=applied.get("version") or EMPTY, date=str(applied.get("applied_at") or "")[:10])
+              if applied else t("localization.none"))
+    actions = [Button(t("localization.update"), cls="btn btn--primary", hx_post="/settings/sales/localization/preview",
+                      hx_target="#localization-panel")]
+    if applied.get("operation_id"):
+        actions.append(Button(t("btn.undo"), cls="btn btn--secondary ml-sm", hx_post="/settings/sales/localization/undo",
+                              hx_vals=hx_vals({"operation_id": applied["operation_id"]}),
+                              hx_target="#localization-panel"))
+        if applied.get("item_rate_table"):
+            actions.append(Button(t("rate_review.title"), cls="btn btn--secondary ml-sm",
+                                  hx_get=_rate_review_url(applied["operation_id"]), hx_target="#localization-panel"))
+    return section_card(
+        t("localization.title"),
+        P(status),
+        P(t("localization.country", country=country_name(country) if country else EMPTY)),
+        P(t("localization.upgrade_checks"), *checks) if (checks := tax_upgrade_links(settings)) else "",
+        Div(*actions, cls="page-actions"),
+        Div(id="localization-panel"),
+        cls="settings-card mb-md",
+    )
+
+
+def _localization_preview(preview: dict) -> FT:
+    """What Update localization changes, with Confirm carrying the preview's binding."""
+    diff = preview.get("diff") or {}
+    label = {"item_rates": "hs_prefix"}
+    lines = [P(t(f"localization.{kind}", names=", ".join(row[label.get(kind, "name")] for row in rows)))
+             for kind, rows in diff.items() if rows]
+    return Form(
+        *(lines or [P(t("localization.nothing"))]),
+        *binding_input({"binding": preview.get("fingerprint")}),
+        operation_key_input(),
+        Div(Button(t("btn.confirm"), type="submit", cls="btn btn--primary"),
+            Button(t("btn.cancel"), type="button", cls="btn btn--secondary ml-sm",
+                   hx_get="/settings/sales/localization/close", hx_target="#localization-panel"),
+            cls="page-actions"),
+        hx_post="/settings/sales/localization/confirm", hx_target="#localization-panel",
+    )
+
+
+def _rate_review_url(operation_id: str, path: str = "") -> str:
+    return f"/settings/sales/localization/rate-review/{operation_id}{path}"
+
+
+def _rate_review_panel(operation_id: str, proposal: dict, code_names: dict[str, str],
+                       notice: str = "") -> FT:
+    """Review item rates: the items the update gives a different tax code by HS code, ticked and
+    applied with the bulk toolbar (bound to the list shown), with Undo of what the review applied.
+    ``code_names`` names the items' current codes; ``notice`` reports items left as they are."""
+    items = proposal.get("items") or []
+    url = _rate_review_url(operation_id)
+
+    def row(item: dict) -> FT:
+        current = ", ".join(code_names.get(code, code) for code in item.get("old") or [])
+        return Tr(Td(Input(type="checkbox", cls="bulk-select", name="selected", value=item["item_id"]),
+                     cls="col-checkbox"),
+                  Td(item.get("sku") or EMPTY), Td(item.get("name") or EMPTY), Td(item.get("hs_code") or EMPTY),
+                  Td(current or EMPTY), Td(item.get("code_name") or EMPTY), cls="data-row")
+
+    review = (P(t("rate_review.hint"), cls="text-muted"),
+              bulk_toolbar("rate-review-table", [
+                  {"value": "apply", "label": t("rate_review.apply"), "method": "post",
+                   "url": f"{url}/apply?binding={proposal.get('fingerprint') or ''}", "target": "#localization-panel"}]),
+              Div(Table(Thead(Tr(select_all_th(), Th(t("th.sku")), Th(t("th.name")), Th(t("th.hs_code")),
+                                 Th(t("rate_review.col_current")), Th(t("rate_review.col_proposed")))),
+                        Tbody(*[row(item) for item in items]), cls="data-table", id="rate-review-table"),
+                  cls="table-scroll-wrap")) if items else (P(t("rate_review.none"), cls="hint"),)
+    return Div(
+        H4(t("rate_review.title")),
+        flash(notice, "warning") if notice else None,
+        *review,
+        Div(Button(t("btn.undo"), cls="btn btn--secondary", hx_post=f"{url}/undo", hx_target="#localization-panel"),
+            Button(t("btn.close"), type="button", cls="btn btn--secondary ml-sm",
+                   hx_get="/settings/sales/localization/close", hx_target="#localization-panel"),
+            cls="page-actions"),
     )
 
 
@@ -3835,26 +4225,11 @@ def _register_tc_crud(app, prefix: str, get_fn_name: str, patch_fn_name: str, re
             return _tc_display_cell(idx, field, tmpl, prefix=pfx)
         return tc_field_patch
 
-    def _make_new(gname, pname, redir):
-        async def create_tc(request: Request):
-            from starlette.responses import Response as _R
-            token = _token(request)
-            if not token:
-                return _R("", status_code=401, headers={"HX-Redirect": "/login"})
-            try:
-                templates = await getattr(api, gname)(token)
-                templates.append({"name": "New Template", "text": "", "doc_types": [], "default_for": []})
-                await getattr(api, pname)(token, templates)
-            except APIError as e:
-                return api.refusal_response(e)
-            return _R("", status_code=204, headers={"HX-Redirect": redir})
-        return create_tc
 
-
-    app.get(f"/settings/{prefix}/{{idx}}/{{field}}/edit")(_make_edit(prefix, get_fn_name))
-    app.patch(f"/settings/{prefix}/{{idx}}/{{field}}")(_make_patch(prefix, get_fn_name, patch_fn_name))
-    app.post(f"/settings/{prefix}/new")(_make_new(get_fn_name, patch_fn_name, redirect_url))
-    app.delete(f"/settings/{prefix}/{{idx}}")(_list_delete(get_fn_name, patch_fn_name, redirect_url))
+    _register_list_cells(
+        app, prefix, _make_edit(prefix, get_fn_name), _make_patch(prefix, get_fn_name, patch_fn_name),
+        _list_append(get_fn_name, patch_fn_name, redirect_url, {"name": "New Template", "text": "", "doc_types": [], "default_for": []}),
+        _list_delete(get_fn_name, patch_fn_name, redirect_url))
 
 
 def _pl_select(select_id: str, post_url: str, status_id: str, names: list[str], selected: str, oob: bool = False) -> FT:
@@ -3864,7 +4239,7 @@ def _pl_select(select_id: str, post_url: str, status_id: str, names: list[str], 
         *[Option(name, value=name, selected=(name == selected)) for name in names],
         name="name",
         id=select_id,
-        cls="form-select",
+        cls="filter-select",
         hx_post=post_url,
         hx_target=status_id,
         hx_swap="outerHTML",
@@ -3890,6 +4265,7 @@ def _price_lists_tab(price_lists: list[dict], default_price_list: str, base_pric
             _price_list_display_cell(idx, "description", pl, prefix=prefix),
             _price_list_display_cell(idx, "multiplier", pl, prefix=prefix),
             _price_list_display_cell(idx, "rounding", pl, prefix=prefix),
+            _price_list_display_cell(idx, "prices_include_tax", pl, prefix=prefix),
             delete_cell,
             cls="data-row",
         )
@@ -3914,6 +4290,7 @@ def _price_lists_tab(price_lists: list[dict], default_price_list: str, base_pric
             Thead(Tr(Th(t("th.name")), Th(t("th.description")),
                      Th(t("th.factor"), title=t("settings.factor_tooltip")),
                      Th(t("th.rounding"), title=t("settings.rounding_tooltip")),
+                     Th(t("th.prices_include_tax"), title=t("settings.prices_include_tax_tooltip")),
                      Th(""))),
             Tbody(*[_row(i, pl) for i, pl in visible_price_lists]),
             cls="data-table",
@@ -3939,7 +4316,9 @@ def _price_lists_tab(price_lists: list[dict], default_price_list: str, base_pric
     )
 
 
-def _locations_tab(locations: list[dict], lang: str = "en") -> FT:
+def _locations_tab(locations: list[dict], settings: dict, lang: str = "en") -> FT:
+    names = subdivision_names(settings)
+
     def _row(loc: dict) -> FT:
         lid = loc.get("id", "")
         is_default = bool(loc.get("is_default"))
@@ -3948,6 +4327,7 @@ def _locations_tab(locations: list[dict], lang: str = "en") -> FT:
             _location_display_cell(lid, "type", loc.get("type")),
             _location_display_cell(lid, "address", loc.get("address")),
             _location_display_cell(lid, "country", loc.get("address")),
+            _location_display_cell(lid, "subdivision", loc.get("address"), names),
             Td(
                 Button(
                     t("settings.is_default_badge") if is_default else t("settings.set_default"),
@@ -3971,17 +4351,18 @@ def _locations_tab(locations: list[dict], lang: str = "en") -> FT:
 
     return Div(
         Div(
-            Button(t("btn.new_location"), cls="btn btn--primary",
-                   hx_post="/settings/locations/new", hx_swap="none"),
             A(import_icon(), t("settings.import_locations_csv"), href="/settings/import/locations", cls="btn btn--secondary ml-sm"),
             cls="page-actions mb-md",
         ),
         Table(
             Thead(Tr(Th(t("th.name")), Th(t("th.doc_type")), Th(t("th.address")), Th(t("label.country")),
-                     Th(t("th.default")), Th(""))),
-            Tbody(*[_row(l) for l in locations]) if locations else Tbody(Tr(Td(t("settings.no_locations_yet"), colspan="6", cls="empty-state-msg"))),
+                     Th(t("label.subdivision")), Th(t("th.default")), Th(t("th.actions")))),
+            Tbody(*[_row(l) for l in locations]) if locations else Tbody(Tr(Td(t("settings.no_locations_yet"), colspan="7", cls="empty-state-msg"))),
+            Tfoot(Tr(Td(name_first_button(t("btn.new_location"), "/settings/locations/new", cls="btn btn--primary btn--xs"),
+                        colspan="7", cls="cell"))),
             cls="data-table sticky-head",
         ),
+        name_first_slot(),
         P(t("settings.location_country_hint"), cls="form-hint mt-sm"),
         cls="settings-card",
     )
@@ -3996,6 +4377,18 @@ def claim_notice_text(code: str | None, lang: str | None = None) -> str | None:
     """Translated copy for a known claim notice code, else None."""
     key = _CLAIM_NOTICES.get(code or "")
     return t(key, lang) if key else None
+
+
+def _linked_response(request: Request, notice: str | None = None) -> Response:
+    """Load the page to continue on once this computer is linked: the assistant when linking
+    started there, else Web Access, which is also where a claim notice is shown."""
+    if notice:
+        target = f"/settings/cloud?notice={notice}"
+    elif urlsplit(request.headers.get("HX-Current-URL", "")).path == "/ai":
+        target = "/ai"
+    else:
+        target = "/settings/cloud"
+    return Response(status_code=204, headers={"HX-Redirect": target})
 
 
 def _cloud_link_handover(iid: str, notice: str | None = None) -> FT:
@@ -4123,6 +4516,10 @@ def _tos_acceptance_card(required_version: str) -> FT:
     )
 
 
+def _manage_subscription_link() -> FT:
+    return A(t("settings.manage_subscription"), href="/settings/billing-portal", target="_blank", cls="auth-link")
+
+
 def _cloud_relay_tab(relay_status: str | None = None, public_url: str | None = None,
                       tier: str | None = None, token_bound: bool = False,
                       entitlement_known: bool = False,
@@ -4169,6 +4566,7 @@ def _cloud_relay_tab(relay_status: str | None = None, public_url: str | None = N
             hx_disabled_elt="this",
             hx_sync="#cloud-relay-tab:drop",
         ),
+        P(t("settings.disconnect_keeps_billing"), cls="settings-hint") if tier != "free" else "",
         cls="settings-section-offset",
     )
 
@@ -4373,18 +4771,18 @@ def _system_recovery_content(lang: str = "en", backup_data: dict | None = None) 
     # open; the relay enforces the exact retention boundary.
     _tier = (backup_data or {}).get("subscription_tier")
     _status = (backup_data or {}).get("subscription_status")
-    gw_ok = bool(
+    paid = bool(
         backup_data
         and backup_data.get("gateway_token_set")
-        and enc_ok
         and _tier not in (None, "", "free")
         and _status in ("active", "trialing", "canceled")
     )
+    gw_ok = paid and enc_ok
 
     if not gw_ok:
         return Div(
             *heading,
-            upgrade_banner(
+            P(t("error.backup_key_missing"), cls="flash flash--warning") if paid else upgrade_banner(
                 t("cloud.backup_feature_name", lang),
                 t("cloud.backup_desc", lang),
                 plan="cloud",
@@ -4435,6 +4833,7 @@ def _system_recovery_content(lang: str = "en", backup_data: dict | None = None) 
             status_rows.append(Tr(Td(t("settings.last_db_backup"), cls="detail-label"), Td(
                 Span(t("connectors.status_ok"), cls="badge badge--active"),
                 Span(t("settings.db_backup_size_uploaded", mb=f"{(_db.get('size_bytes') or 0) / 1024**2:.1f}"), cls="settings-hint"),
+                *(P(w, cls="settings-hint") for w in _db.get("warnings") or []),
             )))
         else:
             status_rows.append(Tr(Td(t("settings.last_db_backup"), cls="detail-label"), Td(
@@ -4554,7 +4953,7 @@ def _import_history_tab(batches: list[dict]) -> FT:
             cls="settings-hint",
         ),
         Table(
-            Thead(Tr(Th(t("th.doc_type")), Th(t("th.filename")), Th(t("th.rows")), Th(t("th.imported_at_utc")), Th(t("th.status")), Th(""))),
+            Thead(Tr(Th(t("th.doc_type")), Th(t("th.filename")), Th(t("th.rows")), Th(t("th.imported_at_utc")), Th(t("th.status")), Th(t("th.actions")))),
             Tbody(*[_row(b) for b in batches]) if batches else Tbody(
                 Tr(Td(t("settings.no_imports_yet"), colspan="6", cls="empty-state-msg"))
             ),
@@ -4603,15 +5002,15 @@ def _bulk_attach_tab() -> FT:
         ),
         Form(
             Div(
-                Label(t("label.zip_archive"), cls="field-label"),
+                Label(t("label.zip_archive"), fr="bulk-zip", cls="form-label"),
                 Input(
-                    type="file",
+                    type="file", id="bulk-zip",
                     name="file",
                     accept=".zip,application/zip",
                     required=True,
-                    cls="field-input",
+                    cls="form-input",
                 ),
-                cls="field-group",
+                cls="form-group",
             ),
             Div(
                 Label(

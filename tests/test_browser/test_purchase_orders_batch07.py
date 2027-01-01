@@ -6,7 +6,7 @@ import uuid
 import pytest
 from playwright.sync_api import expect
 
-from .conftest import answer_confirms
+from .conftest import answer_confirms, open_more
 from .test_batch05_uploads import PDF
 from .test_receive_and_return_lines import _select_all_and_act
 
@@ -31,6 +31,7 @@ def test_po_mark_sent_and_receive(page, ui_server, api, width):
     answer_confirms(page)
     url = f"{ui_server}/docs/{order}"
     page.goto(url)
+    open_more(page)
     page.get_by_role("button", name="Mark as Sent", exact=True).click()
     expect(page.locator(".badge").get_by_text("Sent", exact=True)).to_be_visible()
     _select_all_and_act(page, "li-fulfill", "li-bulk-fulfill-btn")
@@ -59,7 +60,8 @@ def test_po_mark_sent_and_receive(page, ui_server, api, width):
     _select_all_and_act(page, "li-fulfill", "li-bulk-fulfill-btn")
     assert fields.first.input_value() == "2"
     form.get_by_role("button", name="Receive Goods").click()
-    expect(page.locator(".badge").get_by_text("Received", exact=True)).to_be_visible()
+    # The lines carry the same word on their own badges; this one is the document's.
+    expect(page.locator(".badge:not(#fin-lines-body .badge)").get_by_text("Received", exact=True)).to_be_visible()
     expect(page.locator("#li-bulk-select option[value=li-fulfill]")).to_have_count(0)
     if width == 1280:
         old = api.get(f"/docs/{order}").json()["ref_id"]
