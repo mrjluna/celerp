@@ -8771,7 +8771,7 @@ def _doc_summary_strip(doc: dict, currency: str, cell, outstanding, original: di
     # A vendor's document carries the vendor's reference, never "Customer reference".
     ref_label = t("label.reference") if doc_type in ("bill", "consignment_in", "debit_note") else t("doc.reference")
     issue = edit("issue_date", doc.get("issue_date") or doc.get("date"))
-    due = edit("due_date", doc.get("due_date"))
+    due = edit("due_date", doc_value(doc, "due_date"))
     total = money(doc_value(doc, "total"))
     if doc_type == "quotation" or (doc_type == "list" and doc.get("list_type") == "quotation"):
         facts = [fact(ref_label, ref), fact(t("doc.issue_date"), issue),

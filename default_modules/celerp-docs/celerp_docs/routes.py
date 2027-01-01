@@ -2085,7 +2085,9 @@ async def _memo_fixed_taken(session: AsyncSession, company_id, entity_id: str, s
 async def get_doc(entity_id: str, company_id: str = Depends(get_current_company_id), role: str = Depends(get_current_role),
                   settings: dict = Depends(get_current_company_settings), session: AsyncSession = Depends(get_session)) -> dict:
     row = await _get_doc(session, company_id, entity_id)
-    doc = row.state | {"id": row.entity_id, "version": row.version}
+    # A document stored without an issue date gives the date its row in the list gives.
+    state = await _fill_issue_date(session, company_id, entity_id, row.state, _doc_issue_date)
+    doc = state | {"id": row.entity_id, "version": row.version}
     if attributes := doc.get("attributes"):
         doc["field_messages"] = pack_field_messages("document", attributes, settings)
     # The language it prints and is emailed in: kept from Issue, read live on a draft.
@@ -9864,15 +9866,16 @@ def _list_sort_date(tz: str):
     return _func.coalesce(issue, _created_business_day(tz), date)
 
 
-async def _fill_list_issue_date(session: AsyncSession, company_id, entity_id: str, state: dict) -> dict:
-    """``state`` with the list's issue_date filled in when it has none (a list made before lists
-    stored one): the date the index shows and windows it by (``_list_sort_date``), so a list's
-    page and its row in the index always agree. Nothing is written."""
+async def _fill_issue_date(session: AsyncSession, company_id, entity_id: str, state: dict, effective_date) -> dict:
+    """``state`` with the record's issue_date filled in when it has none (an import, or a list made
+    before lists stored one): the date the index shows and windows it by (``effective_date``:
+    ``_list_sort_date`` for a list, ``_doc_issue_date`` for a document), so a record's page and
+    its row in the index always agree. Nothing is written."""
     if state.get("issue_date"):
         return state
     effective = (await session.execute(
-        select(_list_sort_date(await _company_tz(session, company_id)))
-        .where(*_list_base_where(company_id), Projection.entity_id == entity_id)
+        select(effective_date(await _company_tz(session, company_id)))
+        .where(Projection.company_id == company_id, Projection.entity_id == entity_id)
     )).scalar_one_or_none()
     return state | {"issue_date": effective} if effective else state
 
@@ -10277,7 +10280,7 @@ async def get_list(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     row = await _get_list(session, company_id, entity_id)
-    state = await _fill_list_issue_date(session, company_id, entity_id, row.state)
+    state = await _fill_issue_date(session, company_id, entity_id, row.state, _list_sort_date)
     places = _named_places(
         await _location_names(session, company_id), state,
         await _list_goods_locations(session, company_id, entity_id, state),
@@ -10357,7 +10360,7 @@ async def get_list_page(
         {"lo": off, "hi": off + lim - 1, "cid": str(company_id), "eid": entity_id},
     )).all()
     items = [r.item for r in window if r.item is not None]
-    header = await _fill_list_issue_date(session, company_id, entity_id, shown_state(head.header or {}, settings, role))
+    header = await _fill_issue_date(session, company_id, entity_id, shown_state(head.header or {}, settings, role), _list_sort_date)
     header["id"] = entity_id
     header["version"] = head.version
     header |= await _source_doc_numbers(session, company_id, header)
