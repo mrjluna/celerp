@@ -127,11 +127,11 @@ async def test_many_children_all_show(client, session):
     h, cid, tag = {"Authorization": f"Bearer {tok}"}, _company_id(tok), uuid.uuid4().hex[:6].upper()
     inv = f"doc:I{tag}"
     _seed(session, cid, "doc", inv, {"doc_type": "invoice", "doc_number": f"INV-{tag}"})
-    notes = [f"doc:C{tag}{i}" for i in range(3)]
+    notes = [f"doc:C{tag}{i:02d}" for i in range(51)]
     for n in notes:
         _seed(session, cid, "doc", n, {"doc_type": "credit_note", "original_doc_id": inv})
     await session.flush()
-    assert sorted(_ids((await _related(client, h, inv))["created_to"])) == sorted(notes)
+    assert _ids((await _related(client, h, inv))["created_to"]) == notes
 
 
 @pytest.mark.asyncio

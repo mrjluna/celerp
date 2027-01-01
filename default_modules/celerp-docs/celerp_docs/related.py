@@ -27,8 +27,6 @@ from celerp.services.doc_balance import credit_memo_status
 from celerp.services.list_behavior import status_key
 
 _KINDS = ("doc", "list")
-# The most records the reverse lookup reads; a record has a handful of direct children.
-_REVERSE_LIMIT = 50
 
 
 def _row(state: dict, entity_id: str | None, entity_type: str, *, linked: bool = True) -> dict:
@@ -68,7 +66,8 @@ async def related_records(session: AsyncSession, company_id, row: Projection) ->
 
     found = await _by_ids(session, company_id, [*parent_ids, *child_ids])
 
-    # Reverse links: records that name this one as their source, and the one this was converted from.
+    # Reverse links: records that name this one as their source, and the one this was converted
+    # from. Every one is read: a list cut short would show no sign of the records left out.
     reverse = (await session.execute(select(Projection).where(
         Projection.company_id == company_id, Projection.entity_type.in_(_KINDS), Projection.entity_id != me,
         or_(Projection.state["source_list_id"].as_string() == me,
@@ -76,7 +75,7 @@ async def related_records(session: AsyncSession, company_id, row: Projection) ->
             Projection.state["original_doc_id"].as_string() == me,
             Projection.state["converted_to"].as_string() == me,
             cast(Projection.state["source_docs"], JSONB).contains([me])),
-    ).order_by(Projection.entity_id).limit(_REVERSE_LIMIT))).scalars().all()
+    ).order_by(Projection.entity_id))).scalars().all()
 
     created_from: list[dict] = []
     created_to: list[dict] = []
